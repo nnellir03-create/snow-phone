@@ -60,10 +60,15 @@ async function fixture(t,contextWindow,agentLimits,truncated=false,rows,tokens=1
   }
   const login=await post('/api/v1/b2/session',{},200,{authorization:'Bearer '+bootstrap});
   Object.assign(headers,{cookie:login.cookie,'x-snow-csrf':login.data.csrf});
-  const chat=async(count,status=200)=>(await post('/api/v1/b2/private-chat',{
-    turnId,attemptId:randomUUID(),stream:false,chatSource:{role:'role',id:'now'},personal:{mcp:true},
-    context:{history:count},input:{history:[{role:'user',text:'unverified'}],current:{id:turnId,text}}
+  const bound=await post('/api/v1/business/memory/bind',{role:'role',channel:randomUUID(),order:1},200);
+  const send=async(count,status,prior)=>(await post('/api/v1/b2/private-chat',{
+    turnId,attemptId:randomUUID(),stream:false,memory:{...bound.data,message:'now'},chatSource:{role:'role',id:'now'},personal:{mcp:true},
+    context:{history:count},input:{history:prior,current:{id:turnId,text}}
   },status)).data;
+  const denied=await send(1,403,[{role:'user',text:'unverified'}]);
+  assert.equal(denied.error,'memory_history_mismatch');
+  assert.equal(packets.length,0);
+  const chat=(count,status=200)=>send(count,status,[]);
   return {chat,packets,history};
 }
 

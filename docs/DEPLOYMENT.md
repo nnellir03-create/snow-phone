@@ -6,6 +6,12 @@
 
 每次部署、升级、迁移、回滚和验收都必须保留手机账号版原有访问地址和本地存储（包括 localStorage、IndexedDB 和站点数据）。即使已获上线授权，也不得写入、重置、覆盖、清除或迁移用户本人的本地数据、账号设置和存档。不得要求用户清除站点数据。验证只用隔离的合成账号、存档和全新浏览器上下文。若发布或首次加载会改变上述数据，停止发布并说明影响。
 
+## 账号开发镜像
+
+在隔离源码副本中选用 `docker build -f deploy/Dockerfile.account .`。[账号配方](../deploy/Dockerfile.account)和[专用上下文白名单](../deploy/Dockerfile.account.dockerignore)不需要 ob.tar、OB 虚拟环境或旧适配脚本。保留 Python 基础镜像和共用 TypeScript 模块。[构建探针](../deploy/account-probe.mjs)只使用内存库和合成角色，不接触站点或账号目录。
+
+入口为 [account-runtime](../server/src/core/account-runtime.ts)，仍要求 UID 21091、受信监督进程提供的文件描述符 3、私有代理和原有运行条件。此配方不提供凭据或替代监督进程。根 Dockerfile、private-build.py、start.py、probe.mjs 和 freeze.cjs 保留原独立模式用途。没有切换现有编排。见[开发验收](archive/2026-12-29-account-ob.md)。
+
 ## 发布检查
 
 启用[自主唤醒](WAKE_V2.md)的账号有独立的 `wake-v2.sqlite3`，设置后台密钥后账号服务根目录另有 `wake-v2.key`。两者仅限受控恢复备份，均不得提交或放进跨账号存档。后台授权绑定原账号路径、配置、服务地址、模型和协议。缺少密钥文件或更换绑定后应保持后台停用。不得用前台密钥代替。

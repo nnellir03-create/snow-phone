@@ -4,11 +4,15 @@ function createMemoryLetters({group,tr,esc,btn,nativeStatus,active,row,link,live
     const p=s.screen,d=p.draft??={query:'',valence:0.5,arousal:0.5};
     const slider=(key,caption)=>'<label class="mem-row"><span>'+caption+'</span><input type="range" min="0" max="1" step="0.05" value="'+d[key]+'" data-ob="'+key+'"><output>'+d[key].toFixed(2)+'</output></label>';
     const form=group('<label class="line">'+tr('模拟对话','Simulated message')+'<input required maxlength="256" data-ob="query" value="'+esc(d.query)+'" placeholder="'+tr('输入一句话，看看会想起什么','Enter a message to preview recall')+'"></label>'+
-      slider('valence',tr('愉悦度','Valence'))+slider('arousal',tr('唤醒度','Arousal'))+
-      '<p class="mem-hint">'+tr('只查看 OB 的模拟评分，不发送消息或保存新记忆。','Preview OB scores without sending a message or saving memories.')+'</p>')+
+      (s.replyQueue?'':slider('valence',tr('愉悦度','Valence'))+slider('arousal',tr('唤醒度','Arousal')))+
+      '<p class="mem-hint">'+tr('只查看当前记忆库的模拟评分，不发送消息或保存新记忆。','Preview library scores without sending a message or saving memories.')+'</p>')+
       btn('simulate',tr('模拟浮现','Simulate recall'),'primary',p.loading?'disabled':'');
     if(!p.data)return form+nativeStatus(p);
     const data=p.data,items=new Map((data.items??active(s)).filter(i=>!i.hidden).map(i=>[i.id,i]));
+    if(data.mode==='space')return form+(data.debug?group(row(tr('通过 / 计分','Passed / Scored'),data.debug.passed+' / '+data.debug.scored)+
+      row(tr('阈值','Threshold'),data.debug.threshold.toFixed(5))+row(tr('片段','Fragments'),esc(data.debug.tokens.join(' · ')))):'')+(data.unavailable?status(tr('语义服务不可用，显示其余通道的结果。','Semantic search unavailable. Showing other channels.')):'')+
+      (data.hits.map(h=>group(row(esc(h.title),h.score.toFixed(5))+(h.passed===false?status(tr('低于阈值','Below threshold')):'')+
+        Object.entries(h.parts).map(([k,v])=>row(({reverse:tr('反向包含','Reverse containment'),lexical:tr('关键词','Keyword'),tags:tr('标签','Tags'),links:tr('关系','Links'),semantic:tr('语义','Semantic')})[k],v.toFixed(5))).join(''))).join('')||status(tr('没有匹配项','No matches')));
     const summary=row(tr('达到浮现阈值','Above threshold'),data.passed_count+' / '+data.total_candidates)+row(tr('浮现阈值','Threshold'),data.threshold);
     return form+group(summary)+data.results.map(r=>{
       const item=items.get(r.id);

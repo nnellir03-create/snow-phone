@@ -198,6 +198,8 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const roleEditor=createCharacters({phoneDialogs,state:fields('roles messages posts'),permissionNames,systemText,route,view,
     esc,pic,role,name,avatar,button,heading,headingAction,menuKey,roleMenu,visibleInChat,save,
     saveState,field,quoteText:(...args)=>quoteText(...args),ownerRoleTools,hasForegroundTools,
+    cardMemory:globalThis.SnowPhoneModelClient?.memoryEnabled?
+      async(id,operation)=>modelClient().memoryRequest('action',{ref:await memoryPreview.binding(id,true,'card'),operation}):undefined,
     appToolPermissionRows,accountMode,budgetText:(...args)=>budgetText(...args),
     activeVoice:(...args)=>activeVoice(...args),uiIcon,voiceAPI,
     testRoleVoice:(...args)=>testRoleVoice(...args),

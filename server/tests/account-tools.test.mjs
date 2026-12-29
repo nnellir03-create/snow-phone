@@ -129,10 +129,107 @@ test('account tools persist per character, respect opt-outs and expose all app h
     const init=await page.evaluate(async()=>{
       const {state,save}=globalThis.testPage;
       state.roles.push(...['actor-a','actor-b'].map(id=>({id,name:id,permissions:{}})));
-      state.settings.behavior4=true;
+      state.settings.behavior0=true; state.settings.behavior4=true;
       return {ok:await save(),owner:!!globalThis.SnowPhoneModelClient.ownerBudget,tools:!!globalThis.SnowPhoneModelClient.accountTools};
     });
     assert.deepEqual(init,{ok:true,owner:false,tools:true});
+    await t.test('account gateway returns the committed memory space for each binding',async()=>{
+      const states=await page.evaluate(async role=>{
+        const client=globalThis.SnowPhoneModelClient;
+        const ref=await client.memoryRequest('bind',{role,channel:globalThis.crypto.randomUUID(),order:1});
+        const act=async operation=>{
+          const result=await client.memoryRequest('action',{ref,operation});
+          return operation.card?result:result.spaces;
+        };
+        await act({action:'spaceCreate',name:'East'});
+        const {choices}=await act({action:'spaceCreate',name:'West'});
+        const [east,west]=choices;
+        const replies=[
+          await act({action:'spaceBind',target:'follow',expected:'private',expectedActive:east.id}),
+          await act({action:'spaceSelect',id:west.id,expectedActive:east.id}),
+          await act({action:'spaceBind',target:east.id,expected:'follow'}),
+          await act({action:'spaceSelect',id:east.id,expectedActive:west.id}),
+          await act({action:'spaceBind',target:west.id,card:true,expected:east.id}),
+          await act({action:'spaceBind',target:'private',expected:west.id})
+        ];
+        return replies.map(r=>[r.target===r.space?'fixed':r.target,r.choices.find(c=>c.id===r.space).name]);
+      },'actor-a');
+      assert.deepEqual(states,[['follow','East'],['follow','West'],['fixed','East'],['fixed','East'],['fixed','West'],['private','']]);
+    });
+    await t.test('authenticated memory management round trips and legacy failures leave the page usable',async()=>{
+      const result=await page.evaluate(async()=>{
+        const api=globalThis.SnowPhoneModelClient;
+        const ref=await api.memoryRequest('bind',{role:'actor-a',channel:crypto.randomUUID(),order:1});
+        const act=operation=>api.memoryRequest('action',{ref,operation});
+        const shared=(await act({action:'spaceCreate',name:'Disposable'})).spaces.choices.find(x=>x.name==='Disposable');
+        const {id,revision}=shared;
+        const renamed=await act({action:'spaceRename',id,revision,name:'Renamed'});
+        const retired=await act({action:'spaceRetire',id,revision:revision+1,confirm:true});
+        const restore=await act({action:'spaceRestore',id,revision:revision+2,confirm:true});
+        const rejected=[];
+        for(const action of ['pin','anchor','forget']){
+          try{await act({action,id:'missing',value:true})}catch{rejected.push(action)}
+        }
+        const progress=await act({action:'historyProgress'});
+        const reviews=await act({action:'toolReviews'});
+        const summary=await act({action:'view',summary:true});
+        return [renamed.spaces.choices.find(c=>c.id===id).name,retired.spaces.retired.some(x=>x.id===id),
+          restore.spaces.choices.some(x=>x.id===id),rejected,progress.groups,reviews.items,Object.hasOwn(summary.summary,'anchors')];
+      });
+      assert.deepEqual(result,['Renamed',true,true,['pin','anchor','forget'],[],[],false]);
+      assert.deepEqual(errors,Array.from({length:3},()=>['/api/v1/business/memory/action',403]));
+      errors.splice(0,3);
+    });
+    await t.test('account space works without an OB runtime',async()=>{
+      const result=await page.evaluate(async()=>{
+        const api=globalThis.SnowPhoneModelClient;
+        const bind=role=>api.memoryRequest('bind',{role,channel:crypto.randomUUID(),order:1});
+        const run=(ref,operation)=>api.memoryRequest('action',{ref,operation});
+        const a=await bind('actor-a'),b=await bind('actor-b');
+        await run(a,{action:'writeNote',request:crypto.randomUUID(),title:'Cedar',content:'Cedar garden',category:1,folder:'Books',tags:['green']});
+        const summary=async ref=>(await run(ref,{action:'view',summary:true})).summary.count;
+        return [await summary(a),await summary(b)];
+      });
+      assert.deepEqual(result,[1,0]);
+      await page.evaluate(()=>globalThis.testPage.go('chat','actor-a'));
+      await page.click('[data-menu=chatInsights]');
+      await page.click('[data-mem=memory]');
+      await page.locator('.mem-person').waitFor();
+      assert.doesNotMatch(await page.locator('.mem-person').innerText(),/Ombre-Brain/);
+      await page.click('[data-mem=library]');
+      await page.click('[data-mem=catalog]');
+      await page.locator('details').filter({has:page.locator('[data-fact=folderName]')}).locator('summary').click();
+      await page.fill('[data-fact=folderName]','Travel');
+      await page.click('[data-mem=catFolderCreate]');
+      await page.locator('[data-fact=filterFolder] option[value=Travel]').waitFor({state:'attached'});
+      await page.click('[data-mem=ranking]');
+      assert.equal(await page.inputValue('[data-ranking-weight=lexical]'),'10');
+      assert.equal(await page.inputValue('[data-ranking-weight=semantic]'),'0');
+      await page.selectOption('[data-mem-field=mode]','keyword',{timeout:5000});
+      await page.fill('[data-mem-preview]','Cedar');
+      await page.click('[data-mem=rankPreview]');
+      await page.locator('[data-ranking-counts]').waitFor({timeout:5000});
+      assert.equal(await page.locator('[data-ranking-order]').count(),1);
+      const debug=await page.locator('[data-space-debug]').innerText();
+      assert.match(debug,/0\.02500/);
+      assert.match(debug,/13\.000/);
+      assert.match(debug,/cedar/i);
+      await page.click('[data-mem=resetWeights]');
+      assert.equal(await page.inputValue('[data-mem-field=mode]'),'balanced');
+      assert.equal(await page.inputValue('[data-ranking-weight=links]'),'0.4');
+      await page.locator('[data-ranking-weight=lexical]').evaluate(input=>{
+        input.value='1';
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+      });
+      await page.click('[data-mem=saveWeights]');
+      await page.click('[data-mem=ranking]',{timeout:5000});
+      assert.equal(await page.inputValue('[data-ranking-weight=lexical]'),'1');
+      await page.fill('[data-mem-preview]','garden');
+      await page.click('[data-mem=rankPreview]');
+      const saved=await page.locator('[data-space-debug]').innerText({timeout:5000});
+      assert.match(saved,/0\.02500/);
+      assert.match(saved,/0 \/ 1 \/ 1/);
+    });
     const open=async id=>page.evaluate(async id=>{
       globalThis.testPage.go('profile',id);
       await globalThis.testPage.restoreAppToolBinding(id,true);

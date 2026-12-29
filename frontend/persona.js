@@ -4,7 +4,7 @@ function chatPersona(char){
 }
 function characterPersona(char){
   const budget=18000;
-  const profile={name:char.name||name(char),nickname:char.nickname,gender:char.gender,personality:char.personality,
+  const profile={name:char.name||name(char),nickname:char.nickname,gender:char.gender,personality:char.personality,identity:char.identity,behavior:char.behavior,chatPrompt:char.chatPrompt,
         relation:char.relation,prompt:char.prompt,background:char.bs,foodLikes:char.foodLikes,foodDislikes:char.foodDislikes,foodReview:char.foodReview};
   const encoder=new TextEncoder();
   // Preserve short fields. Only the request gets explicitly labelled excerpts of over-budget fields.

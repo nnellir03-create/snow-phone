@@ -1,4 +1,5 @@
 import type {DatabaseSync} from 'node:sqlite';
+import {chatId} from './chat-timeline.ts';
 import {fail} from '../contracts.ts';
 import {recentOrderPriceIntent} from '../core/tool-selection.ts';
 import {hasAccountHistory} from './account-history.ts';
@@ -10,7 +11,8 @@ export type ChatEntry={role:'user'|'assistant';text:string;ref?:ChatRef;withdraw
 export type OrderPriceTool='read_shopping_orders'|'read_takeout_orders';
 type OrderPrice={tool:OrderPriceTool;title:string;cents:number;verify:()=>boolean};
 export type LocalMemoryRef={call:string|null;id:string;revision:number};
-export type ChatContext={history:ChatEntry[];historyLimited?:true;hasEarlierTurn?:true;current:ChatRef;quotes:(ChatRef|null)[];
+export type SummaryBoundary={ordinal:number;bubble:number;id:string};
+export type ChatContext={spaceProfile?:string;summary?:string;dialogueReview?:string;history:ChatEntry[];historyLimited?:true;hasEarlierTurn?:true;current:ChatRef;quotes:(ChatRef|null)[];
   recentOrderPrice?:(allowed:(tool:OrderPriceTool)=>boolean,visible?:ReadonlyMap<string,ChatRef>)=>OrderPrice|undefined;
   localMemoryRefs?:ReadonlyMap<string,LocalMemoryRef>;
   localMemories?:(submitted:readonly string[])=>string[];verify?:()=>boolean};
@@ -43,22 +45,23 @@ function dialogueSource(db:DatabaseSync){
 }
 
 function dialogueWindow(db:DatabaseSync,role:string,ordinal:number,stamp:number|null,history:number|undefined,
-    inputLimit:number,{archive,dialogue,live,calls}:ReturnType<typeof dialogueSource>){
+    inputLimit:number,{archive,dialogue,live,calls}:ReturnType<typeof dialogueSource>,after?:SummaryBoundary){
   // Sort lightweight keys so large media payloads stay out of SQLite's sort buffer.
   // A regenerated reply can only see the conversation as of its own user message.
   function* previous(){
-    const keys=db.prepare(`SELECT id,NULL AS call,COALESCE(created_at,0) AS stamp,0 AS by_call,ordinal,bubble,
-        source_ordinal IS NOT NULL AS imported FROM messages
-      WHERE ${dialogue} AND ordinal<?
+    const keys=db.prepare(`SELECT id,NULL AS call,
+        (SELECT sent_at FROM chat_entries WHERE chat_id=? AND entry_id=messages.entry_id) AS stamp,
+        0 AS by_call,ordinal,bubble,source_ordinal IS NOT NULL AS imported FROM conversation_parts messages
+      WHERE ${dialogue} AND ordinal<? ${after?'AND source_ordinal IS NULL AND (ordinal,bubble,id)>(?,?,?)':''}
       UNION ALL SELECT t.id,c.id,COALESCE(t.created_at,0),1,c.ordinal,t.ordinal,0
         ${calls}
       ORDER BY imported,stamp DESC,by_call DESC,ordinal DESC,bubble DESC,id DESC`);
     const call=db.prepare('SELECT payload FROM call_turns WHERE call_id=? AND id=?');
-    for(const key of keys.iterate(role,ordinal,role,stamp,stamp)){
+    for(const key of keys.iterate(chatId(role),role,ordinal,...(after?[after.ordinal,after.bubble,after.id]:[]),role,stamp,stamp)){
       const row=(key.call===null?live.get(role,key.id,ordinal):call.get(key.call,key.id)) as Row;
       yield {row,old:false,isCall:key.call!==null};
     }
-    if(archive){
+    if(archive&&!after){
       const older=db.prepare(`SELECT id,ordinal,revision,payload FROM account_history_messages
         WHERE role_id=? ORDER BY ordinal DESC,bubble DESC,id DESC`);
       for(const row of older.iterate(role))yield {row:row as Row,old:true,isCall:false};
@@ -112,7 +115,7 @@ export function contactHistory(db:DatabaseSync,role:string,turns:number){
 }
 
 export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnId:string,text:string,
-    history:number|undefined,inputLimit=Infinity):ChatContext{
+    history:number|undefined,inputLimit=Infinity,after?:SummaryBoundary):ChatContext{
   const {role,id}=source;
   const sourceRows=dialogueSource(db);
   const {active,archive,live,calls}=sourceRows;
@@ -135,7 +138,7 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
   }
 
   const stamp=Number.isFinite(message.createdAt)?message.createdAt:null;
-  const {rows,hasEarlierTurn,bytes}=dialogueWindow(db,role,ordinal,stamp,history,inputLimit,sourceRows);
+  const {rows,hasEarlierTurn,bytes}=dialogueWindow(db,role,ordinal,stamp,history,inputLimit,sourceRows,after);
   const result:ChatContext={current:reference(current,message),history:rows.reverse(),quotes,...(hasEarlierTurn&&{hasEarlierTurn:true}),...(bytes>inputLimit&&{historyLimited:true})};
   const refs=[result.current,...rows.map(item=>item.ref),...quotes].filter((ref):ref is ChatRef=>!!ref);
   // Only the submitted subset is eligible, including on hosts without MemoryService.
@@ -148,7 +151,7 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
         AND deleted=0 AND json_type(payload,'$.behavior0')='true'`).get())return matches;
     if(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_settings'").get()&&
         !db.prepare(`SELECT 1 FROM memory_settings s JOIN memory_runtime_registry r ON r.role_id=s.role_id
-          WHERE s.role_id=? AND r.archived=0 AND json_type(s.value,'$.read')='true'`).get(role))return matches;
+          WHERE s.role_id=? AND ${db.prepare("SELECT 1 FROM sqlite_temp_schema WHERE name='account_memory_scope'").get()?'1':'r.archived=0'} AND json_type(s.value,'$.read')='true'`).get(role))return matches;
     const rows=db.prepare(`WITH requested AS (SELECT value FROM json_each(?))
       SELECT id,NULL AS call,revision,json_extract(payload,'$.text') AS text
         FROM messages WHERE ${active} AND ordinal<? AND NOT COALESCE(json_extract(payload,'$.revoked'),0)

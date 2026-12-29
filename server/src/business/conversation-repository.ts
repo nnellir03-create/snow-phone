@@ -1,5 +1,6 @@
 import {readSnapshot,applyOperation,canonicalDigest} from './operation.ts';
 import {toolSettings} from './apps-schema.ts';
+import {chatId,recordReply} from './chat-timeline.ts';
 import {chatContext} from './chat-context.ts';
 import {canWithdraw,checkChatReceipt,validateQuotes,withdrawn,withPreviews,type AgentReply} from './chat-actions.ts';
 import {archivedCount,archivedPage,hasAccountHistory,stageAccountHistory} from './account-history.ts';
@@ -9,7 +10,7 @@ import {fail} from '../contracts.ts';
 import {field,type ConversationImport,type SourceRow} from './conversation-import.ts';
 import type {Profile} from './profile-repository.ts';
 
-type MessageRow={source_ordinal:number|null;id:string;role_id:string;ordinal:number;bubble:number;revision:number;payload:string;turn_id:string|null;attempt_id:string|null;author:string|null};
+type MessageRow={entry_id:string;sent_at:number;source_ordinal:number|null;id:string;role_id:string;ordinal:number;bubble:number;revision:number;payload:string;turn_id:string|null;attempt_id:string|null;author:string|null};
 type CallRow={source_ordinal:number|null;id:string;role_id:string;ordinal:number;revision:number;payload:string;end_message_id:string|null};
 type Ref={id:string;revision:number};
 type MessageInput={id:string;profile:Profile};
@@ -66,13 +67,14 @@ export class ConversationRepository{
   }
 
   private readMessage(role:string,id:string){
-    const row=this.db.prepare('SELECT * FROM messages WHERE role_id=? AND id=? AND deleted=0').get(role,id) as MessageRow|undefined;
+    const row=this.db.prepare(`SELECT m.*,e.sent_at FROM conversation_parts m JOIN chat_entries e
+      ON e.chat_id=? AND e.entry_id=m.entry_id WHERE m.role_id=? AND m.id=? AND m.deleted=0`).get(chatId(role),role,id) as MessageRow|undefined;
     if(!row)return fail(404,'business_message_missing');
     return row;
   }
 
-  chatContext(source:{role:string;id:string},turnId:string,text:string,history:number|undefined,inputLimit?:number){
-    return chatContext(this.db,source,turnId,text,history,inputLimit);
+  chatContext(source:{role:string;id:string},turnId:string,text:string,history:number|undefined,inputLimit?:number,after?:import('./chat-context.ts').SummaryBoundary){
+    return chatContext(this.db,source,turnId,text,history,inputLimit,after);
   }
 
   chatSourceCurrent(source:{role:string;id:string},turn:string,text:string){
@@ -104,11 +106,18 @@ export class ConversationRepository{
 
   list(role:string,limit:number,after?:MessageCursor){
     this.ready(role);
-    const rows=after
-      ?this.db.prepare(`SELECT * FROM messages WHERE role_id=? AND deleted=0 AND (ordinal,bubble,id)>(?,?,?)
-          ORDER BY ordinal,bubble,id LIMIT ?`).iterate(role,after.ordinal,after.bubble,after.id,limit+1)
-      :this.db.prepare('SELECT * FROM messages WHERE role_id=? AND deleted=0 ORDER BY ordinal,bubble,id LIMIT ?')
-        .iterate(role,limit+1);
+    const chat=chatId(role);
+    // Resolve the old public cursor against the bound chat, including a row
+    // deleted between page requests. No client-supplied clock can change scope.
+    const anchor=after&&this.db.prepare(`SELECT e.sent_at FROM conversation_parts m JOIN chat_entries e
+      ON e.chat_id=? AND e.entry_id=m.entry_id WHERE m.role_id=? AND m.id=? AND m.ordinal=? AND m.bubble=?`)
+      .get(chat,role,after.id,after.ordinal,after.bubble);
+    if(after&&!anchor)return fail(409,'business_revision_conflict');
+    const rows=this.db.prepare(`SELECT m.*,e.sent_at FROM chat_entries e CROSS JOIN conversation_parts m
+      WHERE e.chat_id=? AND m.role_id=? AND m.entry_id=e.entry_id AND m.deleted=0
+      ${after?'AND e.sent_at>=? AND (e.sent_at,m.ordinal,m.bubble,m.id)>(?,?,?,?)':''}
+      ORDER BY e.sent_at,m.ordinal,m.bubble,m.id LIMIT ?`)
+      .iterate(chat,role,...(after&&anchor?[anchor.sent_at,anchor.sent_at,after.ordinal,after.bubble,after.id]:[]),limit+1);
     // Bulk page refreshes can span thousands of short messages. Stop before large
     // payloads accumulate, always advancing by at least one row.
     const items=[];
@@ -276,7 +285,7 @@ export class ConversationRepository{
       const patch=command.action==='remember'?{remembered:command.remembered}:command.patch;
       if(web&&(JSON.parse(row.payload).revoked||['revoked','quotes','quotePreviews'].some(k=>Object.hasOwn(patch,k))))
         return fail(403,'app_tool_permission_denied');
-      for(const key of ['id','role','author','turnId','attemptId','createdAt'])
+      for(const key of ['id','role','author','turnId','attemptId','createdAt','chatId','entryId','timestamp'])
         if(Object.hasOwn(patch,key))return fail(400,'business_message_identity_immutable');
       if(Object.hasOwn(patch,'toysInvite')){
         const previous=JSON.parse(row.payload);
@@ -327,7 +336,8 @@ export class ConversationRepository{
     const provenance=(row:MessageRow)=>this.db.prepare('SELECT source_ordinal FROM messages WHERE role_id=? AND id=?').get(role,row.id)?.source_ordinal;
     let imported=source?provenance(source):null;
     let retained=new Map<string,MessageRow>();
-    if(source&&this.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND attempt_id=?').get(role,String(first.attemptId)))
+    if(source&&(this.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND attempt_id=?').get(role,String(first.attemptId))||
+      this.db.prepare('SELECT 1 FROM chat_entries WHERE chat_id=? AND entry_id=?').get(chatId(role),'reply:'+first.attemptId)))
       return fail(409,'business_attempt_already_saved');
     if(command.action==='regenerate'){
       const targets=command.replaces.map(ref=>this.checkRevision(role,ref));
@@ -358,10 +368,14 @@ export class ConversationRepository{
       this.db.prepare('UPDATE messages SET payload=?,turn_id=?,revision=revision+1 WHERE id=?')
         .run(JSON.stringify(payload),String(first.turnId),source.id);
     }
+    // Encode one reply timestamp, even when an older client sends a different
+    // display timestamp for every bubble. Regeneration stays in its original slot.
+    const replyTime=source&&imported===null?recordReply(this.db,role,String(first.attemptId),
+      retained.values().next().value?.sent_at??first.createdAt):undefined;
     return command.messages.map(({id,profile},bubble)=>{
       if(profile.id!==undefined&&profile.id!==id)return fail(400,'business_message_identity_mismatch');
       const target=retained.get(id);
-      const payload={...profile,role,id};
+      const payload={...profile,role,id,...(replyTime!==undefined&&{createdAt:replyTime})};
       if(target){
         const previous=JSON.parse(target.payload) as Profile;
         if(previous.charMedia&&typeof previous.charMedia==='object'&&'kind' in previous.charMedia&&previous.charMedia.kind==='image')
@@ -379,7 +393,7 @@ export class ConversationRepository{
         delete previous.musicArtwork;
         delete previous.songComment;
         delete previous.gameInvite;
-        const replacement:Profile={...(profile.revoked?{}:previous),...payload,...(Object.hasOwn(previous,'createdAt')&&{createdAt:previous.createdAt})};
+        const replacement:Profile={...(profile.revoked?{}:previous),...payload,...(replyTime===undefined&&Object.hasOwn(previous,'createdAt')&&{createdAt:previous.createdAt})};
         this.db.prepare(`UPDATE messages SET payload=?,ordinal=?,bubble=?,revision=revision+1,turn_id=?,attempt_id=?,
            replaces_attempt=? WHERE id=?`).run(JSON.stringify(replacement),ordinal,bubble,field(profile.turnId),field(profile.attemptId),
           previousAttempt,id);

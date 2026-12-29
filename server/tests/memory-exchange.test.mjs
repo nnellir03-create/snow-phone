@@ -28,6 +28,25 @@ const undo=(f,batch)=>f.action({action:'undoTransfer',batch,confirm:true});
 const report=f=>f.action({action:'exportMemories'});
 const sort=file=>file.memories.slice().sort((a,b)=>a.uuid.localeCompare(b.uuid));
 
+test('Shared import, review, export and undo follow the card space without exporting private facts',async t=>{
+  const f=memoryFixture(t,{account:true,legacyStore:true}),file=data();
+  f.configure({read:true,retrieve:true});
+  const message=f.add('Private text');
+  await f.action({action:'writeNote',request:randomUUID(),title:'Cedar',category:3,content:'Private text',folder:'',tags:[]});
+  f.remember('Private text',{sources:[message]});
+  const shared=(await f.action({action:'spaceCreate',name:'Lake'})).spaces.choices[0].id;
+  await f.action({action:'spaceBind',target:shared});
+  const batch=(await load(f,file)).transfers[0].id;
+  await approve(f,batch);
+  assert.deepEqual(sort(await report(f)),sort(file));
+  await f.action({action:'spaceBind',target:'private'});
+  assert.equal((await report(f)).memories.length,1);
+  await assert.rejects(undo(f,batch),/memory_stale/);
+  await f.action({action:'spaceBind',target:'follow'});
+  await undo(f,batch);
+  assert.equal((await report(f)).memories.length,0);
+});
+
 test('Operit Android 1.0 identity, weights, timestamps, link direction, tags and whitespace round trip after explicit review',async t=>{
   const f=memoryFixture(t),file=data();
   const noVersion={...file};delete noVersion.version;

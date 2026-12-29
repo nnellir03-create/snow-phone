@@ -251,6 +251,28 @@ export const accountClient=`(()=>{
   };
   setTimeout(organize,8000);
   setInterval(organize,60000);
+  // Only the server minute scan can issue a dispatch. Reconnect the keyless
+  // notification channel independently of the page's summary checks.
+  async function watchMemory(){
+    const {signal}=sessionWork;
+    const client=window.SnowPhoneModelClient;
+    let delay=5000;
+    try{
+      if(signal.aborted||!navigator.onLine||!client?.memoryEnabled||!window.snowAccount.openedAt||
+          !Number.isSafeInteger(after)||after<0)return;
+      const vault=load('text');
+      if(!memoryIds(vault,['organize']).some(id=>vault[id]))return;
+      const response=await postAccount('memory-due',{},{
+        redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(35000)])});
+      if(!response.ok)return;
+      const {dispatch}=await response.json();
+      if(dispatch&&!signal.aborted)await client.modelSettings('/account-organize',{method:'POST',body:{dispatch},
+        signal:AbortSignal.any([signal,AbortSignal.timeout(180000)])});
+      delay=dispatch?5000:1000;
+    }catch{/* No response grants permission to dispatch. */}
+    finally{setTimeout(watchMemory,delay);}
+  }
+  setTimeout(watchMemory,9000);
   window.snowClaimDaily=async(role,kind,time,options={})=>{
     const vault=load('text');
     if(!options.result&&!vault.active?.some(id=>vault[id]))return options.day?{claimed:false,status:'missing_key'}:false;
@@ -291,11 +313,12 @@ export const accountClient=`(()=>{
       const vault=load(kind);
       const id=settings?.[1]||draft?.id;
       let ids=id?[id]:vault.active||[];
-      if(path==='/api/v1/b2/account-organize')ids=memoryIds(vault,['organize','summary']);
+      if(path==='/api/v1/b2/account-organize')ids=memoryIds(vault,
+        typeof init.body==='string'&&JSON.parse(init.body)?.dispatch?['organize']:['organize','summary']);
       else if(path==='/api/v1/business/memory/action'){
         const action=typeof init.body==='string'?JSON.parse(init.body)?.operation?.action:'';
         ids=action==='summarize'?memoryIds(vault,['summary']):
-          ['run','startHistory','resumeHistory','retry'].includes(action)?memoryIds(vault,['organize']):[];
+          ['spaceCheck','spaceClassify','startHistory','continueHistory','resumeHistory','retry','indexBatch','rankPreview','search'].includes(action)?memoryIds(vault,['organize']):[];
       }else if(path.startsWith('/api/v1/business/memory/')||path==='/api/v1/b2/settings-memory')ids=[];
       const keys=ids.map(i=>vault[i]).filter(Boolean);
       if(keys.length)headers.set('X-SP-Device',btoa(JSON.stringify(keys)));

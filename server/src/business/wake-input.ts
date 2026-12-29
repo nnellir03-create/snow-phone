@@ -76,7 +76,7 @@ function interaction(db:DatabaseSync,role:string,now:number){
 function recentCare(db:DatabaseSync,role:string,now:number){
   if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_concerns'").get())return false;
   return !!db.prepare(`SELECT 1 FROM memory_concerns c
-    JOIN memory_runtime_registry r ON r.role_id=c.role_id AND r.archived=0
+    JOIN memory_runtime_registry r ON r.role_id=c.role_id AND ${db.prepare("SELECT 1 FROM sqlite_temp_schema WHERE name='account_memory_scope'").get()?'1':'r.archived=0'}
     JOIN memory_settings m ON m.role_id=c.role_id
     WHERE c.role_id=? AND c.asked BETWEEN ? AND ?
     AND json_type(m.value,'$.read')='true' AND json_type(m.value,'$.retrieve')='true'

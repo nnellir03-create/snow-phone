@@ -140,13 +140,15 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
       }
     });
     verify();
-    const calls=[...outcome.calls];
+    // The executor accepts results in plan order and stops at the first unverified step.
+    const calls=[...outcome.calls],receipts=[...outcome.results.values()];
     if(outcome.outcome==='success'&&invitation){
       const extra={name:invitation,arguments:{},callId:'invitation'};
       budget.batch([extra]);
       calls.push(extra);
+      receipts.push({status:'pending_delivery'});
     }
-    request.trace?.select(calls)?.(outcome.results.size+Number(calls.length>outcome.calls.length));
+    request.trace?.select(calls)?.(receipts);
     if(outcome.outcome!=='success')return skip;
     if(last.name===voiceInvitation.name)voice?.();
     else if(last.name===amberInvitation.name)bar?.();

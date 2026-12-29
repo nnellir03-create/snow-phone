@@ -377,7 +377,7 @@ test('Private turns refresh the active role binding and propagate a permission d
   const calls=[];
   let denied=false;
   const createBinding=factory('memory-binding','createMemoryBinding',{crypto:globalThis.crypto});
-  const api=createBinding({live:true,preview:false,route:{roleId:'a'},reset(){},
+  const api=createBinding({live:true,preview:false,route:{roleId:'a'},findRole:id=>id==='a'?{id}:undefined,reset(){},
     modelClient:()=>({memoryRequest:async(action,body)=>{calls.push(body);if(denied)throw Error('memory_forbidden');return {binding:'ref'+calls.length,channel:body.channel};}})});
   api.selectMemoryRole('a');
   const first=await api.binding('a');

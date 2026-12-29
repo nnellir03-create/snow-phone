@@ -13,6 +13,7 @@ import {z} from 'zod';
 type Purpose='register'|'reset';
 type Options={
   tasks?:AccountTasks;
+  memoryPulse?:import('./memory-pulse.ts').MemoryPulse;
   pushSender?:Awaited<ReturnType<typeof createPushSender>>;
   dailyState?:(owner:string,role:string,kind:'schedule'|'diary',day:string,scope:DailyScope)=>Promise<DailyState>;
   file:string;origin:string;deliver:(email:string,purpose:Purpose,code:string)=>Promise<void>};
@@ -40,7 +41,7 @@ function session(req:FastifyRequest){
   return matches?.length===1?hash(matches[0].slice(cookie.length+1)):'';
 }
 
-export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyState,pushSender,tasks}:Options){
+export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyState,pushSender,tasks,memoryPulse}:Options){
   if(new URL(origin).origin!==origin||!origin.startsWith('https://'))throw Error('Invalid account origin');
   const db=openDatabase('accounts',file);
   db.exec(`PRAGMA foreign_keys=ON;
@@ -178,6 +179,15 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
       if(!command.success)return error(400);
       return tasks.control(id,session(req),command.data);
     }
+    if(action==='memory-due'&&memoryPulse){
+      if(req.headers['x-sp-account']!==id||!z.strictObject({}).safeParse(req.body).success)return error(403);
+      if(reply.raw.destroyed)return {};
+      const stop=new AbortController();
+      reply.raw.once('close',()=>stop.abort());
+      const dispatch=await memoryPulse.wait(id,AbortSignal.any([stop.signal,AbortSignal.timeout(25000)]));
+      if(identify(req)!==id)return error(401);
+      return {dispatch};
+    }
     if(action==='sense-page'){
       if(req.headers['x-sp-account']!==id||!z.strictObject({}).safeParse(req.body).success)return error(403);
       const device=sense?.find(id);
@@ -288,5 +298,6 @@ export function registerAccounts(app:FastifyInstance,{file,origin,deliver,dailyS
     }catch(error){db.exec('ROLLBACK');throw error;}
   }
   const replaced=(owner:string)=>db.prepare('SELECT stamp FROM account_replacements WHERE owner=?').get(owner)?.stamp as string|undefined;
-  return {notifications,active,identify,session,claim,idleAvailable,registerSense,dailyAvailable:daily.available,dailyDispatch:daily.dispatch,replace,replaced};
+  const onlineOwners=()=>db.prepare('SELECT DISTINCT owner FROM devices WHERE expires>?').all(Date.now()).map(row=>String(row.owner));
+  return {notifications,active,onlineOwners,identify,session,claim,idleAvailable,registerSense,dailyAvailable:daily.available,dailyDispatch:daily.dispatch,replace,replaced};
 }

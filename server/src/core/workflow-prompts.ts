@@ -5,6 +5,7 @@ export const workflowPromptsV1={
   select:'Choose a unique numeric min or max, or one exact match with unique. Use where for equality and exclude for a field shared with an earlier list. Use catalog to page within budget. Ties, missing matches and incomplete lists stop execution. The chosen row is selected. Prices are cents.',
   when:'All checks must pass on earlier results. Missing paths such as selected.cents stop execution. Omit value for exists.',
   bind:'Bind only omitted arguments using these verified links. Never bind private text, instructions, permissions or amounts.',
+  memoryPage:'recall_character_memory.snapshotId -> recall_character_memory.snapshotId. Set a limit on the first search. For each next page, bind the previous snapshotId and pass only an optional limit.',
   success:'Write your in-character reply here for every gift. It appears only after all receipts are verified. For a lookup alone, omit this field. The app displays the verified records. Never imply acceptance.',
   unavailable:'Reply if data is missing, ambiguous or fails a check. Do not claim success.',
   failed:'Reply if unconfirmed. Never assume success or repeat a charge.',
@@ -17,7 +18,7 @@ export const workflowPromptsV1={
     get_garden_tasks:'data.tasks',read_daily_checkins:'steps, waterCups, mealsLogged',
     get_calendar_events:'truncated, data.events',get_upcoming_events:'truncated, data.events',
     read_shared_reading_position:'chapter, anchor',get_couple_overview:'messages, minutes, unlocked',
-    read_relationship_date:'date',get_user_status:'records',recall_character_memory:'items',read_character_letters:'items'
+    read_relationship_date:'date',get_user_status:'records',recall_character_memory:'items',get_memory_by_title:'items',query_memory_links:'items',read_character_letters:'items'
   } as Record<string,string>,
   lookup:'Follow action schemas and these read signatures. Fields ending in ? are optional.'
 } as const;

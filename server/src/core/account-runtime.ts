@@ -24,13 +24,12 @@ if(import.meta.main){
   const env=process.env;
   if(process.versions.node!=='24.13.0'||env.SP_SCOPE!=='prod'||env.SP_ACCOUNTS!=='v1'||
      env.NODE_TLS_REJECT_UNAUTHORIZED==='0'||process.getuid?.()!==21091||
-     !env.SNOW_PHONE_OB_SERVER||!env.SNOW_PHONE_OB_PYTHON||env.SP_OWNER_BUDGET||env.SP_BACKGROUND)
+     env.SP_OWNER_BUDGET||env.SP_BACKGROUND)
     throw Error('Incompatible account runtime');
   const deliver=deliveryFromDescriptor(3,foreground().transport);
   const proxy=privateProxy(env);
   if(!proxy)throw Error('Missing authenticated private proxy');
-  const app=await accountGateway({root:'/state/accounts',proxy,deliver,
-    memory:{server:env.SNOW_PHONE_OB_SERVER,python:env.SNOW_PHONE_OB_PYTHON}});
+  const app=await accountGateway({root:'/state/accounts',proxy,deliver});
   try{
     await app.listen({path:proxy.path});
     proxy.ready();

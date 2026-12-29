@@ -40,7 +40,7 @@ function memoryModelChoices(data){
   return '<section class="glass mem-model-select"><b>'+tr('记忆使用的文字模型','Memory models')+'</b>'+
     '<p>'+tr('对所有角色生效。聊天仍用上方使用中的模型。选择其他服务会将相应的记忆输入发往该服务。','Applies to all characters. Chat keeps the active model. Memory inputs go to the service selected for each task.')+'</p>'+
     field('organize',tr('事实提取','Fact extraction'))+field('summary',tr('阶段摘要','Phase summary'))+
-    '<p>'+tr('本地向量模型独立运行。托管任务仍须匹配原授权。用量可在账单中按功能查看。','Local embeddings are separate. Managed tasks still require a matching grant. Filter the bill by feature to see usage.')+'</p>'+
+    '<p>'+tr('托管任务仍须匹配原授权。用量可在账单中按功能查看。','Managed tasks still require a matching grant. Filter the bill by feature to see usage.')+'</p>'+
     '<button type="button" class="primary" data-core-model="memoryRoutes">'+tr('保存记忆模型','Save memory models')+'</button></section>';
 }
 function modelPage(panel){

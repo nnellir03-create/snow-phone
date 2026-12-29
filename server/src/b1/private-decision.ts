@@ -5,7 +5,9 @@ import {runWorkflowTool,workflowName,workflowTool} from '../core/workflow-tool.t
 import type {Usage} from '../contracts.ts';
 import {diagnosticTool} from './round-trace.ts';
 import {ArgumentFailure,normalize,indexResults,rejectDuplicateCalls,takeActionReply,type ToolCall} from './tool-codec.ts';
-import type {runToolTurns,ToolMetrics} from './tool-turns.ts';
+import {memoryDialogueV1} from '../prompts.ts';
+import type {Continuation} from './native.ts';
+import {aggregate,type runToolTurns,type ToolMetrics} from './tool-turns.ts';
 import {callModel,DirectFailure,redact} from './client.ts';
 
 // Foreground, unsolicited contact and sense turns share a model boundary.
@@ -34,8 +36,6 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
   metrics:Params[3],features:Params[4]={},before?:Params[5],active?:Params[6]){
   const {signal,workflow,describeCapabilities}=request;
   const started=performance.now();
-  let status:number|undefined,usage:Usage|undefined,dispatched=false;
-  let parts:Parameters<typeof normalize>[1]|undefined;
   const rounds:ToolMetrics['rounds']=[];
   const registry=[...definitions,...workflow?.reads??[]];
   if(new Set(registry.map(t=>t.name)).size!==registry.length)throw new DirectFailure('duplicate_tool_definition');
@@ -45,6 +45,9 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
   const reads=workflow?.reads.filter(t=>initial.has(t.name))??[];
   const plan=workflow&&!describeCapabilities?workflowTool(reads,actions):undefined;
   const offered=describeCapabilities?[]:plan?[...actions,plan]:actions;
+  const search=workflow?.memoryDialogue&&!describeCapabilities?reads.find(t=>t.name==='recall_character_memory'):undefined;
+  const recall=search&&{...search,description:search.description+memoryDialogueV1.search};
+  if(recall)offered.push(recall);
   const messages=structuredClone(request.messages);
   if(describeCapabilities){
     const system=messages?.find(m=>m.role==='system');
@@ -54,22 +57,29 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
   const current=messages?.at(-1)?.content??'';
   const send=(text:string|string[])=>JSON.stringify({reply:Array.isArray(text)?
     text.map(t=>redact(t,request.key)):redact(text,request.key)});
-  const executed:ToolCall[]=[];
-  let completed=0,finish:((n:number)=>void)|undefined;
   try{
-    let reply:string;
-    try{
-      reply=await privateDecision({...request,messages,onProgress:()=>{},onHeaders:s=>{status=s;},
-        nativeFeatures:{...features,tools:offered.length?offered.map(({name,description,inputSchema})=>({name,description,inputSchema})):undefined},
-        onDispatch:()=>{dispatched=true;},onUsage:u=>{usage={...usage,...u};},
-        onToolTurn:offered.length?p=>{parts=p;}:undefined});
-    }finally{
-      if(dispatched)rounds.push({tools:offered.map(t=>t.name),durationMs:Math.round(performance.now()-started),status,usage});
-    }
-    signal.throwIfAborted();
-    if(!parts)return reply;
-    const tools=new Map(offered.map(t=>[t.name,t]));
-    const calls=normalize(request.protocol??'openai-compatible',parts,tools,new Set(),0,true);
+    const history:Continuation[]=[];
+    const ids=new Set<string>();
+    const ask=async(tools:typeof offered)=>{
+      const start=performance.now();
+      let status:number|undefined,usage:Usage|undefined,dispatched=false;
+      let parts:Continuation['assistant']|undefined;
+      const invoke=history.length?callModel:privateDecision;
+      try{
+        const reply=await abortable(invoke({...request,messages,onProgress:()=>{},onHeaders:s=>{status=s;},
+          nativeFeatures:{...features,...history.length&&{history},tools:tools.length?tools.map(({name,description,inputSchema})=>({name,description,inputSchema})):undefined},
+          onDispatch:()=>{dispatched=true;},onUsage:u=>{usage={...usage,...u};},
+          onToolTurn:tools.length?p=>{parts=p;}:undefined}),signal);
+        signal.throwIfAborted();
+        return {reply,assistant:parts};
+      }finally{
+        if(dispatched)rounds.push({tools:tools.map(t=>t.name),durationMs:Math.round(performance.now()-start),status,usage});
+      }
+    };
+    const {reply,assistant}=await ask(offered);
+    if(!assistant)return reply;
+    const protocol=request.protocol??'openai-compatible';
+    const calls=normalize(protocol,assistant,new Map(offered.map(t=>[t.name,t])),ids,0,true);
     rejectDuplicateCalls(calls);
     const packages=active&&openPackages(registry,active,resolve,[],false,[],true);
     const dispatch=async(batch:readonly ToolCall[]):Promise<Data[]>=>{
@@ -77,21 +87,44 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
       const live=available();
       if(batch.some(c=>!initial.has(c.name)||!live.includes(c.name)))throw new DirectFailure('app_tool_permission_denied',403);
       packages?.offer(live);
-      if(!finish)finish=request.trace?.select(batch);
-      executed.push(...batch);
       const input=structuredClone(batch);
-      const results=await abortable(packages?packages.run(input,signal):resolve(input,signal),signal);
-      signal.throwIfAborted();
-      const byId=indexResults(results,batch.length);
-      const values=batch.map(call=>{
-        const value=byId.get(call.callId);
-        if(!value||typeof value!=='object'||Array.isArray(value))throw new DirectFailure('invalid_tool_results');
-        return structuredClone(value);
-      });
-      completed+=values.length;
-      return values;
+      const finish=request.trace?.select(batch);
+      let values:Data[]|undefined;
+      try{
+        const results=await abortable(packages?packages.run(input,signal):resolve(input,signal),signal);
+        signal.throwIfAborted();
+        const byId=indexResults(results,batch.length);
+        values=batch.map(call=>{
+          const value=byId.get(call.callId);
+          if(!value||typeof value!=='object'||Array.isArray(value))throw new DirectFailure('invalid_tool_results');
+          return structuredClone(value);
+        });
+        return values;
+      }finally{finish?.(values)}
     };
     const first=calls[0];
+    // Only a direct account recall can return evidence to the same model.
+    // Neither workflow data nor actions are available on the continuation.
+    if(recall&&workflow&&calls.some(c=>c.name===recall.name)){
+      if(calls.length!==1)throw new ArgumentFailure('mixed_final',recall.name);
+      let call=first,turn=assistant;
+      const limit=Math.min(3,workflow.budget.diagnostics().modelLimit);
+      for(let round=1;round<limit;round++){
+        const [value]=await dispatch([call]);
+        history.push({assistant:turn,results:[{id:call.id,name:call.name,value}]});
+        if(!available().includes(recall.name))throw new DirectFailure('app_tool_permission_denied',403);
+        const more=round+1<limit&&workflow.budget.remainingTools()>0;
+        const system=messages?.find(m=>m.role==='system');
+        if(!system)throw new DirectFailure('missing_system_prompt',500);
+        system.content+=more?memoryDialogueV1.follow:memoryDialogueV1.final;
+        const next=await ask(more?[recall]:[]);
+        if(!next.assistant)return next.reply;
+        const batch=normalize(protocol,next.assistant,new Map([[recall.name,recall]]),ids,round);
+        if(!more||batch.length!==1)throw new ArgumentFailure('mixed_final',recall.name);
+        call=batch[0];turn=next.assistant;
+      }
+      throw new DirectFailure('tool_round_limit',429);
+    }
     if(workflow){
       const gift=calls.some(c=>giftActions.has(c.name)||c.name===workflowName&&Array.isArray(c.arguments.steps)&&
         c.arguments.steps.some(step=>giftActions.has(step.name)));
@@ -120,9 +153,6 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
     if(row&&error instanceof ArgumentFailure)row.rejection={reason:error.reason,tool:error.tool&&diagnosticTool(error.tool)};
     throw error;
   }finally{
-    finish?.(completed);
-    const row=request.trace?.rounds.at(-1);
-    if(row&&executed.length)row.selected=executed.map(c=>diagnosticTool(c.name));
-    metrics({calls:rounds.length,durationMs:Math.round(performance.now()-started),rounds,actualUsage:usage});
+    metrics({calls:rounds.length,durationMs:Math.round(performance.now()-started),rounds,actualUsage:rounds.length===1?rounds[0].usage:aggregate(rounds)});
   }
 }

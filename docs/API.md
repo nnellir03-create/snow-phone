@@ -1,5 +1,13 @@
 # API、设置与用量
 
+账号 `writeNote` 使用创建请求识别手写笔记。同一请求重试仍核对类型、标题和内容，冲突返回 `memory_stale`。历史回执不能单凭条目编号提供 `sourceIds`。`undoHistory` 仅归档能确认属于该批次且仍满足版本、锁和关联条件的产出。请求格式不变。
+
+账号记忆条目不再返回 `localOnly`。整理页召回记录中的 `injected` 只提供当前空间材料的标识、版本和片段位置，标题和正文留空。召回页按时间倒序核对权限、空间、实体版本及分段位置，跳过失效引用和空记录后最多返回 100 条。同轮追加拒绝跨空间或不完整的来源引用。历史记录不能替代本次读取授权。
+
+账号归档与恢复使用 `archive`，须传 `id`、`value`、查看时的 `space` 和 `version`。批量 `archiveBatch` 须传 `ids`、`archived`、`space` 和与 ID 顺序一致的 `versions`。缺少空间或版本、切换空间、重复选择或任一版本失效均拒绝整批，陈旧视图返回 409 `memory_stale`。刷新列表并重新选择后再提交。旧 `legacyRevision` 和账号设置中的 `idle`、`interval` 返回 403。
+
+账号版[记忆空间](MEMORY.md#账号空间运行时)继续使用同源 POST `/api/v1/business/memory/bind` 与 `/api/v1/business/memory/action`。操作携带当前角色绑定 ref。spaceFolder 按 space、path 和可选 destination 或 remove 操作目录。spaceLink 指定有向 source、target、remove，可传 type、weight（0–1）、description。editChunk 校验资料版本与零起始段落 index。spaceGraph 返回当前空间的授权实体和有向关系，rankPreview 使用草稿权重，indexBatch 支持重建。设备密钥仅按操作和授权渠道传递，缺少语义服务时试算仍可返回其他通道。无空间绑定的旧提案审批返回 409 memory_legacy_unavailable，不回写旧库。
+
 账号版的主动联系结果可附带 [头像下的心声](WAKE_V2.md#头像下的心声) `heart: {first, third, at}`，与 `message` 同级。发送和沉默均可携带，`at` 为服务端毫秒时间戳。已有 `POST /api/v1/b2/timed-work` 通过 `hearts` 返回获准角色的 `role`、`natural` 和可选的 `heart`，供重新打开页面和后台同步使用。
 
 账号版[自主唤醒接口与版本校验](WAKE_V2.md#接口与存储)使用同源 `POST /api/v1/b2/wake-v2`。自然节律配置和角色授权分别校验版本，关页运行须另行授权。固定间隔单独保存。`POST /api/v1/b2/timed-work` 对走自然节律的 idle 和 sense 任务标记 `autonomous: true`，仅用于前台调度，执行时服务端重新检查角色授权。
@@ -38,6 +46,8 @@
 
 ### 私聊历史、引用和撤回
 
+开发版由服务端从当前账号库和授权角色确定私聊会话。一次正式角色回复在保存展示明细前按 `attemptId` 写入一个[会话记录](../server/src/business/chat-timeline.ts)，同轮所有气泡共用该时间戳。历史分页按会话和时间读取，同毫秒按原顺序、气泡序号和消息 ID 排序。原分页游标由服务端在当前会话中解析。原消息 ID 仍用于引用、修订和撤回，调用方不能指定其他会话。
+
 私聊回复与重生按「对话读取轮数」读取同一角色的最近对话。新对话不足时从迁移前的记录向前补足，按完整轮次和本轮预算选择，无须先翻到旧消息。设为 0 可关闭自动历史。日记、通话和主动联系不因这项改动增加旧消息。单机旧档和未转换的账号旧档保持只读。历史和新消息的气泡共用主题颜色和透明度。
 
 账号历史转正后，旧消息和新消息进入同一条时间线。长对话首屏展示最近 100 条，向前翻页或点引用可定位更早的消息。通讯列表按双方最新消息排列，桌面「最近消息」只显示角色最近一条有效消息。角色主页只显示原名，取消朋友资料和备注入口。朋友圈预览最多展示三张最近的配图，完整内容仍可从朋友圈打开。
@@ -66,6 +76,8 @@
 等待模型期间仍校验账号、角色授权与配置。未使用的工具连接须在一分钟内认领，认领后只绑定这一次私聊。操作确认、单个工具执行、会话有效期和次数、用量上限仍生效。定时任务、语音合成、识别和生图沿用各自的限制。部署账号版时先更新兼容 `open` 和 `chat` 的[前台中继](../deploy/foreground.mjs)，再更新[应用端](../server/src/core/foreground.ts)。
 
 offeredActions 表示候选能力。toolRounds 记录实际提交的工具名和收到的 HTTP 状态。未收到响应头时没有状态，空数组表示未提供可执行工具。不会记录参数、原始错误正文或 Gemini 签名。诊断中 calls 与 modelRounds 统计实际请求，发送前被拦截可能为零。
+
+modelRounds[].events 按执行批次记录 tool_call 和 tool_result。slot 在每个模型轮次内从 1 递增，回执按调用顺序配对。调用只显示规范化工具名，插件统一显示为 plugin。结果状态包括 received（已收到，业务是否成功以真实回执为准）、pending、declined、failed、unavailable、unconfirmed（未能核实）。事件不含调用 ID、参数或结果正文，不写入账单。
 
 私聊工作流执行时，toolRounds 里的 run_private_workflow 是模型可以选择的计划入口，modelRounds 中的 selected 记录程序实际提交的工具。命中本轮缓存时不重复提交。workflow.planned 是计划步数，cachedReads 是复用的读取数，verified 是完成校验并可供后续步骤使用的结果数，执行中断时可能省略。outcome 区分 success、unavailable、failed 和 interrupted。消息、工具参数、选择条件和业务引用均不记入诊断。详见[私聊工作流](ACCOUNT_AGENT_TOOLS.md#私聊工作流)。
 
@@ -108,25 +120,42 @@ OpenAI 官方 `https://api.openai.com/v1` 的 GPT-6 系列在提供工具或续�
 
 ### 角色记忆管理
 
+开发版账号记忆整理在 `view` 的 `organizer` 分区返回 `selectable`（消息 ID、版本和预览）与 `queued`（当前批次可见候选数）。`spaceQueue` 携带 `space` 和 `selection` 时只提交 1–20 个 `{id,revision}`，服务器复查角色、授权、原文和版本后入队。[空间队列](MEMORY.md#账号版开发分支的对话与候选队列)不再回扫未配对的原文。`summarize` 继续单独生成摘要。账号版还返回 `spaceQueued`（当前空间合格进度，满 5 后只返回 5）和 `checkInterval`（分钟）。只返回当前角色的来源预览和回执。「立即检查空间」使用 `spaceCheck` 和当前 `space`。私有计划使用 `privateInterval`，共享计划沿用 `spacePolicy`，均需空间、版本和 1–1440 分钟间隔。
+
+[网关调度器](../server/src/core/memory-pulse.ts)每分钟检查到期空间。登录设备向 `POST /api/accounts/memory-due` 提交空对象并携带账号头，最长等待 25 秒，无需设备 Key，不占用业务库或模型名额。可用时仅返回一次性 `dispatch`，不包含角色、消息、密钥或模型授权。设备向 `POST /api/v1/b2/account-organize` 提交 `{dispatch}`，按原账号会话、Origin、CSRF、设备 Key、模型队列、出站和角色授权复核，再重新检查空间时钟及来源。同一路径的 `{openedAt,after}` 只检查阶段总结。
+
 `POST /api/v1/business/memory/action` 沿用已绑定的 `ref` 和严格校验的 `operation`。会话、角色和可读范围来自服务器。请求体上限仍为 128 KiB。管理界面、证据和恢复边界见[记忆管理与历史重整](MEMORY.md#记忆管理与历史重整)。
+
+角色设置 `stage` 可选 `countThreshold`（0–40，默认 16，0 关闭条数触发）、`windowPercent`（1–100，默认 70）、`rules`（最多 300 字符）和 `guidance`（按 columns 顺序，每栏最多 100 字符，允许空行）。账号版可开启 `dialogueReview` 并设置 `reviewTitle`（最多 48 字符）。未启用时不追加回顾。详见[摘要与压缩](MEMORY.md#账号版对话历史与增量压缩)。
 
 - 整理记录 `logs[].canSplit` 为真时，可提交 `{action:'splitFailed',job}`。要求当前角色有自动整理权限，任务为已停止自动重试的失败自动批次，至少两条映射、无候选和写入记录。按仍然有效且未被其他任务占用的原消息版本分组，最多两组。用原创建时间、尝试次数和重试时间生成失败任务，原任务改为取消。权限关闭返回 403 `memory_write_disabled`，状态不符返回 409 `memory_job_state`，没有剩余有效来源返回 409 `memory_stale` 并回退。只返回更新后快照，不触发提取。另行提交 `retry` 才执行该批。
 - 阶段总结的 `stage.retryStopped` 表示已连续失败至少三次。此时手动 `summarize` 仅尝试当前批次的前半部分，向上取整。详见[每轮上限与失败恢复](MEMORY.md#每轮上限与失败恢复)。
 
-- [账号旧库记忆](MEMORY.md#编辑和重新授权旧库记忆)在主机清单范围内返回 `legacyRevision`。编辑请求在 `operation` 中与 `item` 同级回传该版本。只有 `canReauthorize: true` 的条目可在用户确认后提交 `{action:'reauthorize',id,legacyRevision}`。仅本地条目可用 `archive` 或 `forget` 加 `value:false` 和版本分别恢复，恢复操作不授予读取权。成功后使用响应快照中的新版本。版本过期返回 409 `memory_stale`，超出范围返回 403 `memory_local_only`，保存授权失败返回 503 `memory_review_failed`。失败时重新加载详情，不自动重试。
+- 当前账号版拒绝旧库请求。以下[旧库兼容协议](MEMORY.md#编辑和重新授权旧库记忆)仅供独立版和存档核对。旧版本在主机清单范围内返回 `legacyRevision`。编辑请求在 `operation` 中与 `item` 同级回传该版本。只有 `canReauthorize: true` 的条目可在用户确认后提交 `{action:'reauthorize',id,legacyRevision}`。仅本地条目可用 `archive` 或 `forget` 加 `value:false` 和版本分别恢复，恢复操作不授予读取权。成功后使用响应快照中的新版本。版本过期返回 409 `memory_stale`，超出范围返回 403 `memory_local_only`，保存授权失败返回 503 `memory_review_failed`。失败时重新加载详情，不自动重试。
 - `save` 手动重存失效来源的同文时重新核验新消息。能独立确认原始内容才在一次事务中隔离旧凭证、保存新凭证、停用依赖旧依据的摘要并完成任务。提交时旧请求和引用失效，返回响应中断也不会令旧引用恢复。提交失败时整组回退，失败任务可按原流程 `retry`。受更正、隐藏、锁定等约束而无法重新确认时，返回 409 `memory_change_unconfirmed`。见[记忆证据](MEMORY.md)。
+- [账号后端与工具审核](MEMORY.md#账号后端与工具审核)新增以下 action，均使用原来的 ref 和会话校验。旧 pin、anchor、forget、breath、network、信件、edit、reauthorize、backup、archiveRole、run 不再受理。旧页面摘要兼容字段 anchors 恒为 0。
+- `spaceRename` 提交 id、revision、name，`spaceRetire` 和 `spaceRestore` 提交 id、revision、confirm=true。当前列表在 choices，退役列表在 retired。管理版本独立于档案版本。旧请求或受保护目标返回 409。
+- `spaceGraph` 返回 space、nodes 和 edges。节点有 id、title、kind、version。边有 source、target、type、weight、description。
+- `previewHistory` 和 `startHistory` 可按相同顺序传 roles，含当前角色，逐角色授权。historyProgress 返回 groups，每组含 id、total、completed、review、cancelled、sessions。continueHistory 提交 group、step，cancelHistory 提交 group、confirm=true。取消无撤销效果。
+- `toolPanel` 不带消息时列出合格消息，选定 message 后返回 session 和工具参数定义。toolRun 带 session、name、args，写入另须 confirm=true。返回 result。toolReviews 列出本角色当前空间提案。toolReview 带 id、approve 和 confirm=true。失效项不展示详情，只可拒绝。
+- 账号开发版在 `view` 的 `manage` 区返回 `spaces`。创建用 `spaceCreate(name)`，选择当前空间用 `spaceSelect(id)`，绑定用 `spaceBind(target)`，目标为 private、follow 或共享空间 UUID。新建空间不会自动改变角色绑定。角色卡的 `spaceOptions` 和管理页的 `spaces` 共用已解析的 `space`、绑定值 `target`、可见空间 `choices` 和绑定选项 `bindings`。私有项只包含本角色的空间，绑定时传 `private`，不能将私有 ID 传给绑定或账号切换。`spaceOptions` 不含档案正文或成员。管理页的 `members` 仅列出当前空间内未归档的角色。`spaceBind` 可带 `expected` 比对旧绑定，带 `card: true` 时只返回最新选项。`spaceSelect` 和 `spaceBind` 可带 `expectedActive` 比对原当前共享空间 UUID，不匹配返回 `409 memory_stale`。
+- 账号整理沿用原入口，私有和共享批次使用同一[实体分析协议](MEMORY.md#账号版开发分支的实体分析)。整理页返回 `organizerSpace`。待审核记录保留 `review` 数组，可另有 `reviewLinks` 和 `profileEntries`。仅关系提案的 `review` 为空，仍须按审核设置确认。`reviewLinks` 只返回可核验的方向、类型、权重和描述。空间或任一直接、间接依赖核验失败时，受影响的 `review` 条目和 `reviewLinks` 关系只返回 `{unavailable:true}`，保留数组位置并从 `profileEntries` 移除失效下标。客户端应禁用整批确认。整理页 `items` 排除不可读、隐藏和归档的空间节点。仅语义模式缺少可用索引或查询失败时，记录可带 `semanticUnavailable`。批准和重试继续按角色、空间、来源及目标版本复核。
+- `spaceClassify(space)` 通过记忆管理入口请求一次未分类提取实体整理。每次至多 10 条，使用 memory-organize 模型。需绑定当前空间，允许读取、检索、结构化、自动整理及写入，并关闭逐条审核。提交前再次检查权限和批次版本。空间关系返回类型、描述及权重，手工关联继续用 `spaceLink`。
+- `spaceProfile(space,revision,markdown,automatic,locked)` 按空间和版本比较后保存。用 `spaceLink(space,source,target,remove)` 维护同一空间内两节点的关联。表单提交记忆或文档时携带加载时的 `space`，过期请求返回 `memory_stale`。详见[空间库](MEMORY.md#账号版开发分支的记忆空间)。
+- 共享空间的管理视图增加 `spaces.members`、`policy`、本角色的 `due`（毫秒时间戳）及可用服务 `provider`。提交 `spacePolicy` 必须携带当前共享空间 UUID 和策略版本 `revision`，与档案版本独立。按需提交 `interval`（1–1440 分钟）、`rules`（最多 800 字符）、`weights` 或 `embedding`（model、dimensions 1–4096、provider 标识，null 关闭）。未提交的字段保留，过期返回 `memory_stale`。预览和重建可提交视图的 `libraryPolicy` 作为 `library`，服务端重新校验空间和策略版本。客户端不传入向量服务地址或密钥。
 - `writeNote`、`attachDocument` 需要请求 UUID。文档创建与换版需显式授权。更新手写记忆用 `reviseNote`，文档使用 `readDocument`、`replaceDocument`、`documentAccess` 或 `removeDocument`，均核对 ID 和版本。删除还要求确认。
 - `label` 只更新提交的目录或标签。`archiveBatch` 用 `archived` 区分归档和恢复。`lockProfile` 只接受本角色有有效依据的档案条目。自定义提取偏好放在现有角色设置中。
 - `previewHistory` 接受起止本地日期和两个零时偏移，返回预览指纹。`startHistory` 携带原范围、指纹和确认值。`resumeHistory` 按当前任务及下一步 ID 执行。`undoHistory` 只撤销该任务的独立派生项。审批沿用原有记忆审核操作。
 
-- `rankPreview` 返回当前授权范围内的分路命中数 `channels` 和候选 `hits`。候选含标题、原名次 `prior`（无原路命中时省略）、合并名次 `rank`、分项 `parts` 和选择结果 `reason`。文档额外返回当前版本与段落，试算不更改正式权重。试算与实际召回共用置顶、各路权重和本地编码失败时的排序。关闭的通道不能通过概念扩展间接命中。试算按普通私聊对可纠正条目计入引用字段字节数，不签发引用。
+- 账号版 `rankPreview` 支持可选非负 `threshold`，结果含 `debug` 的 keywords、tokens、effective、norm、counts、scope、scored、passed、threshold 和 ids。候选含 matched、passed 和反向包含分 parts.reverse，低于门槛的 reason 为 threshold。管理搜索按评分顺序返回过阈值的条目。账号权重允许 0–10，新版调节通过 `scale: "operit"` 标记，详见[兼容规则](MEMORY.md#账号统一混合检索)。
+- `rankPreview` 返回当前授权范围内的分路命中数 `channels` 和候选 `hits`。候选含标题、原名次 `prior`（无原路命中时省略）、合并名次 `rank`、分项 `parts` 和选择结果 `reason`。文档额外返回当前版本与段落，试算不更改正式权重。账号试算和主动查询共用空间排序，按各自阈值和预算筛选。关闭的通道不能通过概念扩展间接命中。试算按普通私聊对可纠正条目计入引用字段字节数，不签发引用。
 
 `POST /api/v1/business/memory/transfer` 沿用同一权限校验和 `{ref,operation}`，只接受[单角色迁移](MEMORY.md#单角色迁移与高级查询)动作。专用请求体上限为 4 MiB 加 4096 字节外层开销。文件上限为 4 MiB、5000 项记忆和 20000 条关系。其他管理请求仍走原限制。
 
 - `exportMemories` 返回 Operit 1.0 JSON。顶层有 `version`、`exportDate`、`memories` 和 `links`。允许上游省略默认版本号，拒绝未知字段和不兼容版本。
-- `previewImport` 提交 `file`，返回各条目处理结果、统计和预览指纹。`importMemories` 再提交文件、`preview` 和 `confirm: true`。过期预览返回 409。待审条目在管理页的 `items` 带有 `pendingImport: true`，不计入已遗忘，不可供模型读取、批量归档或改标签。`reviewTransfer` 和 `undoTransfer` 要求批次 UUID `batch` 及显式确认。`reviewTransfer` 按当前库和历史版本重新查重，冲突时整批返回 409 `memory_stale`，可撤销待审批次再预览。等待期间发生同角色同文资料冲突时，`transfers` 中相应批次带 `stale: true`。即使资料再换版或已删除，原批次也不能直接批准。已批准批次撤销后仍保留原 UUID 和内容指纹。
+- 账号 `previewImport` 和 `importMemories` 可传同一 `strategy`，取 `skip`、`update` 或 `create_new`，默认跳过。预览包含 `updated` 和 `remapped`，更换策略须重新预览。`previewImport` 提交 `file`，返回各条目处理结果、统计和预览指纹。`importMemories` 再提交文件、`preview` 和 `confirm: true`。过期预览返回 409。待审条目在管理页的 `items` 带有 `pendingImport: true`，不可供模型读取、批量归档或改标签。`reviewTransfer` 和 `undoTransfer` 要求批次 UUID `batch` 及显式确认。`reviewTransfer` 按当前库和历史版本重新查重，冲突时整批返回 409 `memory_stale`，可撤销待审批次再预览。等待期间发生同角色同文资料冲突时，`transfers` 中相应批次带 `stale: true`。即使资料再换版或已删除，原批次也不能直接批准。已批准批次撤销后仍保留原 UUID 和内容指纹。
 
-角色设置 `advancedQueries` 按需扩展 `recall_character_memory`。高级筛选参数为 `title`、`folderPath`、`startTime`、`endTime`、`chunkIndex`、`chunkRange`、`direction`、`linkType` 和 `limit`。续查只接受本轮 `snapshotId` 和可选的 `limit`，每页最多 10 项，含外层字段的结果按 UTF-8 字节数加 12 估算，上限 3400，仍受当前角色剩余额度限制。结果不含可写引用。
+角色设置 `advancedQueries` 按需扩展 `recall_character_memory`。账号版查询以管道符分隔备选短语，各自保留数字、日期及标识符限定。指定引号标题和段号时，须在完整授权范围内唯一，结果与其他筛选条件取交集。账号版带查询词时还可传非负 `threshold`，默认为 0，续页不能覆盖。高级筛选参数为 `title`、`folderPath`、`startTime`、`endTime`、`chunkIndex`、`chunkRange`、`direction`、`linkType` 和 `limit`。续查只接受本轮 `snapshotId` 和可选的 `limit`，每页最多 10 项，含外层字段的结果按 UTF-8 字节数加 12 估算，上限 3400，仍受当前角色剩余额度限制。结果不含可写引用。
 
 `PATCH /api/v1/b2/settings-memory` 接受 `revision`、`organize` 和 `summary`。两个任务均提交已批准配置的 UUID 或表示跟随激活模型的 `null`。读取设置时，`memoryModels` 中未设置的任务使用当前模型，显式指定的模型被删除后返回空目标并暂停该任务。保存沿用设置版本检查、上游授权与脱敏响应。详见[按任务选择文字模型](MEMORY.md#按任务选择文字模型)。
 
@@ -148,7 +177,7 @@ OpenAI 官方 `https://api.openai.com/v1` 的 GPT-6 系列在提供工具或续�
 
 [账单实现](../server/src/core/token-bill.ts) · [账单测试](../server/tests/token-bill.test.mjs) · [设置测试](../server/tests/settings-hub.mjs)
 
-阶段摘要以 `memory-summary` 单列，事实提取继续使用 `memory-organize`。旧配置中的 `contextWindow` 仍可用于[阶段摘要判断](MEMORY.md#阶段摘要与自然关心)。账号版普通私聊按设置的完整轮数选取历史，关闭读取时不带入历史。旧窗口和 24,000 字节兜底不再截断这些轮次，诊断的 `contextWindow`、`inputBudgetBytes` 和 `inputBudgetTokens` 为 null。最大输出、单次决策和 Agent 的令牌与工具上限仍生效。历史较长时可能增加用量，超限时可能在派发前被拒绝。
+阶段摘要以 `memory-summary` 单列，事实提取继续使用 `memory-organize`。旧配置中的 `contextWindow` 仍可用于[阶段摘要判断](MEMORY.md#阶段摘要与自然关心)。账号版普通私聊按设置的完整轮数选取历史，关闭读取时不带入历史。旧窗口和 24,000 字节兜底不再截断这些轮次，诊断的 `contextWindow`、`inputBudgetBytes` 和 `inputBudgetTokens` 为 null。最大输出和 Agent 的令牌与工具上限仍生效。普通私聊默认一次决策，[直接查询记忆](MEMORY.md#账号私聊主动回忆)可额外请求原模型一至两次，每次单独计量。历史较长时可能增加用量，超限时可能在派发前被拒绝。
 
 账号版不显示旧窗口输入框。通用参数滑杆在停止拖动或返回时保存改动，只提交用户编辑过的值。独立版保留窗口设置，按 SQLite 快照扣除最大输出 Token 后，每 Token 约计 3 个 UTF-8 字节，窗口留空时沿用 24,000 字节。必要输入无法放入时返回 `context_budget_exceeded`。
 

@@ -311,7 +311,7 @@
         if(result?.turnId!==turnId||result?.attemptId!==attemptId||!Array.isArray(bubbles)||!bubbles.length||
             bubbles.some(text=>typeof text!=='string'))throw new Error('invalid_terminal_reply');
         const messages=bubbles.map((text,index)=>({id:replaces?.[index]?.id??operationId+':'+index,
-          profile:{author:'char',text,turnId,attemptId,createdAt:createdAt+index}}));
+          profile:{author:'char',text,turnId,attemptId,createdAt}}));
         const command=replaces?{action:'regenerate',source,replaces,messages}:{action:'append',source,messages};
         return saveMessages({role,operationId,command},signal);
       }

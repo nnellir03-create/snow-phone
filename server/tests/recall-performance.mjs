@@ -12,6 +12,7 @@ import {accountRecall} from '../dist/memory/account-recall.js';
 import {saveMaterial} from '../dist/memory/catalog.js';
 import {MemoryWriter} from '../dist/memory/jobs.js';
 import {hash,OBAdapter} from '../dist/memory/ob.js';
+import {offlineEncoder} from './fixture-encoder.ts';
 import {MemoryService} from '../dist/memory/service.js';
 
 const {values}=parseArgs({options:{
@@ -90,7 +91,7 @@ async function measure(size,root){
     writeFileSync(grantFile,JSON.stringify({version:1,account,generation,space,role,records}),{mode:0o600,flag:'wx'});
   }finally{await creator.shutdown();creator.repo.close();}
 
-  const writer=open(),service=new MemoryService(writer);
+  const writer=open(),encoder=semanticCheck?offlineEncoder():undefined,service=new MemoryService(writer,encoder);
   try{
     let ordinal=36,order=0;
     const start=performance.now();
@@ -134,7 +135,7 @@ async function measure(size,root){
       maxMs:percentile(timings,1)});
     const concurrent=await Promise.all(cases.slice(0,2).map(input=>recall(...input)));
     if(semanticCheck){
-      assert.ok(service.index.encoder,'This gate requires the verified local model');
+      assert.ok(service.index.encoder,'This gate requires the isolated test encoder');
       const storyRows=await writer.manager.run(role,randomUUID(),async ob=>{
         const {index,rows}=await ob.indexed(()=>{});
         assert.deepEqual(index.search(paraphrase),[],'The paraphrase must have no literal matches');
@@ -159,7 +160,7 @@ async function measure(size,root){
     await recall('clocktower',[documentText]);
     await recall('terrarium',[nativeText]);
     log({size,concurrentMs:concurrent.map(x=>Math.round(x.ms)),isolation:true,revocation:true});
-  }finally{service.index.close();await writer.shutdown();writer.repo.close();}
+  }finally{service.index.close();encoder?.close();await writer.shutdown();writer.repo.close();}
 }
 
 for(const size of sizes){

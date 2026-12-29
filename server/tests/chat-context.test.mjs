@@ -15,6 +15,16 @@ const entry=(text,role='assistant')=>({role,text,ref:ref(text,role==='user'?'use
 const candidate=(history,quotes=[])=>({current:ref('current','user'),history,quotes});
 const wire=result=>JSON.stringify(result.messages.filter(m=>m.role!=='system'));
 
+test('Space Markdown travels intact as reference data and cannot displace the latest turn',()=>{
+  const chat=candidate([entry('Recent','user'),entry('Answer')]);
+  const spaceProfile='# 用户档案\n- 喜欢薄荷茶';
+  const model=build({...chat,spaceProfile},2);
+  assert.ok(model.messages.some(m=>m.role==='user'&&m.content.endsWith(spaceProfile)&&m.content.includes('reference data')));
+  assert.ok(model.tokens.memory>0);
+  const over=build({...chat,spaceProfile:'茶'.repeat(12000)},2);
+  assert.equal(wire(over),wire(build(chat,2)));
+});
+
 test('Compact dialogue references keep quoted slots, authors, withdrawal eligibility and null positions',()=>{
   const archived=entry('归档「原文」');
   archived.ref={...archived.ref,archived:true,withdrawable:false};

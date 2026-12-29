@@ -11,15 +11,16 @@ const reads=new Set([
   'read_daily_checkins','read_relationship_date','read_character_diary','read_visible_moments',
   'read_notes','get_couple_overview','get_garden_status','get_garden_tasks','read_garden_journal',
   'read_shared_reading_position','read_shared_discussion','inspect_phone_app',
-  'recall_character_memory','read_character_letters','breathe_character_memory','explore_memory_network',
+  'get_memory_by_title','query_memory_links','recall_character_memory',
   'get_user_status','get_local_time'
 ]);
 
-export const isWorkflowRead=(name:string)=>reads.has(name);
+const standaloneReads=new Set(['read_character_letters','breathe_character_memory','explore_memory_network']);
+export const isWorkflowRead=(name:string,account=false)=>reads.has(name)||!account&&standaloneReads.has(name);
 
 // Only these fixed projections of mixed local tools can be prepared before the decision.
 // External search, plugins, writes, invitations and page interactions never qualify.
-export const canPrepare=({name,arguments:args}:Read)=>isWorkflowRead(name)||
+export const canPrepare=({name,arguments:args}:Read,account=false)=>isWorkflowRead(name,account)||
   name==='manage_shared_music'&&args.action==='list'||
   name==='use_x_forum'&&(args.action==='browse'||args.action==='inbox');
 
@@ -43,6 +44,7 @@ function complete(value:Record<string,unknown>,read:Read){
 // Never share results between attempts or roles. Preserve a page's exact receipt,
 // including its cursor. Coverage means that the cached pages cover the query.
 export class TurnReads{
+  constructor(readonly account=false){}
   private readonly results=new Map<string,ReadResult>();
   private readonly pending=new Map<string,Read>();
   clear(){this.results.clear();this.pending.clear()}
@@ -55,13 +57,13 @@ export class TurnReads{
   deferred(){return structuredClone([...this.pending.values()])}
   defer({name,arguments:args}:Read){
     const read={name,arguments:args};
-    if(!canPrepare(read))return;
+    if(!canPrepare(read,this.account))return;
     const key=readKey(read);
     if(!this.results.has(key))this.pending.set(key,structuredClone(read));
   }
   remember({name,arguments:args}:Read,value:Record<string,unknown>){
     const read={name,arguments:args};
-    if(!canPrepare(read))return;
+    if(!canPrepare(read,this.account))return;
     const key=readKey(read);
     this.pending.delete(key);
     const paged=pagedReads.has(name);
