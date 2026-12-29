@@ -1,4 +1,4 @@
-function createReplyMedia({legacyStore,state,pageWrites,route,pic,save,managedTasks,chatJobs,avatarAttempts,
+function createReplyMedia({coreModelRequest,legacyStore,state,pageWrites,route,pic,save,managedTasks,chatJobs,avatarAttempts,
     avatarChangeEnabled,modelClient,textRequestFailure,taskTextHash,saveRecoveredTask,
     refreshRecoveredChat,generateAppImage,voiceAPI,requestVoice,voiceUpload,uuid}){
 async function completeCharAvatar(action,char,job,avatarSession){
@@ -44,6 +44,22 @@ async function saveChatPhoto(source,photo,id=uuid()){
     throw error;
   }
 }
+function wakeAllowed(data,message){
+  if(message.kind!=='proactive')return !message.charMedia?.wake;
+  const origin=message.charMedia?.wake;
+  if(typeof origin?.autonomous!=='boolean'||typeof origin.sense!=='boolean')return false;
+  const char=data.roles.find(r=>r.id===message.role);
+  return char?.permissions?.[0]===true&&(!origin.sense||char.permissions?.[14]===true)&&
+    (origin.autonomous||data.settings.toggle0===true);
+}
+async function verifyWake(message,signal){
+  if(!wakeAllowed(state,message))return false;
+  const origin=message.charMedia?.wake;
+  if(!origin||!origin.autonomous&&!origin.sense)return true;
+  const current=await coreModelRequest('/wake-v2',{method:'POST',body:{role:message.role},signal});
+  return (!origin.autonomous||current.settings?.enabled===true&&current.grants?.enabled===true)&&
+    (!origin.sense||current.available?.sense===true)&&wakeAllowed(state,message);
+}
 async function recoverCharMedia(kind,context,result,body,signal){
   if(context.purpose!=='private-chat-auto-'+kind)return false;
   const {role,attemptId}=context;
@@ -56,7 +72,8 @@ async function recoverCharMedia(kind,context,result,body,signal){
   const check=async(data,done=false)=>{
     const [row,extra]=candidates(data);
     const char=data.roles.find(item=>item.id===role);
-    if(!char||!row||extra||row.id!==id||row.author!=='char'||row.revoked||row.text!==text||
+    if(!char||!row||extra||!wakeAllowed(data,row)||row.kind!==source.kind||
+       row.charMedia.wake?.sense!==source.charMedia.wake?.sense||row.charMedia.wake?.autonomous!==source.charMedia.wake?.autonomous||row.id!==id||row.author!=='char'||row.revoked||row.text!==text||
        row.turnId!==turnId||row.attemptId!==replyAttempt||row.charMedia.kind!==kind||
        row.charMedia.status!==(done?'done':'pending')||data.settings?.[kind==='image'?'charAutoImage':'charAutoVoice']!==true)return false;
     if(done&&(!row.charMedia.generated||row.charMedia.resultHash!==digest))return false;
@@ -72,7 +89,7 @@ async function recoverCharMedia(kind,context,result,body,signal){
     await legacyStore.requireCurrent?.();
     return check(state,true);
   }
-  if(!await check(state)||signal?.aborted)return false;
+  if(!await check(state)||signal?.aborted||!await verifyWake(source,signal))return false;
   const {image,mime,audio}=result;
   if(kind==='image'){
     if(typeof image!=='string'||!image.startsWith('data:image/')||!pic(image))return false;
@@ -88,22 +105,24 @@ async function recoverCharMedia(kind,context,result,body,signal){
         ...(kind==='voice'&&{generatedVoice:{mime,base64:audio}})}:m);
     if(kind==='image')messages.push({id:attemptId,role,author:'char',kind:'photo',text:'',photo:image,imageSourceId:id,createdAt});
     return {messages};
-  });
+  },undefined,()=>verifyWake(source,signal));
   if(saved)refreshRecoveredChat(role);
   return saved;
 }
-async function completeCharMedia(message,char,signal){
+async function completeCharMedia(message,char,signal,permitted=()=>true){
   const session=globalThis.snowAccount?.signal;
   const media=message.charMedia;
   const speaker={id:char.id,voiceId:char.voiceId,voiceBase:char.voiceBase,text:message.text};
   const current=()=>state.messages.includes(message)&&message.charMedia===media;
   const check=()=>{
     signal.throwIfAborted();
-    if(!current()||!charMediaEnabled(media.kind)||message.role!==speaker.id||message.text!==speaker.text||
+    if(!current()||!permitted()||!wakeAllowed(state,message)||!charMediaEnabled(media.kind)||message.role!==speaker.id||message.text!==speaker.text||
       media.kind==='voice'&&(!state.roles.includes(char)||message.author!=='char'||
         char.voiceId!==speaker.voiceId||char.voiceBase!==speaker.voiceBase))throw Error('request_cancelled');
   };
   try{
+    check();
+    if(media.wake&&!await verifyWake(message,signal))throw Error('request_cancelled');
     check();
     if(media.kind==='voice'){
       const settings=await voiceAPI('/settings',{signal});
@@ -114,10 +133,14 @@ async function completeCharMedia(message,char,signal){
       check();
       const audio=await voiceUpload(sound,signal);
       check();
+      if(media.wake&&!await verifyWake(message,signal))throw Error('request_cancelled');
+      check();
       message.generatedVoice={mime:audio.mime,base64:audio.audio};
     }else{
       const photo=await generateAppImage('Generate an original scene for this fictional conversation. Do not include captions or private information. Description: '+
         media.description,signal,'private-chat-auto-image',media.id,{check,role:char.id});
+      check();
+      if(media.wake&&!await verifyWake(message,signal))throw Error('request_cancelled');
       check();
       media.generated=true;
       media.status='done';

@@ -1,4 +1,4 @@
-function createDesktopNotes({legacyStore,removeDesktopPlan,state,route,view,esc,name,messages,eligibleChatContext,save,
+function createDesktopNotes({legacyStore,removeDesktopPlan,state,route,view,esc,name,save,
     localDay,accountMode,desktopUi,desktopChar,managedTasks,requestGlobalText,
     textResponseLanguage,textRequestFailure,characterPersona,recentCharText,coreModelRequest,
     gardenText,render,uuid}){
@@ -68,39 +68,6 @@ async function refreshPlannedDesktopNote(now){
   }catch(error){desktopPlanRetryAt=now+60000;desktopUi.desktopBoardStatus=textRequestFailure(error);if(route.page==='desktopBoard')render();}
   finally{desktopPlanBusy=false;}
 }
-async function createDesktopNote(){
-  const char=desktopChar();
-  if(!char||desktopUi.desktopBoardBusy||accountMode&&!canPost(char.id,uuid()))return;
-  desktopUi.desktopBoardBusy=true;desktopUi.desktopBoardStatus='';
-  render();
-  try{
-    const history=messages(char.id).filter(eligibleChatContext).filter(entry=>typeof entry.text==='string'&&entry.text.trim()).slice(-8)
-      .map(entry=>({role:entry.author==='user'?'user':'assistant',text:entry.text.slice(0,400)}));
-    const content=await requestGlobalText('desktop-note',{
-      current:{text:'Write a desktop note.'},history,
-      persona:characterPersona(char),app:textResponseLanguage()
-    },AbortSignal.timeout(30000),undefined,{role:char.id});
-    const text=content.trim().split(/\r?\n/)[0].trim().slice(0,120);
-    if(!text)throw Error('文字模型没有返回留言。');
-    if(accountMode){
-      const undo=post(char.id,uuid(),text);
-      if(!undo)return;
-      if(!await save()){undo();throw Error('留言未保存。');}
-    }else{
-      const notes=state.desktopNotes||[];
-      state.desktopNotes=[{roleId:char.id,author:name(char),text,createdAt:Date.now()},...notes].slice(0,30);
-      save();
-    }
-    desktopUi.desktopBoardStatus='';
-  }catch(error){desktopUi.desktopBoardStatus=error.name==='TimeoutError'?'生成超时，请重试。':textRequestFailure(error);}
-  finally{
-    desktopUi.desktopBoardBusy=false;
-    if(route.page==='desktopBoard')render();
-    const preview=view.querySelector('[data-desktop-note-preview]');
-    if(preview)preview.outerHTML=desktopNotePreview();
-  }
-}
-
   function canPost(id,turnId,notes=state.desktopNotes||[]){
     const day=localDay();
     return accountMode&&desktopChar()?.id===id&&!notes.some(n=>n.sourceTurn===turnId)&&
@@ -117,6 +84,6 @@ async function createDesktopNote(){
     state.desktopNotes=[note,...before||[]].slice(0,30);
     return ()=>{state.desktopNotes=before;};
   }
-  return {canPost,makeNote,post,createDesktopNote,desktopNotePreview,parsePlannedNote,refreshPlannedDesktopNote,
+  return {canPost,makeNote,post,desktopNotePreview,parsePlannedNote,refreshPlannedDesktopNote,
     get retryPlan(){return retryPlan;}};
 }

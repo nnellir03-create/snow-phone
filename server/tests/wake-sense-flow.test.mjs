@@ -15,7 +15,7 @@ const openedAt=Date.parse('2031-05-01T23:58:00Z'),role='a',zone='Asia/Hong_Kong'
 const settings={enabled:true,background:false,zone,quietStart:'',quietEnd:'',dailyRequests:20,dailyTokens:100000};
 const grants={enabled:true,rhythm:true,plan:true};
 
-async function fixture(t,config=settings,permissions=grants){
+async function fixture(t,config=settings,permissions=grants,history,parameters={contextWindow:16384}){
   t.mock.timers.enable({apis:['Date'],now:openedAt});
   const app=Fastify(),db=new DatabaseSync(':memory:'),repo=new ProfileRepository(':memory:'),models=new ConfigRepository(':memory:');
   const wake=new WakeService(repo,models);
@@ -28,17 +28,20 @@ async function fixture(t,config=settings,permissions=grants){
   repo.db.exec("INSERT INTO imports(digest,summary,apps_summary,conversation_summary) VALUES('mock','{}','{}','{}')");
   const grant=on=>repo.save('char',role,repo.get('char',role)?.revision??0,{name:'Synthetic',permissions:{0:true,14:on}},randomUUID(),randomUUID());
   grant(true);
-  repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{toggle0:true,interval:60}});
+  repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{toggle0:true,interval:60,...(history!==undefined&&{history})}});
   repo.conversations.saveMessages(role,randomUUID(),{action:'append',messages:[{id:'anchor',
     profile:{role,author:'user',text:'Hello',createdAt:openedAt-minute}}]});
   models.approve(base,0);
-  models.activate(models.save({base,key:'fixture',label:'Test',model:'mock',protocol:'openai-compatible',parameters:{}},1),2);
+  models.activate(models.save({base,key:'fixture',label:'Test',model:'mock',protocol:'openai-compatible',parameters},1),2);
   wake.configure({role,settings:config,grants:permissions});
   const calls=[],access={authorize(){}},active=()=>true,model={reply:{decision:'skip'}};
   const transport=async(_,request)=>{
     if(model.unsent)throw Error('Synthetic connection failed');
     assert.equal(request.beforeSend(),true);
-    calls.push(JSON.parse(JSON.parse(request.body).messages.find(row=>row.role==='user').content));
+    assert.equal(Object.hasOwn(JSON.parse(request.body),'max_tokens'),false);
+    const {messages}=JSON.parse(request.body);
+    model.instruction=messages.find(row=>row.role==='system').content;
+    calls.push(JSON.parse(messages.find(row=>row.role==='user').content));
     model.onSend?.();
     return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(model.reply)}}]});
   };
@@ -59,11 +62,11 @@ async function fixture(t,config=settings,permissions=grants){
   await pair();
   const sync=(at=Date.now())=>post('/api/sense/sync',{samples:[{kind:'sleep',at,source:'xiaomi',data:{napMinutes:25}}]},{'x-sp-sense':token});
   const list=async()=> (await post('/api/v1/b2/timed-work',{zone,openedAt})).tasks.map(item=>item.kind);
-  const check=status=>post('/api/v1/b2/sense-contact',{role,zone,openedAt},{},status);
-  const run=()=>contact({role,zone,openedAt},repo,models,transport,claim,active,undefined,undefined,undefined,undefined,undefined,true);
+  const check=(status,format)=>post('/api/v1/b2/sense-contact',{role,zone,openedAt,format},{},status);
+  const run=format=>contact({role,zone,openedAt,format},repo,models,transport,claim,active,undefined,undefined,undefined,undefined,undefined,true);
   const command=cmd=>assert.equal(wake.turn(role).complete(cmd),true);
   const state=()=>wake.read(role).state;
-  return {sync,list,check,run,command,calls,wake,grant,model,state,pair};
+  return {post,sync,list,check,run,command,calls,wake,grant,model,state,pair,repo};
 }
 
 test('quiet hours beginning in flight discard the reply and its optional control without replay',async t=>{
@@ -242,5 +245,114 @@ test('a muted latest observation never exposes an older change of the same kind 
   assert.deepEqual(f.calls,[]);
   await f.sync();
   assert.deepEqual(await f.check(),{handled:true});
+  assert.equal(f.calls.length,1);
+});
+
+for(const kind of ['image','voice'])test('sense contact accepts the same enabled media and split settings: '+kind,async t=>{
+  const f=await fixture(t);
+  t.mock.timers.tick(minute);
+  await f.sync();
+  const media={kind,bubbleIndex:1,...(kind==='image'&&{description:'Rain on a window'})};
+  f.model.reply={decision:'send',text:['Morning','How was your night?'],media};
+  const result=await f.check(200,{limit:2,texting:true,media:[kind]});
+  assert.equal(result.message.text,'Morning');
+  assert.deepEqual(result.following,['How was your night?']);
+  assert.deepEqual(result.media,media);
+  assert.equal(f.calls.length,1);
+});
+
+for(const [label,choice,valid] of [
+  ['ordinary message over 300 characters',{text:'A'.repeat(401)},true],
+  ['split voice',{text:['Hi','Good morning'],media:{kind:'voice',bubbleIndex:1}},true],
+  ['sticker',{text:'Hello',stickerIndex:0},true],
+  ['unlisted sticker',{text:'Hello',stickerIndex:3},false],
+  ['disabled image',{text:'Hello',media:{kind:'image',bubbleIndex:0,description:'Sea'}},false],
+  ['extra bubble',{text:['One','Two','Three']},false],
+  ['missing bubble',{text:'Hey',media:{kind:'voice',bubbleIndex:1}},false]
+])test('idle contact checks private chat delivery preferences: '+label,async t=>{
+  const f=await fixture(t);
+  f.command({action:'schedule',afterMinutes:1,note:'Check in'});
+  t.mock.timers.tick(minute);
+  f.model.reply={decision:'send',...choice};
+  const result=await f.run({limit:2,texting:true,media:['voice'],stickers:[[0,'Wave']]});
+  assert.equal(f.calls.length,1);
+  if(!valid)return assert.deepEqual(result,{});
+  assert.equal(result.message.text,Array.isArray(choice.text)?choice.text[0]:choice.text);
+  if(choice.media)assert.deepEqual(result.media,choice.media);
+  if(choice.stickerIndex===0)assert.deepEqual(result.sticker,{index:0,name:'Wave'});
+});
+
+test('zero private history omits the anchor from the model without losing the trigger',async t=>{
+  const f=await fixture(t,settings,grants,0);
+  f.command({action:'schedule',afterMinutes:1,note:'Check in'});
+  t.mock.timers.tick(minute);
+  await f.run({limit:1,texting:false,media:[]});
+  assert.deepEqual(f.calls[0].history,[]);
+});
+
+test('the selected private history keeps all bubbles of the last turn',async t=>{
+  const f=await fixture(t,settings,grants,1);
+  const messages=['Question','First','Second'].map((text,i)=>({id:randomUUID(),profile:{
+    role,author:i?'char':'user',text,createdAt:openedAt+i
+  }}));
+  for(const row of messages)f.repo.conversations.saveMessages(role,randomUUID(),{action:'append',messages:[row]});
+  f.command({action:'schedule',afterMinutes:1,note:'Check in'});
+  t.mock.timers.tick(minute);
+  await f.run({limit:2,texting:true,media:[]});
+  assert.deepEqual(f.calls[0].history.map(m=>m.text),['Question','First','Second']);
+});
+
+test('wake heart shares a skip or send and replaces only on valid completion',async t=>{
+  const f=await fixture(t),heart={first:'I miss her.',third:'He looks at the phone.'};
+  f.command({action:'schedule',afterMinutes:1,note:'Check in'});
+  t.mock.timers.tick(minute);
+  f.model.reply={decision:'skip',heart};
+  const one={...heart,at:Date.now()};
+  assert.deepEqual(await f.run(),{heart:one});
+  assert.match(f.model.instruction,/first-person feeling.*third-person gesture.*100 characters combined.*No reasoning/);
+  assert.equal(f.calls.length,1);
+  t.mock.timers.tick(minute);
+  await f.sync();
+  f.model.reply={decision:'send',text:'Hello',heart:{...heart,first:'I feel better.'}};
+  const next=await f.check();
+  assert.match(f.model.instruction,/100 characters combined.*No reasoning/);
+  assert.equal(next.message.text,'Hello');
+  assert.deepEqual(next.heart,{...f.model.reply.heart,at:Date.now()});
+  assert.equal(f.calls.length,2);
+  const poll=()=>f.post('/api/v1/b2/timed-work',{zone,openedAt});
+  assert.deepEqual((await poll()).hearts[0].heart,next.heart);
+  assert.equal(f.repo.conversations.list(role,10).items.length,1);
+  f.repo.save('char',role,f.repo.get('char',role).revision,{name:'Synthetic',permissions:{0:false}},randomUUID(),randomUUID());
+  assert.deepEqual((await poll()).hearts,[]);
+});
+
+for(const history of [0,1])test('read-only scope survives a reduced history of '+history,async t=>{
+  const f=await fixture(t,settings,grants,history);
+  for(const [i,text] of ['只读，不要记录。','Hello again'].entries()){
+    const id=randomUUID();
+    f.repo.conversations.saveMessages(role,randomUUID(),{action:'append',messages:[{id,profile:{id,role,author:'user',text,createdAt:openedAt+i}}]});
+  }
+  t.mock.timers.tick(minute);
+  const turn=f.wake.turn(role);
+  assert.equal(turn.plan,false);
+  assert.equal(turn.rhythm,false);
+  assert.equal(turn.complete({action:'schedule',afterMinutes:1,note:'Blocked'}),false);
+  assert.deepEqual(f.state().pending,[]);
+  assert.doesNotMatch(JSON.stringify(f.repo.contactCandidate(role).context.history),/只读/);
+});
+
+test('an explicit daily limit cannot admit an unknown output ceiling',async t=>{
+  const f=await fixture(t,settings,grants,0,{});
+  f.command({action:'schedule',afterMinutes:1,note:'Check in'});
+  t.mock.timers.tick(minute);
+  assert.deepEqual(await f.run(),{});
+  assert.equal(f.calls.length,0);
+  assert.equal(f.wake.configure({role}).usage.requests,0);
+});
+test('no global or daily output ceiling keeps the model request uncapped',async t=>{
+  const f=await fixture(t,{...settings,dailyTokens:null},grants,0,{});
+  f.command({action:'schedule',afterMinutes:1,note:'Check in'});
+  t.mock.timers.tick(minute);
+  await f.run();
   assert.equal(f.calls.length,1);
 });

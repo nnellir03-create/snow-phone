@@ -64,6 +64,7 @@ export function registerTimedWork(app:FastifyInstance,access:LocalAccess,repo:Pr
     }
     // A worker already past dispatch can finish after the first foreground check.
     // Reuse the normal heartbeat so an unchanged page need not make another request.
-    return {now,day,minute,tasks,pageHead:repo.pageHead()};
+    const hearts=roles.filter(r=>r.contact).map(({role})=>({role,natural:wake?.enabled(role)??false,heart:wake?.heart(role)}));
+    return {now,day,minute,tasks,pageHead:repo.pageHead(),...(wake&&{hearts})};
   });
 }

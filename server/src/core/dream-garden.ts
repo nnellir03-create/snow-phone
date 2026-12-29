@@ -194,11 +194,8 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
       try{
         if(!current())return {};
         budget.batch([{callId:id,name:tool,arguments:plan}]);
-        // This route has truncated a single short note at both 256 and 512 tokens.
-        const gardenLimit=snap.protocol==='openai-compatible'&&snap.model==='ais-gemini-3.8-flash'&&
-          new URL(snap.base).origin==='https://11lab.cn'?2048:512;
         const output=await decideOutreach({snap,meter,signal:active,current,transport,request,agentBudget:budget,
-          system:brief.system,gardenLimit,sent(){}});
+          system:brief.system,sent(){}});
         if(!current()){meter?.result('discarded');return {};}
         const note=sendContact.safeParse({decision:'send',text:output.trim()});
         if(!note.success||!matchesLetter(note.data.text,brief)){meter?.result('invalid');return {};}

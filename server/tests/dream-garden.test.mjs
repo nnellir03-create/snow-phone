@@ -70,16 +70,17 @@ test('garden permission alone supports care with a dormant old pot and all wake 
 });
 
 for(const [label,base,model,tokens,expected] of [
-  ['11lab garden','https://11lab.cn/v1/','ais-gemini-3.8-flash',undefined,2048],
+  ['11lab garden','https://11lab.cn/v1/','ais-gemini-3.8-flash',undefined,undefined],
   ['explicit lower ceiling','https://11lab.cn/v1/','ais-gemini-3.8-flash',127,127],
-  ['high model setting','https://11lab.cn/v1/','ais-gemini-3.8-flash',4096,2048],
-  ['different host','https://model.example.test/v1/','ais-gemini-3.8-flash',undefined,512],
-  ['different model','https://11lab.cn/v1/','another',undefined,512]
+  ['high model setting','https://11lab.cn/v1/','ais-gemini-3.8-flash',4096,4096],
+  ['different host','https://model.example.test/v1/','ais-gemini-3.8-flash',undefined,undefined],
+  ['different model','https://11lab.cn/v1/','another',undefined,undefined]
 ])test('Garden model allowance: '+label,async t=>{
   const {request,packets}=fixture(t,{base,model,parameters:tokens?{tokens}:{},draw:()=>0});
   assert.equal((await request()).note,text);
   assert.equal(packets.length,1);
   assert.equal(packets[0].max_tokens,expected);
+  assert.match(packets[0].messages[0].content,/200 characters/);
 });
 
 test('A truncated model note never escapes as a server error or gets replayed',async t=>{
@@ -89,11 +90,12 @@ test('A truncated model note never escapes as a server error or gets replayed',a
   assert.deepEqual(await request(page),{});
   assert.equal(packets.length,1);
 });
-for(const [tokens,expected] of [[undefined,512],[120,120],[4096,512]]){
-  test('Visit output allowance respects the snapshot and the wake limit: '+tokens,async t=>{
+for(const [tokens,expected] of [[undefined,undefined],[120,120],[4096,4096]]){
+  test('Visit output allowance follows the global snapshot without a scene limit: '+tokens,async t=>{
     const {request,packets}=fixture(t,{draw:()=>0,parameters:tokens?{tokens}:{}});
     assert.equal((await request()).note,text);
     assert.equal(packets[0].max_tokens,expected);
+  assert.match(packets[0].messages[0].content,/200 characters/);
   });
 }
 

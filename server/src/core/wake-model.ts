@@ -1,5 +1,7 @@
+import {z} from 'zod';
+import {contactText} from './agent-runtime.ts';
 import {fail} from '../contracts.ts';
-import {outreachContext} from '../context.ts';
+import {outreachContext,trimOutreachTurn} from '../context.ts';
 import {wakeControlsV1} from '../prompts.ts';
 import {cancelCommand,planCommand,rhythmCommand,wakeCommand,type WakeCommand} from './wake-policy.ts';
 import type {WakeTurn} from './wake-service.ts';
@@ -9,7 +11,7 @@ type WakeRecord={id:string};
 // Keep all grant and refusal checks bound to the original context. Only this
 // outbound copy is reduced, with whole records and the current trigger first.
 export function wakeRequest(input:Parameters<typeof outreachContext>[0],turn:WakeTurn,limit:32000|48000){
-  const base=outreachContext(input)?.payload??{...input,history:input.history?.slice(-1)};
+  const base=outreachContext(input,undefined,true)?.payload??{...input};
   const wake={...turn.context} as Record<string,unknown>&{pending?:WakeRecord[];missed?:WakeRecord[]};
   const payload={...base,wake};
   const size=(value:object)=>Buffer.byteLength(JSON.stringify(value));
@@ -23,7 +25,11 @@ export function wakeRequest(input:Parameters<typeof outreachContext>[0],turn:Wak
       if(!tooLarge())break;
       delete payload[key];
     }
-    while(tooLarge()&&payload.history&&payload.history.length>1)payload.history=payload.history.slice(1);
+    while(tooLarge()&&payload.history&&payload.history.length>1){
+      const rest=trimOutreachTurn(payload.history);
+      if(rest===payload.history)break;
+      payload.history=rest;
+    }
     if(tooLarge()&&payload.character){
       const character:Record<string,unknown>={...payload.character};
       payload.character=character;
@@ -105,11 +111,24 @@ export function wakeAnswer(value:unknown,turn?:WakeTurn):{answer:unknown;command
   if(!turn||!value||typeof value!=='object'||!Object.hasOwn(value,'wakeControl'))return {answer:value};
   const {wakeControl,...answer}=value as Record<string,unknown>;
   const command=wakeSchema(turn)?.safeParse(wakeControl);
-  if(Object.keys(answer).some(k=>k!=='decision'&&k!=='text')||
+  if(Object.keys(answer).some(k=>k!=='decision'&&k!=='text'&&k!=='media'&&k!=='stickerIndex')||
     (answer.decision!=='skip'&&answer.decision!=='send'))return fail(502,'invalid_upstream_reply');
   if(!command?.success){
     if(malformedControl(wakeControl,turn))return {answer};
     return fail(502,'invalid_upstream_reply');
   }
   return {answer,command:command.data};
+}
+
+const line=contactText(200).refine(s=>safeSenseText(s)&&
+  !/(?:chain.of.thought|system prompt|reasoning|analysis|思维链|推理过程|推理過程|系统提示|系統提示|分析[:：])/iu.test(s));
+const heartSchema=z.strictObject({first:line,third:line}).refine(h=>Array.from(h.first+h.third).length<=100);
+export type WakeHeart=z.infer<typeof heartSchema>;
+
+export function readWakeReply(output:string,turn?:WakeTurn,allowHeart=true){
+  const value=JSON.parse(output);
+  if(!allowHeart||!value||typeof value!=='object'||!Object.hasOwn(value,'heart'))
+    return {...wakeAnswer(value,turn),heart:undefined};
+  const {heart,...reply}=value;
+  return {...wakeAnswer(reply,turn),heart:heartSchema.safeParse(heart).data};
 }

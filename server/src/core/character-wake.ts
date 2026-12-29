@@ -166,8 +166,8 @@ export class CharacterWake{
     };
     try{
       const snap=this.models.snapshot(),p=snap.parameters;
-      const cap=Math.min(512,p.tokens??256);
-      ticket=this.host.managed?.ticket(role,trigger,token,snap,cap);
+      const reservation=p.tokens??(snap.protocol==='anthropic-native'?4096:p.contextWindow??65536);
+      ticket=this.host.managed?.ticket(role,trigger,token,snap,reservation);
       let context=content;
       if(scope&&budget){
         if(!ticket)return;
@@ -205,7 +205,7 @@ export class CharacterWake{
         model:snap.model,key:snap.key,protocol:snap.protocol,stream:false,signal,strictSingle:true,onUsage:value=>{if(validTotal)usage=value},
         messages:[{role:'system',content:(scope?rules+' '+wakeAgentPromptV1:rules)+(before.characterActivity&&Object.hasOwn(JSON.parse(context),'characterActivity')?' '+wakeActivityV1:'')+(!habit&&!event&&before.s.idle?.follow?' '+followUpV1:'')},{role:'user',content:context}],
         nativeParameters:{top_k:p.topK,stop:p.stop},
-        parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:cap},
+        parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:p.tokens},
         onHeaders(){},onProgress(){},transport:async(url,request)=>{
           if(this.db.isTransaction)throw Error('Nested wake dispatch');
           this.repo.transaction(()=>{
@@ -216,7 +216,8 @@ export class CharacterWake{
               .run(role,token,now,id,JSON.stringify({fingerprint,kind:trigger,idle:s.idle?.token,items:habit?.items}));
             if(event)this.events!.occupy(token);
             ticket?.reserve(request.body?.byteLength??0);
-            this.budget!.admit(role,token,now,snap,request.body?.byteLength??0);
+            this.budget!.admit(role,token,now,snap,request.body?.byteLength??0,
+              p.tokens??(snap.protocol==='anthropic-native'?4096:p.contextWindow??undefined));
             s.high=now;s.cool=now+interval;
             if(!s.idle?.follow||!habit&&!event)delete s.idle;
             if(habit)delete s.habit;
@@ -382,15 +383,18 @@ export class CharacterWake{
     let text=initial.draft;
     if(!text){
       if(exists()||!initial.content)return;
-      const snap=this.models.snapshot(),p=snap.parameters,cap=Math.min(512,p.tokens??256);
-      const ticket=gate.ticket(role,'idle',token,snap,cap);
+      const snap=this.models.snapshot(),p=snap.parameters;
+      const bound=p.tokens??(snap.protocol==='anthropic-native'?4096:p.contextWindow??undefined);
+      if(!bound&&gate.read()?.p.risk!=='explicit-unlimited')return;
+      const reservation=bound??65536;
+      const ticket=gate.ticket(role,'idle',token,snap,reservation);
       ticket.preflight();
       const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(35000)]);
       text=await abortable(callModel({url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,
         key:snap.key,protocol:snap.protocol,signal,stream:false,strictSingle:true,transport:ticket.wrap(this.transport),
         messages:[{role:'system',content:systemPrompt('desktop-note',{})},{role:'user',content:initial.content}],
         nativeParameters:{top_k:p.topK,stop:p.stop},
-        parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:cap},
+        parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:p.tokens},
         onHeaders(){},onProgress(){},onDispatch:bytes=>repo.transaction(()=>{
           if(signal.aborted||exists()||!valid())throw Error('Stale board input');
           ticket.reserve(bytes);

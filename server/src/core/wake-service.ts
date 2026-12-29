@@ -7,6 +7,7 @@ import {openDatabase} from '../timed-sqlite.ts';
 import type {LocalAccess} from '../security.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
+import type {WakeHeart} from './wake-model.ts';
 import {turnDigest} from '../business/role-changes.ts';
 import {acknowledgeWake,advanceWake,clearWakeRhythm,controlWake,finishWake,newWake,preciseEnabled,recordWake,wakeDiagnostics,wakeModelProfile,wakeModelRecords,wakeView,type WakeCommand,type WakeState} from './wake-policy.ts';
 import {memoryPrivacyBoundary,notePrivacyBoundary} from './tool-selection.ts';
@@ -29,7 +30,7 @@ type Options=z.infer<typeof options>;
 type Grants=z.infer<typeof grants>;
 type Config={independent?:boolean;settings:Options;binding?:string;secret?:string;revision:number;authorization?:number;
   previous?:{until:number;settings:Options}[]};
-type Role={grants:Grants;state:WakeState;revision:number;roleRevision?:number;authorization?:number;enabledSince?:number;pendingDispatch?:WakeState['pending']};
+type Role={heart?:WakeHeart&{at:number};grants:Grants;state:WakeState;revision:number;roleRevision?:number;authorization?:number;enabledSince?:number;pendingDispatch?:WakeState['pending']};
 export class WakePaused extends Error {}
 type PrivateTurn={id:string;cancelOnly:boolean};
 export type WakeTurn={context:object;rhythm:boolean;plan:boolean;cancelOnly?:boolean;current:()=>boolean;
@@ -123,6 +124,18 @@ export class WakeService{
   private read(role:string):Role|undefined{
     const row=this.db?.prepare('SELECT value FROM wake_roles WHERE role=?').get(role);
     if(row)return JSON.parse(String(row.value));
+  }
+  heart(role:string){return this.read(role)?.heart;}
+  rememberHeart(role:string,value?:WakeHeart){
+    if(!value)return {};
+    const heart={...value,at:Date.now()};
+    // Updating the display alone must not invalidate an in-flight turn or form.
+    try{
+      const initial:Role={grants:disabled,state:newWake(heart.at),revision:0,heart};
+      this.open().prepare("INSERT INTO wake_roles VALUES(?,?) ON CONFLICT(role) DO UPDATE SET value=json_set(value,'$.heart',json(?))")
+        .run(role,JSON.stringify(initial),JSON.stringify(heart));
+    }catch{return {};} // A failed display update cannot replay a paid turn.
+    return {heart};
   }
   private put(role:string,row:Role){
     // A clock tick alone must not invalidate a form. Protect the grant and the
@@ -333,7 +346,7 @@ export class WakeService{
     const delivered=!!(chat&&digest&&(this.db!.prepare('SELECT 1 FROM wake_turns WHERE role=? AND digest=?').get(role,digest)||
       this.repo.turnEffects(role,chat.id).sent().has('wake:control')));
     const cancelOnly=!!chat?.cancelOnly;
-    const restricted=delivered||cancelOnly||candidate.context.history.some(m=>m.author==='user'&&privateWakeText(m.text));
+    const restricted=delivered||cancelOnly||candidate.recent.some(m=>m.author==='user'&&privateWakeText(m.text));
     if(cancelOnly&&(!plan||trigger||!state.pending.some(p=>p.at>now)))return;
     let themeCurrent:(()=>boolean)|undefined;
     const expectTheme=(theme:unknown)=>{if(!trigger)themeCurrent??=this.repo.wakeThemeChange(role,theme);};
@@ -439,8 +452,9 @@ export class WakeService{
       const used=this.usage(day),{dailyRequests,dailyTokens}=cfg.settings;
       return (dailyRequests===null||used.requests<dailyRequests)&&(dailyTokens===null||used.tokens+reserved<=dailyTokens);
     };
-    const reserve=(bytes:number,output:number)=>{
-      reserved=bytes+output;
+    const reserve=(bytes:number,output:number|undefined)=>{
+      if(output===undefined&&cfg.settings.dailyTokens!==null)throw new WakePaused();
+      reserved=bytes+(output??4096);
       if(sent||!available())throw new WakePaused();
     };
     // Preflight does not charge. Persist the dispatch and its accounting together

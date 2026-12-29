@@ -3,7 +3,8 @@ import type {DatabaseSync} from 'node:sqlite';
 import type {Usage} from '../contracts.ts';
 import type {ProfileRepository} from './profile-repository.ts';
 
-const reserve=32768+512*4;
+// Preserve the sealed ledger's historical minimum per attempt.
+const minimumCharge=34816;
 type Guard={enabled:number;epoch:number;failures:number;high:number;zone:string;boundary:number;
   period:number;next_send:number;policy:string};
 type Model={protocol:string;model:string;base:string};
@@ -75,7 +76,7 @@ export class WakeBudget{
   private valid=false;
   constructor(private repo:ProfileRepository,private db:DatabaseSync,private proof:Protection){
     this.fixture=proof.legacyFixture===true;
-    this.limit=proof.dailyUnits??(this.fixture?reserve*32:174080);
+    this.limit=proof.dailyUnits??(this.fixture?minimumCharge*32:174080);
     this.policy=JSON.stringify([proof.tariff,this.fixture,this.limit]);
     if((proof.tariff!=='mock-v1'&&!(proof.tariff==='managed-request'&&proof.approvedModel&&!this.fixture&&!proof.managedFixture))||!Number.isSafeInteger(this.limit)||this.limit<0||
       !this.fixture&&this.limit>174080||wakeSeal(db)!==proof.seal)return;
@@ -137,17 +138,23 @@ export class WakeBudget{
         coalesce(sum(charged),0) AS used FROM wake_cost WHERE period=?`).get(role,g.period)!;
       const unlimited=this.proof.tariff==='managed-request'&&this.proof.unlimitedFor?.(role)===true;
       if(!unlimited&&(Number(r.total)>=(this.fixture?32:5)||Number(r.per_role)>=(this.fixture?32:2)||
-        Number(r.used)+reserve>this.limit))return;
+        Number(r.used)+minimumCharge>this.limit))return;
     }
     return {epoch:g.epoch,idleOnly:time.quiet};
   }
-  admit(role:string,token:string,now:number,model:Model,bytes:number){
+  admit(role:string,token:string,now:number,model:Model,bytes:number,output:number|undefined){
     // mock-v1 counts at most one input token per serialized byte, including all protocol fields.
     if(!this.db.isTransaction||bytes<=0||bytes>32768||(this.proof.tariff==='managed-request'?!this.proof.approvedModel?.(model):
       !(model.model==='mock'||this.proof.managedFixture&&model.model==='mock-alt')||
       !(new URL(model.base).origin==='https://wake.example'||this.proof.managedFixture&&model.base==='https://second.example/')||!['openai-compatible','gemini-native','anthropic-native'].includes(model.protocol)))
       throw Error('Unverified wake pricing');
     const g=this.guard()!;
+    const unlimited=this.proof.tariff==='managed-request'&&this.proof.unlimitedFor?.(role)===true;
+    // Only the synthetic, sealed mock or explicitly unlimited owner can lack an output bound.
+    if(output===undefined&&!unlimited&&!this.fixture)throw Error('Unknown wake allowance');
+    const reserve=Math.max(minimumCharge,bytes+4*(output??0));
+    const used=this.db.prepare('SELECT coalesce(sum(charged),0) AS n FROM wake_cost WHERE period=?').get(g.period)!;
+    if(!unlimited&&Number(used.n)+reserve>this.limit)throw Error('Wake allowance exhausted');
     this.db.prepare('INSERT INTO wake_cost VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL)')
       .run(token,role,g.period,model.protocol,model.model,this.proof.tariff==='managed-request'?new URL(model.base).hostname:'wake.example',bytes,reserve,reserve);
     this.db.prepare('UPDATE wake_guard SET high=?,next_send=?').run(now,now+60000);
@@ -155,7 +162,7 @@ export class WakeBudget{
   finish(token:string,state:string,usage?:Usage){
     const {input,output,total}=usage??{};
     if(typeof input==='number'&&Number.isSafeInteger(input)&&input>0&&input<=32768&&
-      typeof output==='number'&&Number.isSafeInteger(output)&&output>0&&output<=512&&
+      typeof output==='number'&&Number.isSafeInteger(output)&&output>0&&output<=128000&&
       (total===undefined||total===input+output)){
       this.db.prepare('UPDATE wake_cost SET input=?,output=?,charged=? WHERE token=?')
         .run(input,output,input+4*output,token);

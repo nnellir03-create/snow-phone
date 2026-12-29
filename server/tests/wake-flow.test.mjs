@@ -13,7 +13,7 @@ import {wakeService} from '../dist/core/wake-service.js';
 import {mock} from './sdk-provider.mjs';
 import {account,origin,routeAccount} from './web-account-fixture.mjs';
 
-for(const fixed of [true,false])test('account wake path from a private reply to one timed message survives a reload without replay, fixed='+fixed,async t=>{
+for(const [fixed,split] of [[true,false],[false,false],[false,true]])test('account wake path from a private reply survives a reload without replay, fixed='+fixed+', split='+split,async t=>{
   const now=Date.parse('2026-06-06T03:00:00Z'),protocol='openai-compatible';
   t.mock.timers.enable({apis:['Date'],now});
   const root=await mkdtemp(join(tmpdir(),'wake-flow-'));
@@ -36,11 +36,11 @@ for(const fixed of [true,false])test('account wake path from a private reply to 
       return new Response(mock(protocol,true,true,false,{name:'finish_private_reply',id:'schedule-1',args}),
         {headers:{'content-type':'text/event-stream'}});
     }
-    return new Response(mock(protocol,false,false,false,{text:JSON.stringify({decision:'send',text:follow})}),
+    return new Response(mock(protocol,false,false,false,{text:JSON.stringify({decision:'send',text:split?[follow,'Break a leg!']:follow})}),
       {headers:{'content-type':'application/json'}});
   };
   const target=await account(root,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}}],
-    settings:{toggle0:fixed,interval:1440,behavior4:true},messages:[]},options=>{
+    settings:{toggle0:fixed,interval:1440,behavior4:true,replies2:split,maxReplies:2},messages:[]},options=>{
     const models=options.repository,base='https://provider.example/v1/';
     models.approve(base,0);
     models.activate(models.save({base,key:'synthetic',label:'Offline',model:'Test',protocol,parameters:{}},1),2);
@@ -107,9 +107,10 @@ for(const fixed of [true,false])test('account wake path from a private reply to 
   assert.deepEqual(sent,['private-chat','account-wake']);
   assert.equal(packets.length,2);
   assert.ok(JSON.stringify(packets[1]).includes(note));
+  assert.equal(packets[1].max_tokens,undefined);
   assert.deepEqual(status().view.pending,[]);
   assert.equal(status().usage.requests,1);
-  assert.deepEqual(rows().map(m=>m.text),['I am heading to rehearsal.',reply,follow]);
+  assert.deepEqual(rows().map(m=>m.text),['I am heading to rehearsal.',reply,follow,...(split?['Break a leg!']:[])]);
   assert.equal(rows().at(-1).kind,'proactive');
   const saved=repo.watermark();
   await page.reload();
@@ -119,6 +120,7 @@ for(const fixed of [true,false])test('account wake path from a private reply to 
   await page.evaluate(()=>globalThis.dispatchEvent(new Event('online')));
   assert.equal((await (await check).json()).tasks.some(task=>task.kind==='idle'),false);
   assert.equal(await q('#thread').getByText(follow,{exact:true}).count(),1);
+  if(split)assert.equal(await q('#thread').getByText('Break a leg!',{exact:true}).count(),1);
   assert.deepEqual(repo.watermark(),saved);
   assert.deepEqual(sent,['private-chat','account-wake']);
   assert.equal(packets.length,2);
@@ -164,13 +166,13 @@ test('closing the last real page allows one background wake, shown once when cha
   });
   const packets=[],models=new ConfigRepository(':memory:',true);
   models.approve(base,0);
-  const id=models.save({base,key:foreground,model:'Fixture',label:'Synthetic',protocol,parameters:{}},1);
+  const id=models.save({base,key:foreground,model:'Fixture',label:'Synthetic',protocol,parameters:{contextWindow:16384}},1);
   models.activate(id,2);
   const transport=async(_url,request)=>{
     assert.equal(request.beforeSend(),true);
     packets.push({independent:request.headers.Authorization==='Bearer '+background,
       containsNote:request.body.toString().includes(note)});
-    return new Response(mock(protocol,false,false,false,{text:JSON.stringify({decision:'send',text})}),
+    return new Response(mock(protocol,false,false,false,{text:JSON.stringify({decision:'send',text,heart:{first:'I feel hopeful.',third:'He smiles.'}})}),
       {headers:{'content-type':'application/json'}});
   };
   const target=await account(root,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}}],
@@ -229,6 +231,8 @@ test('closing the last real page allows one background wake, shown once when cha
   const next=await open();
   const message=next.locator('#thread').getByText(text,{exact:true});
   await message.waitFor();
+  await next.locator('.wake-heart summary').click();
+  await next.locator('.wake-heart').getByText('I feel hopeful.',{exact:true}).waitFor();
   await pulse();
   assert.equal(await message.count(),1);
   assert.deepEqual(calls,[]);

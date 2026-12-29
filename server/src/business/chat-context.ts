@@ -23,43 +23,27 @@ function reference(row:Row,message:Record<string,unknown>,archived=false):ChatRe
     preview:quotePreview(message)};
 }
 
-export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnId:string,text:string,
-    history:number|undefined,inputLimit=Infinity):ChatContext{
-  const {role,id}=source;
+function dialogueSource(db:DatabaseSync){
   const event=db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_runs'").get()
     ? "AND NOT EXISTS (SELECT 1 FROM wake_runs w WHERE w.role=messages.role_id AND w.message_id=messages.id AND json_extract(w.snapshot,'$.kind')='event')" : '';
   const conversation=`role_id=? AND deleted=0 AND replaced_by_attempt IS NULL
     AND author IN ('user','char','assistant') ${event}`;
   const active=`source_ordinal IS NULL AND ${conversation}`;
-  const currentSource=db.prepare(`SELECT id,ordinal,revision,payload,attempt_id,source_ordinal FROM messages
-    WHERE ${active} AND id=? AND author='user' AND turn_id=? AND json_extract(payload,'$.text')=?
-    AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`);
-  const current=currentSource.get(role,id,turnId,text) as Row|undefined;
-  if(!current)return fail(409,'business_message_source_mismatch');
-  const {ordinal}=current;
-  const message=JSON.parse(current.payload);
   const archive=hasAccountHistory(db);
   // Local pages can retain read-only imports in messages. Never use these as
   // a turn source, local memory, or withdrawal target. Account archives stay separate.
   const dialogue=archive?active:conversation;
   const live=db.prepare(`SELECT id,ordinal,revision,payload,attempt_id,source_ordinal FROM messages
     WHERE ${dialogue} AND id=? AND ordinal<?`);
-  const archived=archive&&db.prepare('SELECT id,ordinal,revision,payload FROM account_history_messages WHERE role_id=? AND id=?');
-  const quotes:(ChatRef|null)[]=[];
-  for(const quote of Array.isArray(message.quotes)?message.quotes:[]){
-    if(!record(quote)||!validId(quote.id))continue;
-    const old=quote.archived===true;
-    const row=(old?archived&&archived.get(role,quote.id):live.get(role,quote.id,current.ordinal)) as Row|undefined;
-    const item=row&&JSON.parse(row.payload);
-    quotes.push(row&&!item.revoked&&['user','char','assistant'].includes(item.author)&&
-      (old||quote.attemptId===(row.attempt_id??undefined))?reference(row,item,old):null);
-  }
-
-  const stamp=Number.isFinite(message.createdAt)?message.createdAt:null;
   const calls=`FROM call_sessions c JOIN call_turns t ON c.id=t.call_id
     WHERE c.role_id=? AND c.source_ordinal IS NULL AND t.author IN ('user','char','assistant')
     AND (? IS NULL OR t.created_at<=?) AND NOT COALESCE(json_extract(t.payload,'$.revoked'),0)`;
 
+  return {active,archive,dialogue,live,calls};
+}
+
+function dialogueWindow(db:DatabaseSync,role:string,ordinal:number,stamp:number|null,history:number|undefined,
+    inputLimit:number,{archive,dialogue,live,calls}:ReturnType<typeof dialogueSource>){
   // Sort lightweight keys so large media payloads stay out of SQLite's sort buffer.
   // A regenerated reply can only see the conversation as of its own user message.
   function* previous(){
@@ -115,6 +99,43 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
     if(bytes>inputLimit){rows.length=complete;break;}
     if(item.revoked?closesReply||complete===rows.length-1:author==='user')complete=rows.length;
   }
+  return {rows,hasEarlierTurn,bytes};
+}
+
+// A wake has no new user message. Read completed turns without inventing a source or granting reply actions.
+export function contactHistory(db:DatabaseSync,role:string,turns:number){
+  if(!turns)return [];
+  const {rows}=dialogueWindow(db,role,Number.MAX_SAFE_INTEGER,null,turns,32000,dialogueSource(db));
+  return rows.reverse().filter(entry=>!entry.withdrawn).map(entry=>({
+    author:entry.role==='user'?'user':'char',text:entry.text
+  }));
+}
+
+export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnId:string,text:string,
+    history:number|undefined,inputLimit=Infinity):ChatContext{
+  const {role,id}=source;
+  const sourceRows=dialogueSource(db);
+  const {active,archive,live,calls}=sourceRows;
+  const currentSource=db.prepare(`SELECT id,ordinal,revision,payload,attempt_id,source_ordinal FROM messages
+    WHERE ${active} AND id=? AND author='user' AND turn_id=? AND json_extract(payload,'$.text')=?
+    AND NOT COALESCE(json_extract(payload,'$.revoked'),0)`);
+  const current=currentSource.get(role,id,turnId,text) as Row|undefined;
+  if(!current)return fail(409,'business_message_source_mismatch');
+  const {ordinal}=current;
+  const message=JSON.parse(current.payload);
+  const archived=archive&&db.prepare('SELECT id,ordinal,revision,payload FROM account_history_messages WHERE role_id=? AND id=?');
+  const quotes:(ChatRef|null)[]=[];
+  for(const quote of Array.isArray(message.quotes)?message.quotes:[]){
+    if(!record(quote)||!validId(quote.id))continue;
+    const old=quote.archived===true;
+    const row=(old?archived&&archived.get(role,quote.id):live.get(role,quote.id,current.ordinal)) as Row|undefined;
+    const item=row&&JSON.parse(row.payload);
+    quotes.push(row&&!item.revoked&&['user','char','assistant'].includes(item.author)&&
+      (old||quote.attemptId===(row.attempt_id??undefined))?reference(row,item,old):null);
+  }
+
+  const stamp=Number.isFinite(message.createdAt)?message.createdAt:null;
+  const {rows,hasEarlierTurn,bytes}=dialogueWindow(db,role,ordinal,stamp,history,inputLimit,sourceRows);
   const result:ChatContext={current:reference(current,message),history:rows.reverse(),quotes,...(hasEarlierTurn&&{hasEarlierTurn:true}),...(bytes>inputLimit&&{historyLimited:true})};
   const refs=[result.current,...rows.map(item=>item.ref),...quotes].filter((ref):ref is ChatRef=>!!ref);
   // Only the submitted subset is eligible, including on hosts without MemoryService.

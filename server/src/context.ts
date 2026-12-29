@@ -7,9 +7,16 @@ import {isCharacterScene,memoryPromptsV1,privateActivityV1,systemPrompt} from '.
 
 type TextInput = z.infer<typeof textInput>;
 
+// Keep replies with the user message that opened their turn.
+export function trimOutreachTurn(history:readonly unknown[]){
+  const user=(row:unknown)=>!!row&&typeof row==='object'&&'author' in row&&row.author==='user';
+  const next=history.findIndex((row,i)=>i>0&&user(row));
+  return next>0?history.slice(next):user(history[0])?history:history.slice(1);
+}
+
 // Trim only the request copy. The full history still participates in role revalidation.
 export function outreachContext(input:{history?:readonly unknown[];character?:{userPersona?:unknown};
-  insights?:unknown;characterActivity?:unknown;worldbook?:unknown},managed?:'habit'|'event'|'idle'){
+  insights?:unknown;characterActivity?:unknown;worldbook?:unknown},managed?:'habit'|'event'|'idle',keepLastTurn=false){
   const limit=managed?16384:32000;
   const payload={...input};
   let request=JSON.stringify(payload);
@@ -20,14 +27,16 @@ export function outreachContext(input:{history?:readonly unknown[];character?:{u
     request=JSON.stringify(payload);
   }
   while(tooLarge()&&payload.history&&payload.history.length>1){
-    payload.history=payload.history.slice(1);
+    const rest=managed?payload.history.slice(1):trimOutreachTurn(payload.history);
+    if(rest===payload.history)break;
+    payload.history=rest;
     request=JSON.stringify(payload);
   }
   if(managed&&tooLarge()&&payload.character){
     payload.character={...payload.character,userPersona:undefined};
     request=JSON.stringify(payload);
   }
-  if((managed==='habit'||managed==='event')&&tooLarge()){
+  if((managed==='habit'||managed==='event'||!managed&&!keepLastTurn&&payload.history?.length)&&tooLarge()){
     payload.history=[];
     request=JSON.stringify(payload);
   }

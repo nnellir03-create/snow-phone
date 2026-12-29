@@ -113,3 +113,12 @@ for(const mode of ['single','staged','double','limit'])test('sent stickers are v
   assert.equal(await q('#thread .chat-sticker.from-role').getAttribute('alt'),'Wave');
   assert.deepEqual(failures,[]);
 });
+
+test('the account board displays the daily count without a manual generation button',async t=>{
+  const {page,q,packets}=await phone(t);
+  await page.evaluate(()=>globalThis.fixture.go('desktopBoard'));
+  await q('.desktop-board').waitFor();
+  assert.equal(await q('[data-action=desktopNote]').count(),0);
+  assert.match(await q('.desktop-board').innerText(),/0 \/ 2/);
+  assert.equal(packets.length,0);
+});

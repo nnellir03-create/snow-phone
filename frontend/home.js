@@ -1,7 +1,7 @@
 /* global createDesktopLayout */
 function createHome({phoneDialogs,state,apps,systemLocale,systemText,view,esc,role,name,avatar,button,heading,
     visibleInChat,save,localDay,peekClock,accountMode,habitButton,activePartner,daysTogether,
-    desktopNotePreview,refreshPlannedDesktopNote,createDesktopNote,quoteText,uiIcon,voiceAddressText,gardenText,
+    desktopNotePreview,refreshPlannedDesktopNote,quoteText,uiIcon,voiceAddressText,gardenText,
     refreshDailyInvitation,hideDesktopIconEdit,shopDate,render,desktopCardHeight},linked){
 // A desktop shortcut is not a grant to inspect another app.
 const desktopApps=apps.filter(([label])=>label!=='钱包');
@@ -15,7 +15,7 @@ const habitIds=Object.keys(habitWidgets);
 const {desktopRows,desktopPageStart,desktopPageFor,desktopLayout,habitRing}=createDesktopLayout(desktopApps,habitIds);
 let desktopPage=0;
 let desktopSlide='';
-let desktopBoardBusy=false, desktopBoardStatus='';
+let desktopBoardStatus='';
 function changeDesktopPage(direction,allowNew=false){
   const {count}=desktopLayout(state),next=desktopPage+direction;
   if(next<0||(next>=count&&!allowNew))return;
@@ -150,13 +150,13 @@ function desktopBoard(){
   const published=count>0;
   const planned=!published&&plan?.day===day;
   const pending=planned&&plan.text&&plan.minute<=now.getHours()*60+now.getMinutes();
-  const label=published?(accountMode?gardenText('今日留言 ','Notes today ')+count+' / 2':gardenText('今日已留言','Posted today')):pending?gardenText('确认发布','Publish note'):
+  const label=published?(accountMode?gardenText('今日留言 ','Notes today ')+count+' / 2':gardenText('今日已留言','Posted today')):pending?(accountMode?gardenText('留言待发布','Note pending'):gardenText('确认发布','Publish note')):
     planned&&!plan.text?gardenText('留言生成结果未确认','Note generation unconfirmed'):
-    planned?gardenText('计划发布于 ','Scheduled for ')+peekClock(new Date(now.setHours(0,plan.minute))):'请 Char 留一句话';
+    planned?gardenText('计划发布于 ','Scheduled for ')+peekClock(new Date(now.setHours(0,plan.minute))):gardenText('今日还没有留言','No notes today');
   return heading('留言板')+'<div class="desktop-board"><section class="glass card"><div class="row hero">'+avatar(char)+
-    '<strong>'+esc(char?name(char):'暂无角色')+'</strong></div><button type="button" class="primary" data-action="desktopNote" '+
-    (!char||desktopBoardBusy||published||planned&&!pending?'disabled':'')+'>'+(desktopBoardBusy?'正在写留言…':label)+
-    '</button>'+(pending?'<p data-keep-language>'+esc(plan.text)+'</p>':'')+'<p role="status">'+esc(desktopBoardStatus)+'</p></section>'+
+    '<strong>'+esc(char?name(char):'暂无角色')+'</strong></div>'+
+    (accountMode||!planned?'<span>'+esc(accountMode&&!published&&!planned?gardenText('今日留言 0 / 2','Notes today 0 / 2'):label)+'</span>':
+      '<button type="button" class="primary" data-action="desktopNote" '+(!char||published||planned&&!pending?'disabled':'')+'>'+label+'</button>')+(pending?'<p data-keep-language>'+esc(plan.text)+'</p>':'')+'<p role="status">'+esc(desktopBoardStatus)+'</p></section>'+
     (notes.map(note=>'<article class="glass card"><small>'+esc(note.author)+' · '+esc(shopDate(note.createdAt))+'</small><p>'+esc(note.text)+'</p></article>').join('')||
       '<p class="muted">还没有留言。</p>')+'</div>';
 }
@@ -168,8 +168,7 @@ function clickHome(b,action){
     return;
   }
   if(action==='desktopNote'){
-    if(accountMode&&state.desktopNotePlan?.day!==localDay())void createDesktopNote();
-    else void refreshPlannedDesktopNote(Date.now());
+    if(!accountMode&&state.desktopNotePlan?.day===localDay()&&state.desktopNotePlan.text)void refreshPlannedDesktopNote(Date.now());
     return;
   }
   if(action==='requestInvitation'){void refreshDailyInvitation();return;}
@@ -194,8 +193,6 @@ function mountPagination(desktop){
     desktopBoard,clickHome,get desktopPage(){return desktopPage;},
     set desktopPage(value){desktopPage=value;},get desktopSlide(){return desktopSlide;},
     set desktopSlide(value){desktopSlide=value;},
-    get desktopBoardBusy(){return desktopBoardBusy;},
-    set desktopBoardBusy(value){desktopBoardBusy=value;},
     get desktopBoardStatus(){return desktopBoardStatus;},
     set desktopBoardStatus(value){desktopBoardStatus=value;}};
 }

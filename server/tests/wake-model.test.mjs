@@ -8,7 +8,7 @@ import {registerPrivateChat} from '../dist/core/private-chat.js';
 import {contact} from '../dist/core/account-jobs.js';
 import {decideSense} from '../dist/core/sense-decision.js';
 import {WakeService,wakeTurn} from '../dist/core/wake-service.js';
-import {wakeAnswer,wakeGuidance,wakeSchema} from '../dist/core/wake-model.js';
+import {readWakeReply,wakeAnswer,wakeGuidance,wakeSchema} from '../dist/core/wake-model.js';
 import {mock} from './sdk-provider.mjs';
 
 const plan={action:'schedule',afterMinutes:15,note:'回想之前的对话'};
@@ -52,7 +52,7 @@ async function fixture(t,protocol='openai-compatible',text='See you later.'){
     profile:{role,author:'user',text,turnId,createdAt:Date.now()}}]});
   const base='https://fixture.example/v1/',bootstrap='wake_model_synthetic_fixture_only';
   models.approve(base,0);
-  models.activate(models.save({base,key:'synthetic',label:'Test',model:'Test',protocol,parameters:{}},1),2);
+  models.activate(models.save({base,key:'synthetic',label:'Test',model:'Test',protocol,parameters:{contextWindow:16384}},1),2);
   const service=new WakeService(repo,models);
   const configure=(changes={},settings={})=>service.configure({settings:{enabled:true,background:false,zone:'UTC',
     quietStart:'',quietEnd:'',dailyRequests:10,dailyTokens:100000,...settings},role,grants:{enabled:true,...grants,...changes}});
@@ -454,4 +454,14 @@ test('A sense wake cannot retain coordinates or biometric readings as a self-not
   assert.deepEqual(f.report().view.pending,[]);
   assert.equal(f.report().view.mode,'normal');
   assert.doesNotMatch(JSON.stringify(f.report().view),/0\.0001|心率/);
+});
+
+test('heart rejects analysis, sensitive readings and oversized content without losing a valid decision',()=>{
+  const reply={decision:'send',text:'Hello'};
+  for(const heart of [{first:'Analysis: do this',third:'He waves.'},{first:'I miss her.',third:'He waves.',reasoning:'private'},
+    {first:'<think>test</think>',third:'He waves.'},{first:'x'.repeat(100),third:'y'},{first:'I see 80 bpm.',third:'He waves.'}]){
+    assert.deepEqual(readWakeReply(JSON.stringify({...reply,heart})),{answer:reply,heart:undefined});
+  }
+  const heart={first:'想'.repeat(99),third:'笑'};
+  assert.deepEqual(readWakeReply(JSON.stringify({...reply,heart})),{answer:reply,heart});
 });

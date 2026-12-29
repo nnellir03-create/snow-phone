@@ -56,7 +56,7 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   const delivery=chatActions&&{role,source:sourceId,attemptId,receipt:chatActions.receipt,withdraw:[],replaces:[]};
   // Save the reaction with the reply. A failed commit must leave the original untouched.
   const {reaction,sticker,desktopNote}=result.reply;
-  const note=desktopNote&&desktopNotesApi.makeNote(role,turnId,desktopNote);
+  const note=desktopNotesApi.makeNote(role,turnId,desktopNote);
   let includeNote=!!note&&replies.some(m=>!m.revoked);
   let attach=state.settings?.behavior8===true&&defaultReactions.includes(reaction);
   const changes=(data,latest=data)=>{
@@ -141,11 +141,14 @@ async function recoverContact({path,context,body,type},signal){
   if(!generation||!digest||generation!==pageWrites.saveVersion?.generation||typeof autonomous!=='boolean'||
      !/^application\/json\b/i.test(type)||!resultHash||await taskTextHash(body)!==resultHash||signal?.aborted)return false;
   const result=JSON.parse(body),message=result.message;
-  if(!message||Object.keys(result).some(k=>k!=='message'&&!(sense&&k==='handled'&&result.handled===true))||
+  // Restore delivered text only. A reload must never start a new paid media request.
+  const following=result.following??[];
+  if(!Array.isArray(following)||following.length>=100||following.some(text=>typeof text!=='string'||!text.trim()||text.length>16000))return false;
+  if(!message||Object.keys(result).some(k=>!['message','following','media','sticker','heart'].includes(k)&&!(sense&&k==='handled'&&result.handled===true))||
      Object.keys(message).some(k=>!['id','role','author','kind','text','createdAt'].includes(k))||
      message.role!==role||message.author!=='char'||message.kind!=='proactive'||
      typeof message.id!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(message.id)||
-     typeof message.text!=='string'||!message.text.trim()||message.text.length>300||
+     typeof message.text!=='string'||!message.text.trim()||message.text.length>16000||
      !Number.isSafeInteger(message.createdAt)||message.createdAt<=0)return false;
   const allowed=data=>!linked.timedWorkApi.away&&!chatJobs.has(role)&&!barPending.has(role)&&!pending.has(role)&&
     (autonomous||data.settings?.toggle0===true)&&data.roles.some(r=>r.id===role&&r.permissions?.[0]===true&&(!sense||r.permissions?.[14]===true));
@@ -162,8 +165,14 @@ async function recoverContact({path,context,body,type},signal){
     return (!autonomous||current.settings?.enabled===true&&current.grants?.enabled===true)&&
       (!sense||current.available?.sense===true);
   };
-  if(!await saveRecoveredTask(signal,data=>allowed(data)&&!data.messages.some(m=>m.id===message.id),
-    data=>({messages:[...data.messages,message]}),undefined,verifySource))return false;
+  const replies=[message,...following.map((text,index)=>({id:uuid(),role,author:'char',kind:'proactive',
+    text,createdAt:message.createdAt+index+1}))];
+  if(!await saveRecoveredTask(signal,data=>allowed(data)&&!data.messages.some(m=>m.id===message.id)&&
+      (!following.length||data.settings?.replies2&&following.length<(data.settings.maxReplies??3)),
+    data=>{
+      if(stickerAllowed(data.settings,result.sticker))replies.at(-1).stickerIndex=result.sticker.index;
+      return {messages:[...data.messages,...replies]};
+    },undefined,verifySource))return false;
   void modelClient().billResult?.(message.id,'saved');
   showIncomingMessage(message);
   refreshRecoveredChat(role);

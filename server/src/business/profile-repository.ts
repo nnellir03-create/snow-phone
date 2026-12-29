@@ -5,6 +5,7 @@ import {RoleChanges,turnDigest} from './role-changes.ts';
 import {amberSchema,amberTables} from './amber-schema.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
 import {wakeSchema,wakeTables} from './wake-schema.ts';
+import {contactHistory} from './chat-context.ts';
 import {readWakeInput} from './wake-input.ts';
 import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
@@ -329,8 +330,10 @@ export class ProfileRepository {
       last=this.idleAnchor(role);
     }
     const history=messages.reverse().filter(m=>m.kind!=='amber').map(m=>({author:m.author,text:m.text}));
+    // Keep local refusal checks independent of the selected model history window.
+    const selected=prefs.history===undefined?history:contactHistory(this.db,role,prefs.history);
     return {last,interval:prefs.interval,revision:p.revision,settingsRevision:prefs.revision,timeAware:prefs.timeAware,
-      context:{...wakeContext(this.db,role,profile,prefs.language,history),history}};
+      recent:history,context:{...wakeContext(this.db,role,profile,prefs.language,selected),history:selected}};
   }
   gardenAccess(role:string){
     this.assertActive();
@@ -363,13 +366,13 @@ export class ProfileRepository {
   contactCandidate(role:string){
     const entry=this.outreach(role,false);
     if(!entry?.last||!Number.isSafeInteger(entry.last.createdAt))return;
-    const {last,interval,context,revision,settingsRevision,timeAware}=entry;
+    const {last,interval,context,revision,settingsRevision,timeAware,recent}=entry;
     const time=last.createdAt+interval;
     // Keep the same claim across edits. Revisions catch a revoke followed by a re-grant
     // even when the current permissions and the model input look identical again.
     const key=JSON.stringify([role,last.id,last.createdAt]);
-    const fingerprint=createHash('sha256').update(JSON.stringify([revision,settingsRevision,time,timeAware,context])).digest('hex');
-    return {key,time,interval,context,timeAware,fingerprint};
+    const fingerprint=createHash('sha256').update(JSON.stringify([revision,settingsRevision,time,timeAware,context,recent])).digest('hex');
+    return {key,time,interval,context,timeAware,fingerprint,recent};
   }
   accountClock?:AccountLifeClock;
   // An approved theme receipt increments settings exactly once. All other
@@ -456,7 +459,7 @@ export class ProfileRepository {
     const entry=this.outreach(role,true);
     if(!entry)return;
     const {last,revision,settingsRevision,context}=entry;
-    return {key:JSON.stringify([revision,settingsRevision,last?.id,last?.createdAt,context]),context,timeAware:entry.timeAware};
+    return {key:JSON.stringify([revision,settingsRevision,last?.id,last?.createdAt,context,entry.recent]),context,recent:entry.recent,timeAware:entry.timeAware};
   }
   dailyAvailable?:DailyAvailability;
   timedStamp(scene:'desktop-note-plan'|'together-invite-generate',role:string,day:string,kind?:string){

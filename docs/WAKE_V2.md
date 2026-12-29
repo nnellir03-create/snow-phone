@@ -2,6 +2,47 @@
 
 自主唤醒在账号运行时中执行，沿用 Fastify 账号网关、原站点和现有消息保存流程。固定间隔和自然节律独立开关，均需角色主动联系权限和带时间的有效对话。两者都关时不调度。仅开自然节律时，只有获准自主唤醒的角色参与。两者都开时，获准角色只走自然节律，其余角色按固定间隔判断。关闭固定间隔保留原分钟数。已启用自主唤醒的角色可独立获准调整节律和安排回访。关页运行还需要有效登录和匹配当前模型的独立后台密钥。
 
+## 头像下的心声
+
+账号版沿用角色主动联系权限和固定间隔或自然节律开关。没有独立开关。头像下方的重点色气泡沿用“正在输入”的圆角和双圆点形状，气泡为 40 × 28 像素，位于头像中线右侧约 10 像素，内部三个白点水平居中并依次轻跳，关闭动效或要求减少动态效果时保持静止，连接点在上方。点击后气泡隐藏，展开宽度最多 226 像素的无边框重点色卡片，连接点位于卡片上沿偏右处。卡片向右下方偏移并浮在聊天文字上方，展开和更新时双方消息的颜色、透明度与位置均不变。直接点击卡片收起，气泡恢复。系统要求减少动态效果时不播放展开动画。首次收到完整有效的心声前不显示气泡或占位文字。关闭唤醒或撤销权限后隐藏。每个角色只保留最近一条心声和服务端更新时间，不加入聊天记录，也不写入私聊的 thought、perspective、wish。
+
+普通唤醒、关页唤醒和获准的感知联系在原有决定里附带第一人称感受和第三人称动作，合计最多 100 字，不返回推理过程。发送或保持沉默均可更新。习惯打卡不参与。没有额外模型请求或场景 Token 上限。缺失、超长或格式错误的心声不覆盖上次内容，也不丢弃有效消息。前台收到完整结果后刷新，后台结果通过现有定时检查同步。
+
+本地合成验收使用 Docker、Node 24.13.0、npm 11.20.0、Playwright 1.58.2 和 Chromium 1208。两份锁文件分别执行 npm ci，npm --prefix server run build 和改动文件 ESLint 均退出 0。node --test --test-concurrency=1 的唤醒回归 233 项、语言与工具 60 项、最终重测 wake-media、wake-sense-flow、wake-flow 共 30 项，均退出 0，无跳过。最初两个新增用例失败，修复后通过。语言与工具首轮有两次 Chromium 启动崩溃，隔离重跑通过。未验证远端 CI、真实模型与真机。
+
+气泡样式复测沿用上述环境。node --test --test-concurrency=1 运行 wake-media、wake-flow、chat-message-browser 共 20 项通过，无跳过，退出 0。中途 Chromium 启动崩溃一次，重跑通过。ESLint 与 320 × 568 视口下的百字滚动检查均退出 0。
+
+右移和加厚后单独重测 wake-media，首次 Chromium 启动失败一次，重跑 3 项全部通过，退出 0。
+
+私聊上翻时，输入框右上方显示 38 × 28 像素的椭圆按钮，双下箭头缩至 16 像素，点击区域保持 49 × 36 像素，点击后回到最新消息并隐藏，保留草稿。该按钮不依赖唤醒权限。沿用上述 Docker 环境和命令，wake-media、wake-flow、chat-message-browser 共 21 项通过，退出 0，ESLint 和预览检查退出 0。
+
+外观最终复测使用同一 Docker 环境和命令。21 项中 20 项通过，1 项 Chromium 启动崩溃，退出 1。按名称单独重跑关页唤醒用例通过，退出 0。ESLint 和手机预览通过，退出 0。
+
+空心声回归使用同一 Docker 环境，wake-media 首次复现 1 项失败，退出 1。修复后 node --test --test-concurrency=1 运行 wake-media、wake-flow、wake-sense-flow、wake-model 共 64 项通过，无跳过，退出 0。改动文件 ESLint 退出 0。
+
+独立复审回归使用 Docker、Node 24.13.0、npm 11.20.0 和合成数据。第一轮用 node --test 复现 7 项失败（84 项中通过 77 项，退出 1），修复后这 7 项通过。第二轮复现历史顺序、超长轮次及旧测试配置缺少上界等 6 项失败。修复后用 node --test --test-name-pattern 在 character-wake、wake-context、wake-reliability 中复跑相关 12 项，全部通过，退出 0。
+
+## 主动消息与私聊设置
+
+固定间隔、自然节律和感知事件保留各自的授权与触发条件。同时到期时先处理感知，已处理就不再请求普通唤醒。账号页共用私聊的短讯风格、拆泡开关、最大回复条数、表情包目录、主动语音和配图设置。设置了读取轮数时，模型按私聊轮次读取上下文。未设置轮数时保留按保存顺序排列的最近 12 条候选消息。请求过长时仅裁剪出站副本，按整轮移除历史，保留触发信息。最近的拒绝记录仍在本地校验。文字请求沿用全局模型参数，移除场景独有的输出上限。未设置全局上限时，允许省略的协议不传上限，Anthropic 原生协议沿用客户端默认值。设有每日 Token 硬限额时，派发前按请求大小和全局输出上限、协议默认值或已配置的上下文窗口预留费用。无法确定上界或余额不足时暂停派发。生成图片和语音前、采用结果时及恢复草稿时复核来源权限。
+
+前台收到模型选择的媒体后，先保存文字，再用当前角色音色或参考图生成。关闭相应开关或撤销权限后不再采用媒体。恢复未确认的主动消息时只恢复文字和有效的表情包，不自动重发付费请求。关页后台仍只具备已授权的文字投递能力。依赖当前用户消息的操作仍需对应的私聊来源和授权。
+
+### 本地复验
+
+基线为账号站发布提交 `fb5800b` 的本机源码包。本次仅使用 Docker、合成账号、全新浏览器上下文和模拟上游。Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 1208。根目录和 server 目录的 `npm ci --no-audit --no-fund`、`npm --prefix server run build` 与改动前端 ESLint 均退出 0。
+
+旧实现定向检查 97 项中 7 项按预期失败，退出 1，覆盖场景专属输出上限。开发时 Chromium 临时目录不可写、一次浏览器启动崩溃和一次未命中自然唤醒定时任务分别复查。改用容器可写的临时目录，保持原断言和超时。已修正旧调用方缺失最近记录时的兼容处理及合成消息夹具。
+
+以下三组分别通过 263、3、125 项，退出码均为 0，无跳过。最后一组覆盖整理后的提示选择和花园校验，与首组重叠。未执行 GitHub CI、部署或真实模型调用。
+
+```sh
+export TMPDIR=/tmp TEMP=/tmp TMP=/tmp
+node --test --test-concurrency=1 server/tests/chat-context.test.mjs server/tests/wake-sense-flow.test.mjs server/tests/wake-context.test.mjs server/tests/wake-contact-grants.test.mjs server/tests/wake-model.test.mjs server/tests/wake-flow.test.mjs server/tests/wake-media.test.mjs server/tests/wake-recovery.test.mjs server/tests/board-vision.test.mjs server/tests/dream-garden.test.mjs server/tests/wake-gateway-flow.test.mjs server/tests/outreach-workflow.test.mjs server/tests/prompt-compact.test.mjs server/tests/web-chat-media-exit.test.mjs server/tests/web-recover-media.test.mjs server/tests/wake-reliability.test.mjs server/tests/wake-budget.test.mjs
+node --test --test-name-pattern="pending (missing|due|unknown) note" tests/behavior-settings.cjs
+node --test --test-concurrency=1 server/tests/dream-garden.test.mjs server/tests/wake-sense-flow.test.mjs server/tests/outreach-workflow.test.mjs server/tests/wake-contact-grants.test.mjs server/tests/wake-model.test.mjs
+```
+
 ## 独立开关回归
 
 2026-12-29 在 Docker 中使用 Node v24.13.0、npm 11.20.0、Playwright 1.58.2 和 Chromium r1208。两份锁分别执行 `npm ci --no-audit --no-fund`、`npm --prefix server ci --no-audit --no-fund`，退出 0。基线加上固定间隔关闭的浏览器用例后，`node --test --test-name-pattern=fixed= server/tests/wake-flow.test.mjs` 为 1/2，退出 1，关闭组未完成私聊排期。首次隔离环境缺少运行文件，断网也使 Chromium 离线。初轮 198/205，补齐运行文件并恢复浏览器联网状态，模型仍由本地夹具提供。

@@ -1,10 +1,10 @@
-function createAccountContact({state,pageWrites,accountMode,barPending,habitsApi,pendingHabitWakeup,senseContact,
+function createAccountContact({acceptHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state,pageWrites,accountMode,barPending,habitsApi,pendingHabitWakeup,senseContact,
     flushHabitWakeup,parseCharacterSchedule,requestCharacterDaily,toolBindingApi,
     appToolGranted,chatJobs,modelClient,declinesGarden,showIncomingMessage,coreModelRequest,
     commitAppToolFields,notesEntries,
     render,mayOfferAgentCall,showAgentVoiceCall}){
 let checkingContact=false,contactAgain;
-async function commitAccountContact(char,{message,note,care,daily},current,canAct,signal,onDailyCommit){
+async function commitAccountContact(char,{message,note,care,daily,following=[],media,sticker},current,canAct,signal,onDailyCommit,wake){
   const id=char.id;
   const turn=message.id;
   if(typeof turn!=='string'||!turn||message.role!==id||message.author!=='char'||message.kind!=='proactive'||
@@ -38,7 +38,17 @@ async function commitAccountContact(char,{message,note,care,daily},current,canAc
     if(result.status!=='saved'||result.created!==true)throw Error('daily_not_confirmed');
     guard();
   }
-  const fields={messages:[...state.messages,message]};
+  const format=replyContext.delivery();
+  if(!Array.isArray(following)||following.length>=format.limit||
+     following.some(text=>typeof text!=='string'||!text.trim()||text.length>16000))throw Error('invalid_contact');
+  const replies=[message,...following.map((text,index)=>({id:uuid(),role:id,author:'char',kind:'proactive',
+    text,createdAt:message.createdAt+index+1}))];
+  applyChatQuotes(replies,undefined,sticker);
+  const source=media&&Number.isSafeInteger(media.bubbleIndex)?replies[media.bubbleIndex]:undefined;
+  if(source&&format.media.includes(media.kind)&&charMediaEnabled(media.kind)){
+    source.charMedia={wake,kind:media.kind,description:media.description,id:uuid(),status:'pending',selectedAt:Date.now()};
+  }
+  const fields={messages:[...state.messages,...replies]};
   if(note!==undefined){
     const rows=notesEntries();
     if(!note||note.id!==turn||note.sourceTurn!==turn||note.source!=='idle'||note.authorRole!==id||
@@ -49,6 +59,7 @@ async function commitAccountContact(char,{message,note,care,daily},current,canAc
     fields.notes=[note,...rows];
   }
   await commitAppToolFields(fields,guard);
+  return source?.charMedia?source:undefined;
 }
 async function checkAccountContact({scheduled=false,since=0,tasks}={}){
   // Activation checks need a visible page. Scheduled activity survives a tab switch.
@@ -95,12 +106,14 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         (toolBindingApi.appToolBinding?.roleRef!==id||!toolBindingApi.appToolPending&&appToolGranted.get(scope)>Date.now());
       // Snapshot the role's local conversation before either trigger. A reply may
       // arrive after the server's own validation but before the page saves it.
-      const contactState=()=>JSON.stringify([state.settings.interval,state.settings.language,state.settings.behavior2===true,
+      const contactState=()=>JSON.stringify([replyContext.delivery(),replyContext.stickerCatalog(false),state.settings.interval,state.settings.language,state.settings.behavior2===true,
         state.messages.filter(m=>m.role===id&&(m.author==='user'||m.author==='char')).slice(-12)
           .map(m=>[m.id,m.author,m.createdAt,m.revoked,m.text])]);
       const before=contactState();
       const current=()=>allowed()&&navigator.onLine&&char.id===id&&char.permissions===permissions&&contactState()===before;
-      const body={role:id,zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
+      const catalog=replyContext.stickerCatalog(false);
+      const format={...replyContext.delivery(),...(catalog&&{stickers:JSON.parse(catalog)})};
+      const body={role:id,format,zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
         ...(mcp&&{mcp:true,inlineGeneration:true,...(proactiveActions&&{proactiveActions:true}),...(mayOfferAgentCall(id)&&{voiceCall:true})})};
       const requestSignal=()=>AbortSignal.any([signal,AbortSignal.timeout(45000)]);
       try{
@@ -108,18 +121,30 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         const event=hadSense?await senseContact(body,requestSignal(),since):undefined;
         if(!current())continue;
         if(event?.handled){
-          if(!event.message||char.permissions?.[14]!==true)continue;
+          if(char.permissions?.[14]!==true)continue;
+          acceptHeart?.(id,event.heart,tasks?.some(task=>task.role===id&&task.autonomous));
+          if(!event.message)continue;
         }else if(tasks?!due('idle'):!last||now-last.createdAt<Math.max(1,Number(state.settings.interval)||60)*60000)continue;
         const result=event?.handled?event:await coreModelRequest('/account-wake',{method:'POST',
           body:since?{...body,openedAt:window.snowAccount.openedAt??since}:body,signal:requestSignal()});
+        if(!event?.handled&&current())acceptHeart?.(id,result.heart,tasks?.some(task=>task.role===id&&task.autonomous));
         if(!result.message)continue;
         if(result.voiceCall===true)result.message.voiceCall=true;
         // Only the confirmed daily write may advance the expected revision.
-        try{await commitAccountContact(char,result,current,canAct,signal,saved=>{version=saved});}
+        const wake={sense:event?.handled===true,autonomous:!!tasks?.some(task=>task.role===id&&task.autonomous)};
+        let source;
+        try{source=await commitAccountContact(char,result,current,canAct,signal,saved=>{version=saved},wake);}
         catch(error){void modelClient().billResult?.(result.message.id,'save_failed');throw error;}
         globalThis.snowAccount?.confirmTurn?.(result.message.id);
         void modelClient().billResult?.(result.message.id,'saved');
         showIncomingMessage(result.message);
+        if(source&&enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)){
+          const permitted=()=>enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)&&
+            !source.revoked&&(!event?.handled||char.permissions?.[14]===true);
+          void completeCharMedia(source,char,AbortSignal.any([signal,AbortSignal.timeout(90000)]),permitted).then(()=>{
+            if(permitted()&&!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();
+          }).catch(()=>{ /* Text was committed. Never replay a media request. */ });
+        }
         if(result.daily&&!Object.hasOwn(result.daily,'text')){
           const check=()=>{
             if(signal.aborted||!enabled()||char.permissions?.[0]!==true||

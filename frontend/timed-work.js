@@ -1,4 +1,4 @@
-function createTimedWork({state,pageWrites,systemLocale,route,view,role,localDay,paintClock,accountWork,openedAt,
+function createTimedWork({syncHearts,state,pageWrites,systemLocale,route,view,role,localDay,paintClock,accountWork,openedAt,
     openingDate,syncWalletSalary,accountMode,desktopChar,habitsApi,flushHabitWakeup,
     desktopNotesApi,refreshPlannedDesktopNote,currentCharacterSchedule,dailyCharacterFailures,
     dailyDates,refreshCharacterDaily,recoverAccountTask,settingsHub,senseApi,refreshSense,
@@ -62,6 +62,7 @@ const pollAccount=accountWork(async(clock,signal)=>{
   const result=await coreModelRequest('/timed-work',{method:'POST',signal,
     body:{...clock,desktopRole:desktopChar()?.id,lastHabitActivity:clock.openedAt+Math.max(0,activity-openedAt)}
   });
+  if(!away&&!signal.aborted)syncHearts?.(result.hearts);
   if(activity!==habitsApi.lastHabitActivity)result.tasks=result.tasks.filter(task=>task.kind!=='habit-wake-up');
   if(result.pageHead&&!away&&!signal.aborted&&refreshBackgroundContacts)
     await refreshBackgroundContacts(result.pageHead,signal);

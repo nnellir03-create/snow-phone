@@ -64,5 +64,10 @@ function createReplyContext({state,messages,eligibleChatContext,worldbookContext
     // Only send the browser sample when time awareness is enabled.
     return state.settings.behavior2===true?sampleLocalTime(now):undefined;
   }
-  return {history,compose,preferences,stickerCatalog,sampleLife};
+  function delivery(){
+    const s=state.settings;
+    const media=[s.charAutoVoice===true&&'voice',s.charAutoImage===true&&'image'].filter(Boolean);
+    return {media,texting:!!s.replies1,limit:s.replies2?Math.min(100,Math.max(1,Number(s.maxReplies)||3)):1};
+  }
+  return {history,compose,preferences,stickerCatalog,sampleLife,delivery};
 }

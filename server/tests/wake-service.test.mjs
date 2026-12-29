@@ -26,7 +26,7 @@ function fixture(t){
   const repo=new ProfileRepository(join(folder,'business.db')),models=new ConfigRepository(':memory:',true);
   const queue=new ModelQueue(),controller=new AbortController(),packets=[];
   models.approve(base,0);
-  const id=models.save({base,key:primaryKey,label:'Test',model:'Synthetic',protocol,parameters:{}},1);
+  const id=models.save({base,key:primaryKey,label:'Test',model:'Synthetic',protocol,parameters:{contextWindow:16384}},1);
   models.activate(id,2);
   const device=run=>models.device.run([{id,base,protocol,key:primaryKey}],run);
   const app=Fastify();

@@ -47,7 +47,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       if(!await save()){delete message.turnId;throw Error('消息尚未落盘。');}
     }
     if(avatarChangeEnabled()&&!avatarAttempts.has(message))job.avatarController=new AbortController();
-    const media=[state.settings.charAutoVoice===true&&'voice',state.settings.charAutoImage===true&&'image'].filter(Boolean);
+    const {media}=replyContext.delivery();
     const {thought,perspective,wish}=char.chatInsights||{};
     // A forwarded comment is quoted material. Never give it interactive tools or rebind the listening partner.
     const [capabilities]=await Promise.all([readAppFeatureCapabilities(),!message.musicShare&&restoreAppToolBinding(id)]);

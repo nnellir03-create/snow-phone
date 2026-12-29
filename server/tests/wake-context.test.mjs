@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import test from 'node:test';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
+import {outreachContext} from '../dist/context.js';
 import {contact} from '../dist/core/account-jobs.js';
 import {decideSense} from '../dist/core/sense-decision.js';
 import {WakeService} from '../dist/core/wake-service.js';
@@ -23,7 +24,7 @@ function fixture(t,additionalProfile=false){
     profile:{role,author:'user',text:latest,createdAt:start}}]});
   const base='https://mock.example/v1/';
   models.approve(base,0);
-  models.activate(models.save({base,key:'fixture',label:'test',model:'mock',protocol:'openai-compatible',parameters:{}},1),2);
+  models.activate(models.save({base,key:'fixture',label:'test',model:'mock',protocol:'openai-compatible',parameters:{contextWindow:16384}},1),2);
   wake.configure({role,grants:{enabled:true,plan:true,rhythm:true},
     settings:{enabled:true,background:false,zone,quietStart:'',quietEnd:'',dailyRequests:2,dailyTokens:100000}});
   const schedule=(afterMinutes,note)=>assert.ok(wake.turn(role).complete({action:'schedule',afterMinutes,note}));
@@ -81,3 +82,18 @@ for(const sense of [false,true])for(const excess of ['pending','missed','profile
     }else assert.deepEqual(view.missed,[]);
   });
 }
+
+test('a large outreach request drops a whole older turn including its trailing reply',()=>{
+  const history=[{author:'user',text:'x'.repeat(31990)},{author:'char',text:'Older reply'},
+    {author:'user',text:'Current question'},{author:'char',text:'Current reply'}];
+  assert.deepEqual(outreachContext({history}).payload.history,history.slice(2));
+});
+
+for(const sense of [false,true])test((sense?'Sense':'Fixed idle')+' keeps its trigger when one turn exceeds the remaining space',()=>{
+  const history=[{author:'user',text:'x'.repeat(31000)},{author:'char',text:'reply'}];
+  const trigger=sense?{observations:[{reason:'rain_started'}]}:{localTime:'09:00'};
+  const input={...trigger,history,character:{userPersona:'y'.repeat(2000)}};
+  const sent=JSON.parse(outreachContext(input).request);
+  assert.deepEqual(sent,{...input,history:[]});
+  assert.equal(input.history.length,2);
+});

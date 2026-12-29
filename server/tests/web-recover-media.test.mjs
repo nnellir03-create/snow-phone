@@ -51,16 +51,16 @@ test('leaving during managed image generation keeps its pending receipt for the 
   assert.equal(saved().status,'done');
 });
 
-async function fixture(t,kind){
+async function fixture(t,kind,wake){
   const {page,authority:{repo}}=await openAccount(t,{
-    user:{name:'User'},roles:[speaker,{id:'b',name:'Other',permissions:{}}],messages:[],
-    settings:{systemLanguage:'en',charAutoImage:true,charAutoVoice:true}
+    user:{name:'User'},roles:[wake?{...speaker,permissions:wake.permissions}:speaker,{id:'b',name:'Other',permissions:{}}],messages:[],
+    settings:{systemLanguage:'en',charAutoImage:true,charAutoVoice:true,...wake&&{toggle0:wake.fixed}}
   });
   // Imported history is read-only. Seed live replies committed before the recovering page opened.
   const seed=(status='pending',revoked=false)=>{
     const id=randomUUID(),attemptId=randomUUID();
     const profile={id,role:'a',author:'char',text,turnId:randomUUID(),attemptId:randomUUID(),createdAt:Date.now(),
-      charMedia:{kind,id:attemptId,status,selectedAt:Date.now(),...(kind==='image'&&{description:'A ceramic cup'})},
+      ...wake&&{kind:'proactive'},charMedia:{kind,id:attemptId,status,selectedAt:Date.now(),...wake&&{wake:wake.source},...(kind==='image'&&{description:'A ceramic cup'})},
       ...(revoked&&{revoked:true})};
     repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id,profile}]});
     return {id,attemptId};
@@ -132,3 +132,22 @@ for(const kind of ['image','voice']){
     assert.deepEqual(requests,[]);
   });
 }
+
+for(const [kind,permissions,fixed,source] of [
+  ['image',{0:false},true,{sense:false,autonomous:false}],
+  ['voice',{0:true,14:false},true,{sense:true,autonomous:false}],
+  ['image',{0:true},false,{sense:false,autonomous:false}],
+  ['voice',{0:true},true,{sense:false,autonomous:true}]
+])test('proactive '+kind+' recovery respects revoked '+JSON.stringify({permissions,fixed,source}),async t=>{
+  const f=await fixture(t,kind,{permissions,fixed,source});
+  assert.equal(await f.recover(),false);
+  assert.equal(f.repo.conversations.get('a',f.source.id).profile.charMedia.status,'pending');
+  assert.deepEqual(f.requests,[]);
+});
+
+test('an authorized fixed wake can still restore a pending photo once',async t=>{
+  const f=await fixture(t,'image',{permissions:{0:true},fixed:true,source:{autonomous:false,sense:false}});
+  assert.equal(await f.recover(),true);
+  assert.equal(f.repo.conversations.get('a',f.source.id).profile.charMedia.status,'done');
+  assert.deepEqual(f.requests,[]);
+});

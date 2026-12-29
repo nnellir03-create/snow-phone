@@ -92,7 +92,7 @@ async function setup(t,custom={}){
     const base='https://wake.example/';
     repository.approve(base,0);
     const id=repository.save({base,key:'mock-only',label:'Mock',model:'mock',protocol:clock.protocol??'openai-compatible',
-      parameters:{temperature:0}},1);
+      parameters:{temperature:0,contextWindow:4096}},1);
     if(!extra.unconfigured)repository.activate(id,2);
     const wake={protection:custom.events?{...fixtureBudget(repo),legacyFixture:false}:fixtureBudget(repo),verifiedHead:repo.watermark(),drained:true,zone:'UTC',grant:()=>clock.grant,
       desktop:()=>clock.desktop,now:()=>clock.ms,activity:()=>clock.lease,attach:w=>{worker=w},...custom,...extra};

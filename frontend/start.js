@@ -125,7 +125,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     applyNeteaseLyrics,musicIcon,musicPlayer,playMusicCard,
     stopMusic,updateMusic,musicAction,performMusicAction,updateMusicStatus,importMusic,
     clickPlayer}=player;
-  const {visibleInChat,messages,eligibleChatContext,modelConversation,chat}=createConversation({legacyStore,state:fields('shopping messages callHistory'),extras,systemLocale,systemText,
+  const {visibleInChat,messages,eligibleChatContext,modelConversation,chat,acceptHeart,syncHearts,heartSettings}=createConversation({accountMode,view,legacyStore,state:fields('shopping messages callHistory settings'),extras,systemLocale,systemText,
     route,pending,esc,role,name,avatar,backIcon,menuKey,
     draftQuotesHTML:(...args)=>draftQuotesHTML(...args),
     chatInsights:(...args)=>chatInsights(...args),
@@ -146,7 +146,6 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     daysTogether:(...args)=>daysTogether(...args),
     desktopNotePreview:(...args)=>desktopNotePreview(...args),
     refreshPlannedDesktopNote:(...args)=>refreshPlannedDesktopNote(...args),
-    createDesktopNote:()=>desktopNotesApi.createDesktopNote(),
     quoteText:(...args)=>quoteText(...args),uiIcon,
     voiceAddressText,
     gardenText:(...args)=>gardenText(...args),
@@ -448,7 +447,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {activePartner,relationshipDate,saveRelationshipDate,daysTogether,clickAnniversary}=createRelationships({state:fields('couples roles','togetherRoleId'),save,localDay,appToolLocalDate,
     togetherSpace,go});
   const desktopNotesApi=createDesktopNotes({legacyStore,removeDesktopPlan,state:fields('roles','desktopNotePlan desktopNotes'),route,
-    view,esc,name,messages,eligibleChatContext,save,localDay,accountMode,desktopUi,desktopChar,
+    view,esc,name,save,localDay,accountMode,desktopUi,desktopChar,
     managedTasks,requestGlobalText,textResponseLanguage,textRequestFailure,
     characterPersona:(...args)=>characterPersona(...args),
     recentCharText:(...args)=>recentCharText(...args),coreModelRequest,gardenText,
@@ -492,7 +491,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     showIncomingMessage:(...args)=>showIncomingMessage(...args),togetherSpace,
     render,uuid},{
     get timedWorkApi(){return timedWorkApi}});
-  const {completeCharAvatar,charMediaEnabled,saveChatPhoto,recoverCharMedia,completeCharMedia}=createReplyMedia({legacyStore,state:fields('roles settings','messages'),pageWrites,route,pic,save,
+  const {completeCharAvatar,charMediaEnabled,saveChatPhoto,recoverCharMedia,completeCharMedia}=createReplyMedia({coreModelRequest,legacyStore,state:fields('roles settings','messages'),pageWrites,route,pic,save,
     managedTasks,chatJobs,avatarAttempts,avatarChangeEnabled,modelClient,textRequestFailure,
     taskTextHash,saveRecoveredTask,refreshRecoveredChat,generateAppImage,voiceAPI,requestVoice,
     voiceUpload,uuid});
@@ -529,7 +528,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {budgetText,budgetRequest,ownerBudgetPage,submitBudget}=createBilling({phoneDialogs,state:fields('roles'),pageWrites,systemLocale,route,esc,name,heading,
     settingToggle,activitySummary,autoMediaSummary,offlineNoteSummary,coreModelRequest,
     render});
-  const {wakePage,mountWakePage}=createWakeSettings({phoneDialogs,state:fields('roles settings'),
+  const {wakePage,mountWakePage}=createWakeSettings({heartSettings,phoneDialogs,state:fields('roles settings'),
     systemLocale,route,view,esc,role,name,heading,budgetText,coreModelRequest});
   const {dismissIncoming,chatComposerBusy,showIncomingMessage,showMessageCard}=createNotifications({state:fields('roles'),systemLocale,route,pending,view,quoteText,draftQuotes,chatStaged,
     settingsHub,voiceAddressText,recordingApi,chatRecordingDrafts});
@@ -622,7 +621,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     openHabitSteps,linkedSteps,render});
   createHistory({phoneDialogs,route,view,navigateBack,controlsApi,
     closeFloatingSelect,closeMenus});
-  const {checkAccountContact}=createAccountContact({state:fields('couples messages roles settings'),pageWrites,accountMode,barPending,
+  const {checkAccountContact}=createAccountContact({acceptHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state:fields('couples messages roles settings'),pageWrites,accountMode,barPending,
     habitsApi,pendingHabitWakeup,senseContact,flushHabitWakeup,parseCharacterSchedule,
     requestCharacterDaily,toolBindingApi,appToolGranted,chatJobs,modelClient,declinesGarden,
     showIncomingMessage,coreModelRequest,commitAppToolFields,notesEntries,render,
@@ -663,7 +662,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     leaveParameters,backModelPanel,closeCouplePanel,openDelivery,leaveInspection,switchMusicPage,
     musicApp,minimizeMusic,isMusicPartner,backToys,toysActive,resetForum,forumActive,forumBack,backWorldbook,
     backBook,render});
-  const timedWorkApi=createTimedWork({state:fields('desktopNotePlan couples togetherRoleId'),pageWrites,systemLocale,route,view,
+  const timedWorkApi=createTimedWork({syncHearts,state:fields('desktopNotePlan couples togetherRoleId'),pageWrites,systemLocale,route,view,
     role,localDay,paintClock,accountWork,openedAt,openingDate,syncWalletSalary,accountMode,
     desktopChar,habitsApi,flushHabitWakeup,desktopNotesApi,refreshPlannedDesktopNote,
     currentCharacterSchedule,dailyCharacterFailures,dailyDates,refreshCharacterDaily,

@@ -684,11 +684,13 @@ for (const scenario of ['orders', 'missing note', 'due note', 'steps', 'garden',
     if(scenario==='missing note'){
       await page.locator('[data-card=board] [data-go=desktopBoard]').click();
       assert.equal(await page.evaluate(()=>globalThis.writeCount),0);
-      await page.locator('[data-action=desktopNote]').click();
+      assert.equal(await page.locator('[data-action=desktopNote]').count(),0);
+      assert.deepEqual(requests,[]);
+      await page.clock.fastForward(6*3600000);
       await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).desktopNotePlan?.text==='Planned after confirmation',stateKey);
       assert.deepEqual(requests,['/api/v1/b2/settings','/api/v1/b2/language/desktop-note-plan']);
       await page.locator('[data-action=desktopNote]').filter({hasText:'18:08'}).waitFor();
-      await page.clock.fastForward(240000);
+      await page.clock.fastForward(18*3600000+240000);
       await page.waitForFunction(key=>JSON.parse(localStorage.getItem(key)).desktopNotes?.[0].text==='Planned after confirmation',stateKey);
     }
     if(scenario==='unknown note'){

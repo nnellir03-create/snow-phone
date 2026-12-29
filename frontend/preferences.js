@@ -280,7 +280,7 @@ async function changePreference(t){
     clickAppearance,changeWallpaper,changePreference};
 }
 
-function createWakeSettings({phoneDialogs,state,systemLocale,route,view,esc,role,name,heading,budgetText,coreModelRequest}){
+function createWakeSettings({heartSettings,phoneDialogs,state,systemLocale,route,view,esc,role,name,heading,budgetText,coreModelRequest}){
 function wakePage(){
   return heading(route.page==='wakeRole'?budgetText('角色唤醒','Character wake'):budgetText('自主唤醒','Autonomous wake'))+
     '<div class="wake-page" data-keep-language aria-busy="true"><p role="status">'+budgetText('正在读取…','Loading…')+'</p></div>';
@@ -390,6 +390,7 @@ function mountWakePage(){
       const data=await coreModelRequest('/wake-v2',{method:'POST',body:{role:char.id},signal:AbortSignal.timeout(15000)});
       if(!current()||!form.isConnected||root.getAttribute('aria-busy')==='true')return;
       // Keep the focused form and the revision that its submit handler originally read.
+      heartSettings?.(char?.id,data);
       const open=[...root.querySelectorAll('details')].map(item=>item.open);
       const records=roleRecords(data);
       while(form.nextElementSibling)form.nextElementSibling.remove();
@@ -420,6 +421,7 @@ function mountWakePage(){
     try{
       const data=await coreModelRequest('/wake-v2',{method:'POST',body:{...char&&{role:char.id},...change},signal:AbortSignal.timeout(15000)});
       if(!current())return;
+      heartSettings?.(char?.id,data);
       const open=[...root.querySelectorAll('details')].map(item=>item.open);
       root.innerHTML=char?rolePage(data):globalPage(data);
       scheduleRecords(data);

@@ -1,3 +1,4 @@
+import {chatFormat} from './contact-format.ts';
 import type {FastifyInstance,FastifyRequest} from 'fastify';
 import {z} from 'zod';
 import {fail,parse} from '../contracts.ts';
@@ -15,7 +16,7 @@ import {roleEvents,timedEffect} from './agent-runtime.ts';
 import {wakeService} from './wake-service.ts';
 
 const manage=z.strictObject({action:z.enum(['status','summary','pairing','unpair'])});
-const decision=z.strictObject({inlineGeneration:z.literal(true).optional(),openedAt:z.int().positive().optional(),habitAt:z.int().positive().optional(),proactiveActions:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
+const decision=z.strictObject({format:chatFormat.optional(),inlineGeneration:z.literal(true).optional(),openedAt:z.int().positive().optional(),habitAt:z.int().positive().optional(),proactiveActions:z.literal(true).optional(),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().min(1).max(80).refine(zone=>{
   try{new Intl.DateTimeFormat('en',{timeZone:zone});return true}catch{return false}
 })});
 export class SenseAccess {
@@ -120,7 +121,7 @@ export class SenseAccess {
           attempt.failure='unsent';
           const run=singleDecision&&!habit?wake?.takeWithSense(role,now,openedAt??0):undefined;
           try{
-            const tools=!habit&&options.mcp?{...options,owner:access.authorizedSession(req).id}:{};
+            const tools=habit?{}:options.mcp?{...options,owner:access.authorizedSession(req).id}:{format:options.format};
             // Reserve the exact observations and check-in together, after the last grant check.
             const dispatch=singleDecision?()=>this.profiles.transaction(()=>{
               for(const {id} of events)if(!timedEffect(this.profiles,role,'sense-contact',id).claim('send'))throw Error('duplicate_observation');
