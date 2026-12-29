@@ -35,6 +35,8 @@ function createMemoryBinding({live,preview,accountPage,route,findRole,modelClien
   const backgroundChannels=new WeakMap();
   async function binding(id,background=false,scope='share'){
     if(background){
+      // Keep the foreground channel separate when sharing into another chat.
+      if(scope==='share'&&selection&&selection.role!==id&&!selection.promise)bindSelection(selection);
       const target=findRole(id);
       if(!target)throw Error('memory_stale');
       if(!backgroundChannels.has(target))backgroundChannels.set(target,new Map());

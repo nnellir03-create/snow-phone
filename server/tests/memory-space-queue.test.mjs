@@ -167,3 +167,25 @@ test('Account recall never retrieves a seven-day quote independently',async t=>{
   const result=await f.recall('What was my midnight train pass called?');
   assert.doesNotMatch(result.text,/COBALT/);
 });
+
+for(const path of ['background','summary'])test('Pre-upgrade chat stays out of automatic memory '+path,async t=>{
+  const f=setup(t);
+  f.configure({read:true,retrieve:true});
+  f.pair('before-upgrade');
+  // A pre-upgrade database has timeline rows but no account source grants.
+  f.db.exec('DELETE FROM memory_candidates; DELETE FROM memory_space_sources');
+  const fresh=Array.from({length:5},(_,i)=>f.pair(i));
+  if(path==='background'){
+    await f.action({action:'spaceCheck',space:'private:A'});
+    assert.deepEqual(f.packets,[fresh]);
+    assert.ok(f.backgrounds[0].some(m=>m.text==='Recorded trip 0'));
+    assert.doesNotMatch(JSON.stringify(f.backgrounds),/before-upgrade/);
+  }else{
+    await f.action({action:'summarize'});
+    const state=JSON.parse(f.db.prepare("SELECT value FROM memory_stages WHERE role_id='A'").get().value);
+    const ids=state.active.basis.messages.map(m=>m.id);
+    assert.ok(fresh.every(id=>ids.includes(id)));
+    assert.equal(ids.length,10);
+  }
+  assert.equal(f.db.prepare('SELECT count(*) n FROM chat_entries').get().n,12);
+});

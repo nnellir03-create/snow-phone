@@ -25,7 +25,7 @@ export const protectedAutomaticSource=`(
 
 // Keep the full turn for consent and withdrawal checks, even when only one
 // bubble is in the requested time range. Never return excluded text to a model.
-export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;ids?:string[];from?:number;to?:number;limit?:number;profileId?:string;exceptJob?:string;historyJob?:string;space?:string}={}){
+export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;ids?:string[];from?:number;to?:number;limit?:number;profileId?:string;exceptJob?:string;historyJob?:string;space?:string;stage?:boolean}={}){
   const args:(number|string)[]=[role];
   let condition='1';
   if(filter.ids){
@@ -49,6 +49,8 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
       json_extract(m.payload,'$.text') AS text, ${detachedReply('m')} AS detached,
       CASE WHEN m.source_ordinal IS NOT NULL THEN 'imported'
         WHEN ${w.promotedSourceSql('m')} THEN 'promoted'
+        ${w.account&&filter.stage?`WHEN NOT EXISTS (SELECT 1 FROM memory_space_sources g
+          WHERE g.role_id=m.role_id AND g.message=m.id) THEN 'restricted'`:''}
         WHEN m.deleted OR m.replaced_by_attempt IS NOT NULL OR COALESCE(json_extract(m.payload,'$.revoked'),0) THEN 'withdrawn'
         WHEN ${w.eventSourceSql('m')} THEN 'system'
         WHEN m.author NOT IN ('user','char','assistant') OR COALESCE(json_extract(m.payload,'$.kind'),'') NOT IN ('','text','voiceMessage')
@@ -92,7 +94,7 @@ export function sourceWindow(w:MemoryWriter,role:string,filter:{after?:Cursor;id
 export function validOriginals(w:MemoryWriter,role:string,refs:Reference[],policy:{profileId?:string;stage?:boolean}){
   if(!refs.length)return false;
   const expected=new Map(refs.map(r=>[r.id,r.revision]));
-  const found=sourceWindow(w,role,{ids:[...expected.keys()],profileId:policy.profileId});
+  const found=sourceWindow(w,role,{ids:[...expected.keys()],profileId:policy.profileId,stage:policy.stage});
   const equivalent=policy.stage&&w.db.prepare(`SELECT 1 FROM memory_stage_revisions
     WHERE role_id=? AND message=? AND first_revision<=? AND last_revision=?`);
   return found.length===expected.size&&found.every(r=>{

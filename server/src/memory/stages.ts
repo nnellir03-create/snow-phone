@@ -141,7 +141,7 @@ function changes(text:string,topic:string,following=''){
 }
 function* laterPages(w:MemoryWriter,role:string,after:Cursor){
   for(;;){
-    const page=sourceWindow(w,role,{after,limit:200});
+    const page=sourceWindow(w,role,{after,limit:200,stage:true});
     yield page;
     if(page.length<200)return;
     // Move past the raw page even when every message in it was withdrawn.
@@ -359,7 +359,7 @@ export class Stages{
     return !!(this.model&&!this.closed&&auto&&(value.write||value.review)&&value.stage?.enabled&&this.w.mayExtract(role));
   }
   private messages(role:string,state:State,threshold:number,limit:number){
-    const pages=state.cursor?laterPages(this.w,role,state.cursor):[sourceWindow(this.w,role,{limit:80})];
+    const pages=state.cursor?laterPages(this.w,role,state.cursor):[sourceWindow(this.w,role,{limit:80,stage:true})];
     const messages:Original[]=[],rows:Original[]=[];
     let size=0,full=false;
     for(const page of pages){

@@ -1224,7 +1224,8 @@ export class MemoryWriter{
         verifyBinding();
         this.requireJob(role,job);
         if(destination&&(spaceId(this,role)!==destination.space||
-          [...sources.map(s=>String(s.message)),...background.map(m=>m.id)].some(id=>(grant(id)??'private:'+role)!==destination.space)))
+          sources.some(s=>(grant(String(s.message))??'private:'+role)!==destination.space)||
+          background.some(m=>grant(m.id)!==destination.space)))
           throw Error('Memory space changed');
         graph?.verify();
         if(!this.active(role)||selected&&!this.permissions(role).read||organize&&(!this.permissions(role).auto||!authorize&&!this.mayAutoWrite(role)))throw Error('Disabled');
@@ -1324,7 +1325,7 @@ export class MemoryWriter{
         const refs=new Map<string,Bucket>();
         if(extracting&&!selected&&destination){
           background=this.background(role,job,messages,remaining-32)
-            .filter(m=>(grant(m.id)??'private:'+role)===destination.space);
+            .filter(m=>grant(m.id)===destination.space);
           check();
         }
         if(spaceBatch&&destination&&extracting&&mayCompare()){
