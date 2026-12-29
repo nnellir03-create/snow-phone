@@ -843,8 +843,12 @@ test('Garden recovery keeps one generation and one committed visit after '+mode,
       repo.conversations.saveMessages(role,id,{action:'append',messages:[{id,profile:{id,role,author:'char',
         kind:'proactive',text:'Keep this reminder.',createdAt:now}}]});
       const poll=page.waitForResponse('**/api/v1/b2/timed-work');
+      // The poll headers can arrive before refreshContacts takes the page lock.
+      // Wait for its in-lock head check before draining the lock and releasing the visit.
+      const refreshed=page.waitForResponse(r=>r.url().endsWith('/business/page')&&r.request().method()==='GET');
       await page.evaluate(()=>globalThis.dispatchEvent(new Event('online')));
       assert.equal((await poll).status(),200);
+      assert.equal((await refreshed).status(),200);
       await stable();
     }
   }finally{release.resolve();}

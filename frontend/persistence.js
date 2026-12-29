@@ -157,8 +157,11 @@ function sameSource(a,b,confirmed=false){
     return legacyStore.matchesSourceMedia(a,b);
   if(a===b)return true;
   if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
-  const keys=Object.keys(a);
-  return keys.length===Object.keys(b).length&&keys.every(key=>Object.hasOwn(b,key)&&sameSource(a[key],b[key],confirmed));
+  // JSON omits undefined object fields such as a photo's kind or an activity's note.
+  // Preserve array positions and every stored value, including null, false and zero.
+  const fields=value=>Array.isArray(value)?Object.keys(value):Object.keys(value).filter(key=>value[key]!==undefined);
+  const keys=fields(a);
+  return keys.length===fields(b).length&&keys.every(key=>Object.hasOwn(b,key)&&sameSource(a[key],b[key],confirmed));
 }
 function conversationSource(data,role,staged=[]){
   const {chatDaily,chatInsights,...profile}=data.roles.find(row=>row.id===role)||{};

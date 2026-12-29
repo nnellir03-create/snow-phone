@@ -87,3 +87,21 @@ node --test --test-concurrency=1 --test-reporter=spec --test-name-pattern="Priva
 媒体用例并发验证时，实施窗口曾遇到一次 Chromium 启动崩溃。按原断言串行复测，媒体与缓存检查 16/16 通过，退出 0。总控复跑 `npm run lint` 及上面的 30 项来源测试均退出 0。最终核对 37 个实现和测试文件，工作树与 Docker 验收副本的 SHA-256 均一致。
 
 独立审查通过。复审窗口在容器内另用 `node --input-type=module -` 运行合成账号脚本，最后 6/6 通过，退出 0。分别验证角色头像、用户头像、图片消息、旧主题值、真实聊天壁纸和无图对照，均只生成一次，核对了 SQLite 回复和账单。未发现新的阻塞问题。
+
+## 与 #59 整合后的复测
+
+[首次 PR 检查](https://github.com/nnellir03-create/snow-phone/actions/runs/52552471678)在来电、花园和留言板三组中共发现 5 项失败。Docker 里串行运行 `agent-contact-flow`、`board-vision`、`business-cutover` 三份测试，50/54 通过，退出 1。分别复现了两种来电中断和两种私聊保存失败。另在隔离测试副本里将页面处理轮询结果延后 160 毫秒，同角色和跨角色花园测试均在保存请求次数上失败，0/2，退出 1。
+
+- 图片消息和上一轮操作回执可能带有值为 `undefined` 的对象字段。JSON 省略这些字段后，来源核对误判为内容变化，后续正常回复被拒。现在按 JSON 对象实际保留的字段核对，仍检查空值、布尔值、数组位置、权限和媒体所属记录的版本。
+- [来电](../server/tests/agent-contact-flow.test.mjs)和[收藏](../server/tests/business-cutover.test.mjs)测试按原函数的参数名匹配，增加错误回调后探针失效。改为定位保存函数并保留完整签名。
+- 花园测试原先在收到轮询响应头时释放模型回复，页面可能还未取得保存锁。这时首笔提交遇到版本冲突，触发一次安全补交。现在等锁内读取最新版本后再释放回复。保留原有请求数、模型次数、写入内容和时限断言。延迟轮询复测 2/2，退出 0。
+
+```sh
+# 留言、照片和私聊来源 25/25，退出 0
+node --test --test-reporter=spec --test-concurrency=1 server/tests/board-vision.test.mjs server/tests/private-save-source.test.mjs
+# 来电中断、收藏和花园恢复 18/18，退出 0
+node --test --test-reporter=spec --test-concurrency=1 --test-name-pattern="interrupted|Garden recovery|A voice favorite" server/tests/agent-contact-flow.test.mjs server/tests/web-dream-garden.test.mjs server/tests/business-cutover.test.mjs
+# 静态检查均退出 0
+npm run lint
+git diff --check
+```

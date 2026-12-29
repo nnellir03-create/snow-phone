@@ -109,7 +109,7 @@ for(const single of [false,true])for(const scenario of ['normal','refused','inte
         chat:()=>go('chat','a'),
         saved:()=>!probe.walletSalaryPending&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave};
 `,{
-      'persistence.js':source=>source.replace('async function save(avatarUpdate){',`      async function save(avatarUpdate){
+      'persistence.js':source=>source.replace(/async function save\([^)]*\)\{/,`$&
         if(globalThis.interruptCall&&state.messages.some(m=>m.author==='char'&&m.agentActivity))
           Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});`)
         .replace('await syncChatWithdrawals(false);',`$&
