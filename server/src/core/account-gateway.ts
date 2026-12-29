@@ -4,6 +4,8 @@ import {taskResponse} from './task-response.ts';
 import {accountRecall} from '../memory/account-recall.ts';
 import {accountArchives} from './account-archives.ts';
 import {ModelQueue} from './account-jobs.ts';
+import {WakeService} from './wake-service.ts';
+import {wakeFile,wakeWorker} from './wake-worker.ts';
 import {AccountLifeClock} from './daily-input.ts';
 import Fastify from 'fastify';
 import {observeHttp,requestId} from '../runtime-log.ts';
@@ -118,6 +120,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
     }
     const authority=await openAuthority(business);
     let repository:ConfigRepository|undefined;
+    let wake:WakeService|undefined;
     try{
       repository=new ConfigRepository(join(folder,'models.sqlite3'),true);
       const ob=join(folder,'memory');
@@ -127,12 +130,13 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
       authority.repo.accountClock=clock;
       authority.repo.dailyDispatch=(proof,phase)=>accounts.dailyDispatch(id,proof,phase);
       const chat=foreground();
+      wake=new WakeService(authority.repo,repository,join(folder,wakeFile),join(root,'wake-v2.key'),on=>watchWake(id,on));
       const core=createCore({port:8765,bootstrap:randomBytes(32).toString('base64url'),authority,
         senseHub,notifications:accounts.notifications,accountTicket:body=>archives.ticket(id,authority.generation,body),accountId:id,accountClaim:(key,time,interval)=>accounts.claim(id,key,time,interval),accountActive:req=>accounts.identify(req)===id,repository,proxy:{...proxy,accept:req=>allowed.delete(req)},managed:false,
         chat,memoryConfig:memory?{...memory,root:ob,...accountRecall(root,id,authority.generation)}:undefined});
       await core.ready();
-      return {core,device:repository.device!,repo:authority.repo};
-    }catch(e){repository?.close();authority.repo.close();throw e}
+      return {core,device:repository.device!,repo:authority.repo,models:repository,transport:chat.transport};
+    }catch(e){wake?.close();repository?.close();authority.repo.close();throw e}
   }
   const hosts=new AccountHosts(open);
   app.addHook('onClose',async()=>{tasks.close();clock.close();await hosts.close();});
@@ -220,6 +224,7 @@ export async function accountGateway({root,proxy,deliver,memory,pushTransport}:O
   });
   const archives=accountArchives(root,origin,app,accounts,(id,work)=>hosts.exclusive(id,work));
   await archives.ready;
+  const watchWake=await wakeWorker(app,root,queue,(owner,work)=>hosts.use(owner,work),accounts.active);
   accounts.notifications?.register(app,origin,(id,read)=>{
     if(!/^[0-9a-f-]{36}$/.test(id))throw Error('Invalid account');
     withNotificationSnapshot(join(root,id,'business'),read);

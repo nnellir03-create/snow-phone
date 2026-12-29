@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {registerPhoneAssets} from './phone-assets.mjs';
 import {registerWriteTests} from './local-write-cases.mjs';
 import {CalendarTrialRepository} from '../dist/core/app-tool-executor.js';
@@ -172,14 +173,12 @@ function homeGrants(t,repo=new ProfileRepository(':memory:')){
 }
 
 async function homeReader(){
-  const {readFileSync}=await import('node:fs');
-  const {runInNewContext}=await import('node:vm');
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const fields=html.match(/const habitModelFields=.*?;/)[0];
-  const context=html.slice(html.indexOf('function habitChatContext('),html.indexOf('function habitButton('));
-  const reads=html.slice(html.indexOf('const privateReads='),html.indexOf('function validAgreementTitle('));
-  return (localDay,snapshot,accountMode=false)=>JSON.parse(runInNewContext(fields+context+reads+
-    "JSON.stringify(new Map(privateReads).get('read_daily_checkins')[1](snapshot))",{localDay,snapshot,accountMode}));
+  const {appFactory}=await import('./app-source.mjs');
+  return (localDay,snapshot,accountMode=false)=>{
+    const {habitChatContext}=appFactory('habits',{document:{addEventListener(){}}})({accountMode,localDay:()=>''});
+    const {privateReads}=appFactory('app-reads')({habitChatContext,localDay});
+    return JSON.parse(JSON.stringify(new Map(privateReads).get('read_daily_checkins')[1](snapshot)));
+  };
 }
 
 test('ACCOUNT daily check-ins omit legacy steps and preserve the original record',async()=>{
@@ -793,11 +792,13 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     });
     const seed=structuredClone(fixtureSeed);
     const midnight=Date.parse('2025-01-04T00:00:00+08:00');
+    seed.couples.a.garden.dream={active:{species:'pinkrose',started:midnight-3*86400000,
+      days:['2025-01-02','2025-01-03','2025-01-04'].map((day,i)=>({day,user:{task:'water',at:midnight-(2-i)*86400000}}))}};
     if(garden){
       const saved=seed.couples.a.garden;
       Object.assign(saved.active,{started:midnight-86400000,careEpoch:midnight-86400000,slot:0});
       saved.careHistory=[{task:'prune',at:midnight-1},{task:'dust',at:midnight},{task:'water',at:midnight+1},{task:'water',at:midnight+2}];
-      if(empty)delete saved.active;
+      if(empty)delete saved.dream.active;
       seed.couples.b.garden.careHistory=[{task:'prune',at:midnight+1}];
     }
     if(schedule){
@@ -881,9 +882,8 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
       assert.equal(after.messages.filter(m=>m.text==='完成').length,1);
       if(garden){
         const expected=empty?{status:'empty',data:tasks?{tasks:[]}:{plant:null}}:
-          tasks?{status:'ok',data:{tasks:[{task:'water',goal:1,completed:1},{task:'dust',goal:2,completed:1},
-            {task:'prune',goal:2,completed:0}]}}:
-          {status:'ok',data:{species:'lemon',health:83,care:3,careGoal:8,source:'saved_state'}};
+          tasks?{status:'ok',data:{tasks:[{task:'care',goal:1,completed:1}]}}:
+          {status:'ok',data:{species:'pinkrose',health:100,care:3,careGoal:7,source:'saved_state'}};
         assert.deepEqual(providerResults(protocol,outbound[1]),[['id-0-0',expected]]);
         assert.deepEqual(JSON.parse(readSnapshots[0]).couples,before.couples);
         assert.deepEqual(before.couples[role].garden,seed.couples.a.garden);
@@ -939,9 +939,9 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     assert.deepEqual(results[0],{status:'ok',data:{events:[{date:fixtureDate(1),time:'13:00',title:'合成日程甲'}]},truncated:true});
     assert.equal(results[1].data.events[1].title,'跨月日程乙');
     assert.equal(results[2].data.activity,'合成活动'+activityHour);
-    assert.equal(results[3].data.species,'lemon');
-    assert.equal(results[3].data.health,83);
-    assert.equal(results[4].data.tasks.length,3);
+    assert.equal(results[3].data.species,'pinkrose');
+    assert.equal(results[3].data.health,100);
+    assert.deepEqual(results[4].data.tasks,[{task:'care',goal:1,completed:0}]);
     assert.ok(results[4].data.tasks.every(task=>task.completed===0));
     assert.doesNotMatch(JSON.stringify(results),/PRIVATE_NOTE|OTHER_ROLE|UNOWNED|纪念日/);
   });
@@ -978,7 +978,7 @@ test('SQLite character life feeds the existing private chat and authorized calen
             period:readCharacterActivity(active,end),next:readCharacterActivity(active,next)??null};
         };
       `;
-      return route.fulfill({response,body:html.replace('function calendarScreen(){',check+'\nfunction calendarScreen(){')});
+      return route.fulfill({response,body:probePhone(html,check)});
     }
     return route.continue();
   });
@@ -1085,6 +1085,7 @@ test('E2.4 authorized garden and X tools use the isolated social repository',asy
   await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),fixtureSeed);
   const seed=structuredClone(fixtureSeed);
   seed.couples.a.garden.active.health=97;
+  seed.couples.a.garden.dream={active:{species:'pinkrose',started:Date.now()-86400000,days:[]}};
   seed.forum={profile:{name:'合成用户'},people:{},posts:[{id:'root',author:'self',text:'用于分享的帖子'},
     {id:'other-target',author:'self',text:'不可替换的目标'}],
     following:[],likes:{},reposts:{}};
@@ -1125,8 +1126,8 @@ test('E2.4 authorized garden and X tools use the isolated social repository',asy
     {},{timeout:8500});
   assert.equal(outbound.length,3);
   const result=providerResults('openai-compatible',outbound[2]).map(([,value])=>value);
-  assert.equal(result[0].data.health,97);
-  assert.equal(result[1].data.tasks.length,3);
+  assert.deepEqual(result[0].data,{species:'pinkrose',health:100,care:0,careGoal:7,source:'saved_state'});
+  assert.deepEqual(result[1].data.tasks,[{task:'care',goal:1,completed:0}]);
   assert.equal(result[2].status,'ok');
   assert.equal(result[3].status,'ok');
   const stored=await page.evaluate(async()=>{
@@ -1172,12 +1173,12 @@ test('all five saved-data handlers cover empty, validation, cancellation and rol
     if(url.pathname==='/snow-phone'){
       const response=await route.fetch();
       const html=await response.text();
-      const injection=`globalThis.toolFixtureReady=()=>outstandingSaves===0&&!pendingStateSave;
+      const injection=`globalThis.toolFixtureReady=()=>pageWrites.outstandingSaves===0&&!pageWrites.pendingStateSave;
       globalThis.exerciseReads=async function(cases){
-        const original=saveVersion;
+        const original=probe.saveVersion;
         const reference={bindingId:'test',revision:1,roleRef:'a'};
-        appToolBinding=reference;
-        roleId='a';
+        probe.appToolBinding=reference;
+        route.roleId='a';
         for(const [,scope] of cases)appToolGranted.set(scope,Infinity);
         const success=new AbortController().signal;
         const valid=()=>true;
@@ -1199,12 +1200,12 @@ test('all five saved-data handlers cover empty, validation, cancellation and rol
           state.settings.behavior4=false;
           const disabled=await rejected(()=>handler(args,success));
           state.settings.behavior4=true;
-          roleId='b';
+          route.roleId='b';
           const switched=await rejected(()=>handler(args,success));
-          roleId='a';
-          appToolBinding={...reference,revision:2};
+          route.roleId='a';
+          probe.appToolBinding={...reference,revision:2};
           const revoked=await rejected(()=>handler(args,success));
-          appToolBinding=reference;
+          probe.appToolBinding=reference;
           after.push({normal,bad,cancelled,missingGrant,disabled,switched,revoked,unchanged:previous===legacyStore.readVersion().raw});
         }
         const snapshot=JSON.parse(original.raw);
@@ -1212,11 +1213,11 @@ test('all five saved-data handlers cover empty, validation, cancellation and rol
         snapshot.couples={};
         delete snapshot.roles[0].chatDaily;
         const raw=JSON.stringify(snapshot);
-        saveVersion=legacyStore.commitRaw(raw,original);
+        probe.saveVersion=legacyStore.commitRaw(raw,original);
         const empty=await Promise.all(cases.map(([name,,args])=>exact(name,args)));
         delete snapshot.events;
         delete snapshot.couples;
-        saveVersion=legacyStore.commitRaw(JSON.stringify(snapshot),saveVersion);
+        probe.saveVersion=legacyStore.commitRaw(JSON.stringify(snapshot),probe.saveVersion);
         const missing=await Promise.all(cases.map(([name,,args])=>exact(name,args)));
         const repeated=readCalendarForTool([
           {id:'repeat',role:'a',title:'月底重复',date:'2026-01-31',repeat:'monthly'},
@@ -1227,14 +1228,14 @@ test('all five saved-data handlers cover empty, validation, cancellation and rol
           id:String(index),role:'a',title:'雪'.repeat(140)+index,date:'2028-02-29'
         })),'a',{startDate:'2028-02-29',endDate:'2028-02-29',limit:10},new Date(),false);
         return {after,empty,missing,repeated,bounded};
-      };\n`;
-      const isolated=html.replace(/\r?\ncompleteDeliveries\(\);\r?\ncompleteShopDeliveries\(\);/,'')
-        .replace(/\r?\nsetInterval\(\(\)=>\{const now=Date\.now\(\);completeDeliveries\(now\);[^\n]+/,'');
-      return route.fulfill({response,body:isolated.replace('async function changeAppToolPermission(input){',injection+'async function changeAppToolPermission(input){')});
+      };`;
+      return route.fulfill({response,body:probePhone(html,injection)});
     }
     return route.continue();
   });
-  await page.addInitScript(seed=>globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),fixtureSeed);
+  const seed=structuredClone(fixtureSeed);
+  seed.couples.a.garden.dream={active:{species:'pinkrose',started:Date.now()-86400000,days:[]}};
+  await page.addInitScript(seed=>globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
   await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
   const cases=[
     ['get_calendar_events','calendar.read',businessBatches[0][0].args,{startDate:'2026-02-30',endDate:'2026-03-02'}],
@@ -1271,11 +1272,11 @@ test('authorized local wallet gifts are idempotent and share the chat and ledger
     if(url.pathname==='/snow-phone'){
       const response=await route.fetch();
       const html=await response.text();
-      return route.fulfill({response,body:html.replace('function showChatTransfer(container,recipientId){',
-        `globalThis.toolFixtureReady=()=>outstandingSaves===0&&!pendingStateSave;
+      return route.fulfill({response,body:probePhone(html,`
+         globalThis.toolFixtureReady=()=>pageWrites.outstandingSaves===0&&!pageWrites.pendingStateSave;
          globalThis.giftFixture=giveSimulatedGift;
          globalThis.musicFixture=async()=>{
-           musicInviteRole='a';
+           probe.musicInviteRole='a';
            state.musicImport=[{title:'合成曲目甲',artist:'合成作者'},{title:'合成曲目乙',artist:'合成作者'}];
            const signal=new AbortController().signal;
            const call=args=>applySharedMusic('a',args,signal);
@@ -1287,7 +1288,7 @@ test('authorized local wallet gifts are idempotent and share the chat and ledger
            const forbidden=await applySharedMusic('b',{action:'add',queueIndex:0},signal);
            return {create,add,replace,list,next,forbidden};
          };
-         function showChatTransfer(container,recipientId){`)});
+      `)});
     }
     return route.continue();
   });
@@ -1341,16 +1342,16 @@ test('notes read, anchored book bubbles and local forum operations use isolated 
     }
     if(url.pathname==='/snow-phone'){
       const response=await route.fetch(),html=await response.text();
-      return route.fulfill({response,body:html.replace('function forumPost(post,showRepost=false,detail=false,reply=false){',`
+      return route.fulfill({response,body:probePhone(html,`
         globalThis.testAppScopes=async()=>{
           const signal=new AbortController().signal,guard=()=>signal.throwIfAborted();
-          const read=appToolReads.get('read_notes')[1];
+          const read=probe.appToolReads.get('read_notes')[1];
           const before=legacyStore.readVersion().raw;
           const notes=await read(legacyStore.readState(),'synthetic-f3-notes',{query:'合成'},undefined,
             {noteScope:[{id:'explicit',updatedAt:1,digest:'5fd700dbbe168e43ea1d050f3f4358f487ebea7891226bb561b8cd3e7044374b'}]});
           const notesUnchanged=before===legacyStore.readVersion().raw;
           const book={id:'synthetic-book',title:'合成书',charId:'a',openedAt:Date.now()};
-          bookShelf=[book];
+          probe.bookShelf=[book];
           await useBookStore('readwrite',store=>store.put({id:bookProgressKey(book),readingState:{charId:'a',anchor:7,discussion:[]}}));
           const bubble=await leaveReadingBubble('a','book-turn',{text:'合成气泡'},signal,guard);
           const repeated=await leaveReadingBubble('a','book-turn',{text:'重复气泡'},signal,guard);
@@ -1366,7 +1367,7 @@ test('notes read, anchored book bubbles and local forum operations use isolated 
           const inbox=await forum('a','inbox',{action:'inbox'});
           return {notes,notesUnchanged,bubble,repeated,denied,bookProgress,created,comment,repeatedComment,vote,unable,thread,inbox};
         };
-        function forumPost(post,showRepost=false,detail=false,reply=false){`)});
+      `)});
     }
     return route.continue();
   });
@@ -1426,35 +1427,34 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
         return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
       if(url.pathname==='/snow-phone'){
         const response=await route.fetch(),html=await response.text();
-        const marker='async function changeAppToolPermission(input){';
         const expose=`globalThis.musicShareFixture={
           localPair(){
-            neteaseQueue=[];
-            sharedMusicQueue=[{title:'Rain',url:'synthetic-a'},{title:'Daylight',url:'synthetic-b'}];
+            probe.neteaseQueue=[];
+            probe.sharedMusicQueue=[{title:'Rain',url:'synthetic-a'},{title:'Daylight',url:'synthetic-b'}];
             window.Audio=class extends EventTarget{paused=true;play(){this.paused=false;}pause(){this.paused=true;}};
           },
-          index:()=>musicIndex,
+          index:()=>probe.musicIndex,
           play(id,master=true,enabled=true,playing=true){
-            roleId='a';openPage('chat');state.settings.behavior4=master;state.settings.behavior7=enabled;
-            musicInviteRole='a';neteaseQueue=[{originalId:id,title:'Synthetic song'}];musicIndex=0;
-            musicAudio={paused:!playing,ended:false,pause(){this.paused=true;}};musicRequest++;
+            route.roleId='a';openPage('chat');state.settings.behavior4=master;state.settings.behavior7=enabled;
+            probe.musicInviteRole='a';probe.neteaseQueue=[{originalId:id,title:'Synthetic song'}];probe.musicIndex=0;
+            probe.musicAudio={paused:!playing,ended:false,pause(){this.paused=true;}};probe.musicRequest++;
           },
           cancel(type){
-            if(type==='song')musicRequest++;
-            if(type==='role')roleId='b';
+            if(type==='song')probe.musicRequest++;
+            if(type==='role')route.roleId='b';
             if(type==='revoke')appToolGranted.delete('music.control');
           },
           async reply(text,failSave){
             const message={role:'a',author:'user',text,turnId:uuid(),createdAt:Date.now()};
             state.messages.push(message);
-            const original=commitAppToolFields;
-            if(failSave)commitAppToolFields=async()=>{throw Error('Synthetic save failure.');};
-            try{await replyToPrivateMessage(message);}finally{commitAppToolFields=original;}
+            const original=probe.commitAppToolFields;
+            if(failSave)probe.commitAppToolFields=async()=>{throw Error('Synthetic save failure.');};
+            try{await replyToPrivateMessage(message);}finally{probe.commitAppToolFields=original;}
           },
-          ready:()=>!outstandingSaves&&!pendingStateSave,
+          ready:()=>!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave,
           saved:()=>JSON.parse(localStorage.getItem('xiaoshouji-demo-v1')).messages.filter(row=>row.id?.startsWith('music-comment:'))
-        };\n`;
-        return route.fulfill({response,body:html.replace(marker,expose+marker)});
+        };`;
+        return route.fulfill({response,body:probePhone(html,expose)});
       }
       return route.continue();
     });
@@ -1843,19 +1843,18 @@ for(const [name,permission,inputs,expected] of [
       if(url.pathname!=='/snow-phone')return route.continue();
       const response=await route.fetch();
       // Expose the original handlers and stores. The test controls receipt delivery.
-      const marker='function appToolHandlers(';
-      const html=(await response.text()).replace(marker,`
+      const html=probePhone(await response.text(),`
         const probeBook={id:'probe',title:'fixture',charId:'a',openedAt:Date.now()};
-        globalThis.probeReady=()=>!outstandingSaves&&!pendingStateSave;
+        globalThis.probeReady=()=>!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave;
         globalThis.seedProgress=()=>useBookStore('readwrite',store=>store.put({
           id:bookProgressKey(probeBook),readingState:{charId:'a',anchor:7,discussion:[]}
         }));
         globalThis.runOperation=async({event,ref,permission})=>{
-          roleId='a';
-          appToolBinding=ref;
+          route.roleId='a';
+          probe.appToolBinding=ref;
           appToolGranted.set(permission,Date.now()+60000);
-          bookShelf=[probeBook];
-          musicInviteRole='a';
+          probe.bookShelf=[probeBook];
+          probe.musicInviteRole='a';
           state.musicImport=['song-one','song-two'].map(title=>({title,artist:'fixture'}));
           const handlers=appToolHandlers('a',ref,()=>true,event.turnId);
           return handlers.get(event.toolName)(event.arguments,new AbortController().signal,event);
@@ -1869,7 +1868,7 @@ for(const [name,permission,inputs,expected] of [
           if(name==='manage_shared_music')return saved.sharedMusicPlaylists.a.tracks.map(track=>track.title);
           return (saved.forum?.posts??[]).filter(post=>post.author==='char:a').map(post=>[post.text,post.id]).reverse();
         };
-      `+marker);
+      `);
       return route.fulfill({response,body:html});
     });
     const pages=[await ctx.newPage(),await ctx.newPage()];
@@ -2321,20 +2320,24 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
           return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
         if(url.pathname==='/snow-phone'){
           const response=await route.fetch(),html=await response.text();
-          const marker='async function changeAppToolPermission(input){';
           const expose=`globalThis.musicListFixture={
             setup(partner,queue){
-              musicInviteRole=partner;
-              neteaseQueue=queue;
-              musicIndex=0;
-              musicAudio={paused:false,ended:false,pause(){this.paused=true;}};
+              probe.musicInviteRole=partner;
+              probe.neteaseQueue=queue;
+              probe.musicIndex=0;
+              probe.musicAudio={paused:false,ended:false,pause(){this.paused=true;}};
             },
-            snapshot(){return {musicIndex,musicInviteRole,musicRequest,paused:musicAudio.paused,queue:musicTracks(),
+            snapshot(){return {musicIndex:probe.musicIndex,musicInviteRole:probe.musicInviteRole,musicRequest:probe.musicRequest,paused:probe.musicAudio.paused,queue:musicTracks(),
               playlists:state.sharedMusicPlaylists};}
-          };\n`;
+          };`;
           const submit='const result=handlers?.size?await client.privateChatWithTools';
-          const instrumented=fault?html.replace(submit,'globalThis.observedHandlers=handlers;'+submit):html;
-          return route.fulfill({response,body:instrumented.replace(marker,expose+marker)});
+          const instrumented=probePhone(html,expose,fault?{
+            'private-reply.js':source=>{
+              assert.ok(source.includes(submit));
+              return source.replace(submit,'globalThis.observedHandlers=handlers;'+submit);
+            }
+          }:undefined);
+          return route.fulfill({response,body:instrumented});
         }
         return route.continue();
       });
@@ -3537,12 +3540,19 @@ for(const {name,permission,args} of trialReads){
         const url=new URL(route.request().url());
         if(url.origin!==address)return route.abort();
         if(route.request().method()!=='GET'){extra.push(url.pathname);return route.abort();}
+        if(name==='read_visible_moments'&&url.pathname==='/snow-phone'){
+          const response=await route.fetch();
+          return route.fulfill({response,body:probePhone(await response.text(),'globalThis.canViewMoment=canViewMoment;')});
+        }
         if(position&&url.pathname==='/snow-phone'){
           const response=await route.fetch(),marker='async function loadBookShelf(){';
-          const source=await response.text();
-          assert.ok(source.includes(marker));
-          return route.fulfill({response,body:source.replace(marker,
-            'Object.assign(globalThis,{loadBookShelf,sharedBookForRole,useBookStore,deletingBooks});'+marker)});
+          const expose='Object.assign(globalThis,{loadBookShelf:probe.loadBookShelf,sharedBookForRole,useBookStore,deletingBooks});';
+          return route.fulfill({response,body:probePhone(await response.text(),expose,{
+            'reader.js':source=>{
+              assert.ok(source.includes(marker));
+              return source;
+            }
+          })});
         }
         if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
           return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
@@ -3685,8 +3695,8 @@ test('F304F04 unassigned legacy date is preserved across independent saves and r
     if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
       return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
     if(url.pathname==='/snow-phone'){
-      const response=await route.fetch(),marker='function daysTogether(';
-      return route.fulfill({response,body:(await response.text()).replace(marker,`
+      const response=await route.fetch();
+      return route.fulfill({response,body:probePhone(await response.text(),`
         globalThis.dateProbe={
           previews(){
             const day=localDay();
@@ -3697,18 +3707,18 @@ test('F304F04 unassigned legacy date is preserved across independent saves and r
             const a=JSON.parse(authorizedPhonePreview('a')),b=JSON.parse(authorizedPhonePreview('b'));
             const visible=calendarEntries(day.slice(0,7)).filter(e=>e.id==='anniversary'&&e.date===day).map(e=>e.role);
             state.settings.reversePeek={};
-            return {visible,a,b,revoked:authorizedPhonePreview('a'),sync:phoneContext(state.roles[0]).refs};
+            return {visible,a,b,revoked:authorizedPhonePreview('a'),sync:probe.phoneContext(state.roles[0]).refs};
           },
           inspect:()=>({days:daysTogether(),legacy:state.date,rows:calendarEntries('2035-12')
             .filter(e=>e.id==='anniversary'&&e.date.startsWith('2035')).map(e=>[e.role,e.date])}),
           async set(role,date){
-            state.togetherRoleId=coupleRoleId=role;
+            state.togetherRoleId=probe.coupleRoleId=role;
             const partner=activePartner();
             if(!partner)throw Error('unbound');
             return saveRelationshipDate(role,partner.id,date);
           }
         };
-      `+marker)});
+      `)});
     }
     return route.continue();
   });
@@ -3783,23 +3793,28 @@ test('F304F07 manual care and refresh never request note generation',async t=>{
     if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
       return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
     if(url.pathname==='/snow-phone'){
-      const response=await route.fetch(),marker='function gardenAction(button){';
-      return route.fulfill({response,body:(await response.text()).replace(marker,`
+      const response=await route.fetch();
+      return route.fulfill({response,body:probePhone(await response.text(),`
         globalThis.gardenAudit=async()=>{
           let requests=0;
-          requestGlobalText=async()=>{requests++;return 'Unexpected generation';};
-          gardenAction({dataset:{gardenAction:'char-care'}});
-          refreshGarden(Date.now());
+          probe.requestGlobalText=async()=>{requests++;return 'Unexpected generation';};
+          const garden=state.couples.a.garden,now=Date.now(),day=localDay();
+          if(!plants.act(garden,'plant','pinkrose',day,now)||!plants.act(garden,'care','water',day,now))throw Error('manual care');
+          if(!plants.care(garden,garden.dream.active,'char','sun',day,now))throw Error('character care');
+          await save();
+          refreshGarden(now);
           await legacyStore.withSaveLock(()=>{});
-          return {requests,done:state.couples.a.garden.active.done};
+          const saved=legacyStore.readState().couples.a.garden;
+          return {requests,legacy:saved.active.done,day:saved.dream.active.days[0].day===day,
+            user:saved.dream.active.days[0].user.task,char:saved.dream.active.days[0].char.task};
         };
-      `+marker)});
+      `)});
     }
     return route.continue();
   });
   const page=await ctx.newPage();
   await page.goto(address+'/snow-phone');
-  assert.deepEqual(await page.evaluate(()=>globalThis.gardenAudit()),{requests:0,done:'char'});
+  assert.deepEqual(await page.evaluate(()=>globalThis.gardenAudit()),{requests:0,legacy:'',day:true,user:'water',char:'sun'});
 });
 
 import {registerCareTests} from './garden-care-cases.mjs';
@@ -3814,7 +3829,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
       let raw='';for await(const part of req)raw+=part;
       const input=JSON.parse(raw),i=seen.push(input)-1;
       const previous=providerResults(protocol,input);
-      const name=i===0?'get_garden_status':i===1&&previous[0]?.[1]?.data?.species==='lemon'?'get_garden_tasks':undefined;
+      const name=i===0?'get_garden_status':i===1&&previous[0]?.[1]?.data?.species==='pinkrose'?'get_garden_tasks':undefined;
       res.writeHead(200,{'content-type':stream?'text/event-stream':'application/json'});
       res.end(taskReply(protocol,stream,!!name,false,{name,id:'read-'+i,args:{},text}));
     }).listen(0,'127.0.0.1');
@@ -3836,6 +3851,8 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
     });
     const seed=JSON.parse(JSON.stringify(fixtureSeed).replaceAll('"a"',JSON.stringify(role)));
     const midnight=Date.parse('2025-01-04T00:00:00+08:00');
+    seed.couples[role].garden.dream={active:{species:'pinkrose',started:midnight-3*86400000,
+      days:['2025-01-02','2025-01-03','2025-01-04'].map((day,i)=>({day,user:{task:'water',at:midnight-(2-i)*86400000}}))}};
     Object.assign(seed.couples[role].garden.active,{started:midnight-86400000,careEpoch:midnight-86400000,slot:0});
     await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
     const page=await ctx.newPage();
@@ -4010,8 +4027,8 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native'])f
       if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
         return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
       if(url.pathname==='/snow-phone'){
-        const response=await route.fetch(),marker='function readCalendarForTool(';
-        return route.fulfill({response,body:(await response.text()).replace(marker,'globalThis.taskRead=readCalendarForTool;'+marker)});
+        const response=await route.fetch();
+        return route.fulfill({response,body:probePhone(await response.text(),'globalThis.taskRead=readCalendarForTool;')});
       }
       return route.continue();
     });
@@ -4155,7 +4172,7 @@ if(process.env.SNOW_F305_BENCH){
       let raw='';for await(const part of req)raw+=part;
       const input=JSON.parse(raw),i=seen.push(input)-1;
       const previous=providerResults(protocol,input);
-      const name=mode==='chat'?undefined:i===0?'get_garden_status':mode==='dual'&&i===1&&previous[0]?.[1]?.data?.species==='lemon'?'get_garden_tasks':undefined;
+      const name=mode==='chat'?undefined:i===0?'get_garden_status':mode==='dual'&&i===1&&previous[0]?.[1]?.data?.species==='pinkrose'?'get_garden_tasks':undefined;
       res.writeHead(200,{'content-type':stream?'text/event-stream':'application/json'});
       res.end(taskReply(protocol,stream,!!name,false,{name,id:'read-'+i,args:{},text}));
     }).listen(0,'127.0.0.1');
@@ -4177,6 +4194,8 @@ if(process.env.SNOW_F305_BENCH){
     });
     const seed=JSON.parse(JSON.stringify(fixtureSeed).replaceAll('"a"',JSON.stringify(role)));
     const midnight=Date.parse('2025-01-04T00:00:00+08:00');
+    seed.couples[role].garden.dream={active:{species:'pinkrose',started:midnight-3*86400000,
+      days:['2025-01-02','2025-01-03','2025-01-04'].map((day,i)=>({day,user:{task:'water',at:midnight-(2-i)*86400000}}))}};
     Object.assign(seed.couples[role].garden.active,{started:midnight-86400000,careEpoch:midnight-86400000,slot:0});
     await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
     const page=await ctx.newPage();
@@ -4585,7 +4604,27 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
         return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript; charset=utf-8'});
       if(url.pathname==='/snow-phone'){
         const response=await route.fetch();
-        const body=(await response.text()).replace('function appToolHandlers(', 'globalThis.autoChoices=async()=>{  const char=role(),message=state.messages.find(m=>m.id==="selected-user"),handlers=globalThis.testHandlers();  const job={attempted:new Set(),notices:[],controller:new AbortController(),calendarRequested:true};  observeTurnWrites(handlers,job);  const choices=privateTurnChoices(char,message,handlers);  if(!choices.keep||!choices.calendar||!choices.care)throw Error("missing choices");  await applyTurnChoices(char,message,choices,{keepMessage:true,gardenCare:choices.care,calendarDraft:{date:"2026-12-25",time:"",title:"Holiday"}},handlers,job,()=>true);  const saved=legacyStore.readState();  visibleMonth="2026-12";selectedDay="2026-12-25";  return [turnStatus(job),calendarScreen().includes("Holiday"),saved.couples.a.keepsakes["selected-user"].by,saved.couples.a.garden.careHistory[0].who]; };globalThis.actionChecks=()=>togetherInvitationHTML({acceptedAt:1,invitation:{day:localDay(),kind:"guess",options:["a","b"],generationAttempted:true,generationError:"upstream_connection_failed"}},role());globalThis.testHandlers=(turn="test")=>appToolHandlers(roleId,appToolBinding,()=>true,turn);globalThis.gardenNeed=gardenNeed;globalThis.dailyTasks=gardenDailyTasks;function appToolHandlers(');
+        const body=probePhone(await response.text(),`
+          globalThis.autoChoices=async()=>{
+            const char=role(),message=state.messages.find(m=>m.id==="selected-user"),handlers=globalThis.testHandlers();
+            const job={attempted:new Set(),notices:[],controller:new AbortController(),calendarRequested:true};
+            probe.observeTurnWrites(handlers,job);
+            const choices=privateTurnChoices(char,message,handlers);
+            if(!choices.keep||!choices.calendar||choices.care||choices.garden)throw Error("missing choices");
+            await applyTurnChoices(char,message,choices,{keepMessage:true,gardenCare:"water",
+              calendarDraft:{date:"2026-12-25",time:"",title:"Holiday"}},handlers,job,()=>true);
+            const saved=legacyStore.readState();
+            probe.visibleMonth="2026-12";probe.selectedDay="2026-12-25";
+            return [turnStatus(job),calendarScreen().includes("Holiday"),
+              saved.couples.a.keepsakes["selected-user"].by,saved.couples.a.garden.dream.active.days[0].char.task];
+          };
+          globalThis.actionChecks=()=>togetherInvitationHTML({acceptedAt:1,invitation:{
+            day:localDay(),kind:"guess",options:["a","b"],generationAttempted:true,generationError:"upstream_connection_failed"
+          }},role());
+          globalThis.testHandlers=(turn="test")=>appToolHandlers(route.roleId,probe.appToolBinding,()=>true,turn);
+          Object.assign(globalThis,{observeTurnWrites:probe.observeTurnWrites,watchActions,
+            characterCatalog,removeDeclinedSpending});
+        `);
         return route.fulfill({response,body});
       }
       return route.continue();
@@ -4600,7 +4639,7 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
     seed.roles[0].permissions={13:true};
     seed.messages.push({id:'selected-user',role:'a',author:'user',text:'写进日历里记好',createdAt:1});
     seed.roles[0].chatDaily.diaries=[{day:'2026-12-19',text:'sample diary'}];
-    Object.assign(seed.couples.a.garden.active,{started:Date.now(),slot:0,done:''});
+    seed.couples.a.garden.dream={active:{species:'pinkrose',started:1,days:[{day:'2025-01-04',char:{task:'sun',at:2}}]}};
     await ctx.addInitScript(seed=>localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed)),seed);
     const page=await ctx.newPage();
     await page.goto(address+'/snow-phone',{waitUntil:'domcontentloaded'});
@@ -4679,7 +4718,8 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
     await run('create_calendar_event',{title:'Test event',date:'2027-01-01',time:'10:00',utcOffsetMinutes:-new Date('2027-01-01T10:00').getTimezoneOffset()});
     await run('change_chat_theme',{theme:'apricot'});
     const plant=read().couples.a.garden.active;
-    await run('tend_shared_plant',{task:globalThis.gardenNeed(plant)});
+    if(globalThis.testHandlers().has('tend_shared_plant')||globalThis.testHandlers().has('manage_shared_garden'))throw Error('retired writer');
+    const status=await run('get_garden_status',{});
     const date=await run('read_relationship_date',{});
     const diary=await run('read_character_diary',{day:'2026-12-19'});
     const notes=await run('read_notes',{});
@@ -4687,9 +4727,8 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
     const saved=read();
     const invite=globalThis.actionChecks();
     if(!invite.includes('data-together-guess')||invite.includes('upstream_connection_failed'))throw Error('invitation stranded');
-    const log=saved.couples.a.garden.careHistory;
-    const bonus=globalThis.dailyTasks(log[0].at).some(entry=>entry.task===log[0].task&&entry.goal===1);
-    return {refusal,log,bonus,date,diary,notes,moments,prompts,rejected,posts:saved.posts,body:saved.notes[0].body,event:saved.events.at(-1),care:saved.couples.a.garden.active.care,background:saved.settings.background};
+    const log=saved.couples.a.garden.dream.active.days;
+    return {refusal,log,status,plant,date,diary,notes,moments,prompts,rejected,posts:saved.posts,body:saved.notes[0].body,event:saved.events.at(-1),care:saved.couples.a.garden.active.care,background:saved.settings.background};
   },spendingCases);
   assert.deepEqual(result.refusal.after,result.refusal.before);
   assert.deepEqual(result.refusal.results,spendingCases.map(()=>({tools:[],registered:false})));
@@ -4705,8 +4744,10 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
   assert.equal(result.body,'before\nafter');
   assert.equal(result.event.role,'a');
   assert.equal(result.log.length,1);
-  assert.equal(result.log[0].who,'char');
-  assert.equal(result.care,result.bonus?5:4);
+  assert.deepEqual(result.log[0],{day:'2025-01-04',char:{task:'sun',at:2}});
+  assert.equal(result.care,result.plant.care);
+  assert.equal(result.status.data.species,'pinkrose');
+  assert.equal(result.status.data.care,1);
   assert.equal(result.background,'暖杏色');
   const third=await fresh();
   await pageChecked(third,'calendar.read');
@@ -4715,7 +4756,7 @@ test('PRIVATE role controls restore across fresh devices, reject drafts and pers
     globalThis.SnowPhoneDialogs.confirm=()=>true;
     return globalThis.autoChoices();
   });
-  assert.deepEqual(effects.slice(1),[true,'char','char']);
+  assert.deepEqual(effects.slice(1),[true,'char','sun']);
   assert.match(effects[0],/2026-12-25/);
   assert.ok(result.prompts[1].includes('accepted draft')&&result.prompts[2].includes('accepted reply'));
   assert.equal(outbound.length,0);
@@ -4742,9 +4783,9 @@ test('PRIVATE single response carries only eligible actions without a second pro
   assert.equal(done.event,'done');
   assert.equal(done.data.reply.keepMessage,true);
   assert.deepEqual(done.data.reply.calendarDraft,proposal.calendarDraft);
-  assert.equal(done.data.reply.gardenCare,'water');
+  assert.equal(done.data.reply.gardenCare,undefined);
   assert.equal(outbound.length,1);
-  assert.ok(JSON.stringify(outbound).includes('Current task: water'));
+  assert.ok(!JSON.stringify(outbound).includes('Current task: water'));
 });
 
 test('PRIVATE transient page heartbeat recovers while still visible',async t=>{

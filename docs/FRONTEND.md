@@ -1,0 +1,118 @@
+# 网页入口与前端模块
+
+[模块索引](MODULE_INDEX.md) · [日历](CALENDAR.md) · [网页行为与性能](WEB_PERFORMANCE.md)
+
+## 入口与资源
+
+[小手机.html](../小手机.html) 保留文档信息、安装提示、页面容器、资源顺序、存储选择和维护分支。样式按基础、通讯、应用、布局、记忆、覆盖顺序排列。记忆样式按需设置已有 link 的 href，避免改变覆盖顺序。
+
+- 双击文件时，浏览器直接按顺序加载经典脚本。工厂定义不创建应用实例。对话框、[浏览器存储](../storage/legacy-store.js)、[快照维护](../storage/snapshot.js)、[模型客户端](../ai/core-client.js) 沿用原入口。独立版继续提供原有 `go` 入口。
+- [Fastify 页面](../server/src/core/app.ts) 在标题后注入账号信息。保留 `<title>Snow Phone</title>` 和末尾独立的 `<script>` 及 `const legacyStore=SnowPhoneLegacyStore.createStore();`。账号版先加载 [SQLite 适配器](../ai/sqlite-page.js)，在模块脚本里完成页面会话与能力配置，等待 `openSnowPhonePage` 后才调用工厂。维护参数 `?maintenance=1` 只挂载快照工具。
+- [共享白名单](../snow-phone-music.cjs) 的 `phoneAssets` 列出文件，`phoneScripts` 给出固定的 HTTP 传输分组。服务端只读取登记过的源码，按文件入口的顺序连接静态字节。进程只缓存源码，账号响应仍沿用私有、不存储策略。HTTP 页面使用七组工厂、对话框和启动脚本，共九个 `frontend/` 脚本请求。存储与 AI 资源另计。改动后重启本地测试服务以更新进程内字节。
+- 增加工厂时，在 HTML 与分组中按同一顺序各登记一次，接到 [start.js](../frontend/start.js) 的实际消费者。不要拼接来自请求的路径。按需加载的 [阅读器](../frontend/reader.js) 和 [语音分段器](../frontend/calls.js) 从页面 URL 解析，HTTP 和账号入口各有精确路径。Chromium 默认限制本地文件的动态模块请求。语音分段不可用时保留文字回复。
+
+## 情侣空间花园
+
+花园浮窗从 [Noto Serif CJK SC 子集](../frontend/garden/petal-serif.woff2)读取固定标题字形，[水晶](../frontend/garden/shard.webp)用于碎片入口、奖励提示和兑换。独立入口与账号版仅开放这两个新增文件的精确路径。蓝绣球等盆栽的株形和近景光色见[画面与资源](DREAM_GARDEN.md#画面与资源)。
+
+[梦境花园](DREAM_GARDEN.md) 在「种花」页面加载[样式](../frontend/dream.css)和本地 WebP，近景花朵与花台物件按需加载。[生长和碎片规则](../frontend/dream-plants.js)、[场景](../frontend/dream-scene.js)、[声音控制](../frontend/dream-audio.js)与[交互和保存](../frontend/dream-garden.js)均在 social 脚本组。月亮和拱门保持原始宽高比，池水单独适配屏幕。花册和单株页支持滑动或点按箭头翻页。切页或重新渲染时释放上一幅画面的动画帧、尺寸观察和可见性监听。两个本地 MP3 在首次交互时加载，切后台或退出花园时暂停。打开整页时只登记一次角色到访，渲染和重载画面都不会再次登记。
+
+## 状态和生命周期
+
+每个文档有一次装配。工厂参数列出所需能力，相互依赖的功能通过回调或具名访问器延迟取用，私聊仍依赖多个应用提供的具体操作。应用的草稿、请求、播放器和弹窗由各自实例保管。切换页面复用实例，事件委托与定时器在首次装配时注册。
+
+| 范围 | 状态所有者及退出动作 |
+| --- | --- |
+| 持久化 | [persistence](../frontend/persistence.js) 持有原存档、版本、保存锁内的读回、待保存计数、延后通知及提交失败处理。装配器用 `fields(read,replace)` 挑选可见和可替换的顶层字段。嵌套对象仍有共享引用，修改须经所属功能的保存流程。阅读、生成、撤回和重试使用原消息引用。 |
+| 路由与返回 | [route](../frontend/route.js) 保存页面、角色和历史，记忆页只用 `memoryHistory`。日历和朋友圈只需丢弃已完成的父页面。[history](../frontend/history.js) 优先关闭浮层或对话框，[navigation](../frontend/navigation.js) 处理应用内返回、历史恢复、切角色解绑和进入目标页。 |
+| 渲染与事件 | [screens](../frontend/screens.js) 选择目标页面，[appearance](../frontend/appearance.js) 设置主题和设备样式，[render](../frontend/render.js) 依次通知旧视图退出、替换内容和调用挂载方法。[clicks](../frontend/clicks.js) 保持事件优先级，处理器返回 `false` 表示继续分派。[输入](../frontend/input-events.js)、[表单](../frontend/forms.js)、[长按](../frontend/press-events.js) 只在文档装配时接线。 |
+| 定时与后台 | [timed-work](../frontend/timed-work.js) 的 `startTimers` 可重复调用。页面离开暂停检查并清掉延后轮询，独立版从页面缓存恢复后重查。账号等待会话恢复事件。保存未完成时只记会话，完成后按当前授权和任务复核。 |
+| 记忆 | [binding](../frontend/memory-binding.js) 保持前台选择次序和独立的后台分享频道。[preview](../frontend/memory-preview.js) 保管角色会话和屏幕，挂载后读取，重复挂载复用进行中的读取。离开取消查询及分区读取，已发出的首页计数只让原屏幕消费。切角色使旧历史失效。[图谱](../frontend/memory-network.js) 断开观察器、动画帧与监听。 |
+| 角色与私聊 | [角色](../frontend/characters.js) 持有编辑草稿，[消息提交](../frontend/chat-submit.js) 生成原始消息，[聊天任务](../frontend/chat-jobs.js) 管理每个角色的在途任务。[私聊](../frontend/private-reply.js) 按原次序核对会话、授权、记忆和工具，调用[上下文](../frontend/reply-context.js)与[回复草稿](../frontend/reply-draft.js)。保存失败时恢复原消息、反应和角色状态。[历史](../frontend/chat-history.js) 与[播放](../frontend/chat-playback.js) 退出时释放过期视图。 |
+| 重开与媒体 | [任务恢复](../frontend/task-recovery.js) 按账号会话、角色、来源及尝试标识复核未确认任务，通过保存模块读回确认。[回复媒体](../frontend/reply-media.js)、[图片](../frontend/images.js)、[语音](../frontend/speech.js) 和[录音](../frontend/recording.js) 分别管理附加内容、缓存与录制取消。 |
+| 设置 | [账号设置](../frontend/account-settings.js) 用访问序号忽略旧结果，切页调用[插件](../frontend/account-plugins.js)、[通知](../frontend/account-push.js)的退出方法。[数据管理](../frontend/account-data.js) 在保存中阻止冲突操作。模型配置、预览取消和返回确认见[模型设置](../frontend/model-settings.js)、[语音设置](../frontend/voice-settings.js)与[生图设置](../frontend/image-settings.js)。 |
+| 桌面与生活 | [桌面](../frontend/home.js) 保管分页与编辑状态。[日历](../frontend/calendar.js) 保管当前月、选择日、事件草稿及提交锁。[日程](../frontend/daily-work.js) 负责角色日程与日记刷新。[账本](../frontend/ledger.js)、[购物](../frontend/shopping.js)、[外卖](../frontend/delivery.js) 分别处理付款、购物车和订单交互。 |
+| 媒体与社交 | [播放器](../frontend/player.js) 按消息身份重新定位播放卡片，离开时按原规则缩小或停止。[音乐界面](../frontend/music-view.js) 保留列表与搜索返回位置。[论坛](../frontend/forum.js) 退出清理草稿，[朋友圈](../frontend/moments.js) 管理动态，[情侣空间](../frontend/together.js) 关闭面板，[查手机](../frontend/inspection.js) 结束访问计时。[阅读](../frontend/reader.js)、[世界书](../frontend/worldbook.js) 优先处理应用内返回，[备忘录](../frontend/notes.js) 管理编辑与搜索。 |
+
+## 私聊与社交交互
+
+- 点击角色回复的「消息操作 → 本轮记忆」会收起操作菜单并打开独立的[本轮记忆窗口](../frontend/message-actions.js)。先展示实际提供的记忆，底部的「召回详情」默认收起。展开后可对照普通长期记忆、参考资料、七天内对话和主动读取，查看初次命中、排除原因和检索耗时。普通检索超时但资料可用时，两者分别显示。长内容在标题下方滚动，关闭后回到聊天。窗口关闭、换角或撤回后不展示迟到的结果。仅渲染后端返回的本轮统计，旧记录不推算。单机导入的旧回复只提示没有记录，账号归档保持只读引用。样式限定在本轮记忆内，不改聊天气泡、发送栏、常驻导航或浏览器存储。见[手机端回归](../server/tests/account-recall-phone.mjs)和[中英文窗口回归](../server/tests/turn-recall-details.test.mjs)。
+
+- [消息操作](../frontend/message-actions.js)和[气泡](../frontend/bubbles.js)共用收藏的上一次确认状态。点击后弹层用 175 毫秒收起，保存成功再绘制爱心，失败沿用现有保存错误提示。分段文字的爱心固定在最后一段，系统减少动态效果和应用动画开关均生效。
+- [共用样式](../frontend/overrides.css)为浮窗、弹层及发送栏设置 12 像素背景模糊。常驻导航沿用各页面原有样式，不套用浮窗规则。面板底色和内层按钮分开控制，避免低透明度下叠成白板。发送气泡保持主题色及透明度，气泡和输入栏不加白边。通话设置、转账、位置和购物车栏复用这套样式。[任务收件箱](../server/src/core/task-inbox.ts)通过 CSS 变量继承页面材质。未加载样式、不支持模糊或系统要求降低透明度时保留实底。全屏查看和通话主体保持原样。
+- [表情设置](../frontend/preferences.js)按导入顺序保存可编辑名称。表情索引跟随暂存文字段落。编辑合并末尾气泡时，保留这些段落的表情顺序。[私聊上下文](../frontend/reply-context.js)只在允许 App 功能时提供最近至多 64 个命名表情的索引和名称。名称最多 32 个字符，目录序列化后上限 4000 个字符。空名仅供用户自己用。角色回复与[任务恢复](../frontend/task-recovery.js)复核名称、索引和开关，贴在最后一条回复下。恢复提交时以最新存档再次核对表情回应开关和贴纸权限，失效时保留文字。
+- [X 论坛](../frontend/forum-posts.js)沿用全局开关和角色授权。刷新回到新帖，保留旧帖，标题和选项卡位于滚动区外。[页面写入](../ai/sqlite-page.js)补齐首次打开时合并所需的初始帖子和作者集合，从两个页面合并预置帖基线，保留双方的新增与删除。
+- [朋友圈](../frontend/moments.js)单图按原比例缩放。手动刷新时，同一角色最近两条都带照片或关闭配图时仅发文字，其余轮次由模型选择。
+
+## 修改与验证
+
+- [独立模块测试](../tests/frontend-modules.test.cjs)、[保存测试](../tests/persistence.test.cjs) 与[账号设置测试](../tests/account-settings.test.cjs) 可在没有完整页面时加载实际工厂。使用合成消息、受控返回和失败读写。
+- [静态入口测试](../tests/music-entry.test.cjs) 比较分组与原文件顺序和字节，检查未登记路径和跨站拒绝。[账号首页测试](../server/tests/account-open-speed.test.mjs) 核对压缩与入口。[三入口语音测试](../server/tests/voice-module-path.test.mjs) 使用外部脚本并记录实际模块 URL。
+- 需要观察闭包时，[浏览器夹具](../tests/phone-fixture.cjs) 在合成响应中定位真实工厂的语法节点，按测试需要暴露指定字段。产品不提供测试读写入口。完整路由与恢复见[账号浏览器](../server/tests/account-browser.test.mjs)、[私聊](../server/tests/chat-message-browser.test.mjs)及[记忆浏览](../server/tests/memory-browse.test.mjs)。
+- 旧行为仍有边界。购物或外卖触发整份钱包回滚时沿用 `structuredClone` 快照，未修改消息也可能变成新对象。普通模块交接和私聊回复失败回滚保留消息身份。首次启动仍可能处理原有到期业务，发布须另行核验，禁止用本人数据试跑。
+
+## 窗口 02 本地验证
+
+基线 `dae34bc`，本地产品代码至 `f092049`。Docker 内使用 Node 24.13.0、npm 11.20.0，根目录和 server 按锁文件分别执行 `npm ci --no-audit --no-fund`，Playwright 1.58.2 使用锁定的 Chromium 145.0.7632.6。浏览器仅用新上下文和本地合成服务。下列命令按批次运行，最终各组均退出 0、无跳过，组间有重叠。217 项与 307 项在最后一次记忆挂载调整前执行，调整后重跑相关的 53 项及 360、36 项。未执行远程 CI、真机、真实模型或发布验证。
+
+初测曾出现 HTTP 脚本请求数超限，外部脚本解析语音路径错误，私有入口分段文件返回 404，重复启动注册相同定时器和生成记忆 HTML 时发起读取。保留复现断言，修复后通过。模拟主机遗漏分组、保存失败插桩引用过期、测试副本缺 b1 与 b2 静态资源时也曾退出 1，分别修好夹具和测试环境再复跑。旧版整份钱包回滚的身份限制单独用基线合成例复现，仍保留原事务语义。
+
+```sh
+npm --prefix server run build
+npm run lint
+node deploy/scene-privacy.mjs       # 8/8
+node deploy/challenge-site.test.mjs # 合成挑战页、来源和 nonce
+
+# 账号、私聊、恢复、保存、入口与模块 360/360
+node --test --test-concurrency=1 tests/music-authorization.test.mjs tests/music-private.test.mjs \
+  tests/desktop-startup.test.cjs server/tests/chat-message-browser.test.mjs \
+  server/tests/web-tool-receipts.test.mjs server/tests/account-tool-boundaries.test.mjs \
+  server/tests/app-tool-executor.test.mjs server/tests/archive-reads-04.test.mjs \
+  server/tests/business-apps.test.mjs server/tests/character-output.test.mjs \
+  server/tests/direct-app-turn.test.mjs server/tests/inline-app-generation.test.mjs \
+  server/tests/joint-context.test.mjs server/tests/music-chat-tools.test.mjs \
+  server/tests/openai-parameters.test.mjs server/tests/private-action-map.test.mjs \
+  server/tests/private-activity.test.mjs server/tests/recall-budget.test.mjs \
+  server/tests/role-app-changes.test.mjs server/tests/role-chat-recovery.test.mjs \
+  server/tests/core-browser.mjs server/tests/voice-browser.mjs server/tests/image-browser.mjs \
+  server/tests/voice-module-path.test.mjs server/tests/account-open-speed.test.mjs tests/music-entry.test.cjs \
+  tests/persistence.test.cjs server/tests/account-idle-window.test.mjs \
+  server/tests/task-recovery-lease.test.mjs server/tests/account-daily.test.mjs \
+  server/tests/daily-flow.test.mjs server/tests/web-recover-binding.test.mjs server/tests/web-resume.test.mjs \
+  server/tests/timed-page-retry.test.mjs tests/account-settings.test.cjs tests/frontend-modules.test.cjs
+
+# 双入口浏览器、记忆、设置、阅读和社交 217/217
+node --test --test-concurrency=2 tests/storage-browser.cjs tests/behavior-settings.cjs \
+  tests/memory-browser.cjs server/tests/memory-browse.test.mjs server/tests/phone-interactions.test.mjs \
+  server/tests/music-app-browser.test.mjs server/tests/account-browser.test.mjs \
+  server/tests/ob-memory-center.test.mjs server/tests/private-forum-refresh.test.mjs \
+  server/tests/private-moments-refresh.test.mjs server/tests/private-book-import.test.mjs \
+  server/tests/business-cutover.test.mjs server/tests/chat-refresh-speed.test.mjs \
+  server/tests/desktop-appearance.test.mjs
+
+# 合成账号任务、角色、日历与恢复 307/307
+node --test --test-concurrency=2 server/tests/account-tools.test.mjs server/tests/agent-call.test.mjs \
+  server/tests/agent-contact-flow.test.mjs server/tests/agent-wake-actions.test.mjs \
+  server/tests/amber-browser.test.mjs server/tests/archived-chat-browser.test.mjs \
+  server/tests/character-daily.test.mjs server/tests/character-wake.test.mjs \
+  server/tests/couple-reading-flow.test.mjs server/tests/navigation-chat.test.mjs \
+  server/tests/navigation-refresh.test.mjs server/tests/private-wallet-transfer.test.mjs \
+  server/tests/sense-browser.test.mjs server/tests/shop-note-tools.test.mjs \
+  server/tests/timed-app-events.test.mjs server/tests/web-chat-exit.test.mjs \
+  server/tests/web-recover-media.test.mjs server/tests/web-recover-navigation.test.mjs \
+  server/tests/web-recover-reading.test.mjs server/tests/web-recover-timed.test.mjs \
+  server/tests/web-timed-conflict.test.mjs
+
+# 工具桥与跨角色权限抽样 36/36
+node --test --test-concurrency=2 --test-name-pattern='ACCOUNT daily check-ins|PRIVATE home reads|SQLite character life feeds|all five saved-data|authorized local wallet gifts|notes read, anchored|shares music comments|F303 P2 persisted|B2a browser .* (empty|normal)$|F304F0. browser|legacy date is preserved|manual care and refresh|PRIVATE role controls|F305B garden page' server/tests/browser-tool-bridge.test.mjs
+
+# 记忆挂载变更后定向复验 53/53
+node --test --test-concurrency=2 tests/frontend-modules.test.cjs tests/memory-browser.cjs \
+  server/tests/memory-browse.test.mjs server/tests/ob-memory-center.test.mjs \
+  server/tests/account-open-speed.test.mjs tests/music-entry.test.cjs server/tests/navigation-chat.test.mjs \
+  server/tests/navigation-refresh.test.mjs
+```
+
+在独立版用 390 × 844 视口和固定时钟打开同一份合成初始状态，等待字体和动画结束，对照基线与本窗口截图。桌面、消息、通讯录、角色资料、聊天、日历、备忘录、设置、行为、朋友圈和个人页共 11 张像素一致。未覆盖所有主题和设备。
+
+在同一测试容器用 [web-account-fixture](../server/tests/web-account-fixture.mjs) 为基线和本窗口页面提供同一账号注入、20 条合成消息与本地网关。两版交替，各场景每版五个全新上下文，从导航开始计到点击消息后角色列表首行可见。前端脚本请求由基线 7 个变为 9 个。无附加延时中位数分别为 230 和 194 毫秒。每次最多六个前端脚本并发等待 60 毫秒后放行时，分别为 329 和 280 毫秒。浏览器拦截绕过缓存，未模拟吞吐量，结果只代表这个合成环境。测量前后合成账号的业务水位一致。

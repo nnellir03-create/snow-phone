@@ -59,6 +59,7 @@ export function hasSalaryConflict(db:DatabaseSync){
       OR substr(id,13,2) NOT BETWEEN '01' AND '12') LIMIT 1`).get());
 }
 export class AppsRepository {
+  contactChanged?:(enabled:boolean)=>void;
   constructor(private readonly db:DatabaseSync,private readonly transaction:<T>(run:()=>T)=>T,
     private readonly conversations:ConversationRepository){}
   private ready(){
@@ -308,6 +309,17 @@ export class AppsRepository {
     if(kind==='app'){
       if(role!==null)return fail(400,'business_app_role_conflict');
       const saved=appSnapshot(id,value);
+      // Freeze the former master switch only on an explicit fixed-mode edit.
+      // Never take the old authorization value from the browser or an archive.
+      if(id==='settings'&&record(saved)&&record(value)){
+        const previous=old&&decode(old).value;
+        if(typeof previous?.legacyNatural==='boolean')saved.legacyNatural=previous.legacyNatural;
+        else if(value.splitFixed===true)saved.legacyNatural=previous?.toggle0===true;
+      }
+      if(id==='settings'&&old&&this.contactChanged&&record(saved)&&saved.legacyNatural===undefined){
+        const enabled=record(saved)&&saved.toggle0===true;
+        if(enabled!==(decode(old).value?.toggle0===true))this.contactChanged(enabled);
+      }
       // Only explicit page writes may set these choices. The archive import filter is unchanged.
       if(id==='settings'&&record(saved)&&record(value)){
         // A client that predates desktop sync must not erase another tab's layout.

@@ -347,7 +347,7 @@ export class Stages{
         events:phase.result.events.map(event=>({...event,significance:significance(event,rows)})),
         sources:phase.basis.messages.length};
     };
-    return {running:this.running.has(role),available:this.available(role),failed:!!state.failed,rebuild:!!state.rebuild,
+    return {running:this.running.has(role),available:this.available(role),failed:!!state.failed,retryStopped:(state.failed??0)>=3,rebuild:!!state.rebuild,
       active:read&&state.active?show(state.active):undefined,pending:state.pending?show(state.pending):undefined};
   }
   decide(role:string,id:string,approve:boolean){
@@ -370,10 +370,12 @@ export class Stages{
     if(state.pending||!manual&&state.failed&&(!policy.value.retry||state.failed>=3||(state.retryAt??0)>Date.now()))return;
     const {messages,rows}=this.messages(role,state);
     if(!messages.length||!manual&&!this.due(state,rows,opened))return;
+    // Only the processed prefix advances the cursor. Leave the rest for the next summary.
+    const batch=manual&&(state.failed??0)>=3?messages.slice(0,Math.ceil(messages.length/2)):messages;
     w.prepareWrite();
     const controller=new AbortController();
     const active=signal?AbortSignal.any([controller.signal,signal]):controller.signal;
-    const done=this.run(role,manual,state,messages,active,authorize).finally(()=>this.running.delete(role));
+    const done=this.run(role,manual,state,batch,active,authorize).finally(()=>this.running.delete(role));
     this.running.set(role,{controller,done});
     return done;
   }

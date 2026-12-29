@@ -17,7 +17,7 @@ import {createCore} from '../dist/core/app.js';
 
 export const origin='https://phone.example';
 
-export async function openAccount(t,state,instrument){
+export async function openAccount(t,state,instrument,core=createCore){
   const root=await mkdtemp(join(tmpdir(),'web-arrival-'));
   let app,browser,close;
   t.after(async()=>{
@@ -28,7 +28,7 @@ export async function openAccount(t,state,instrument){
       await rm(root,{recursive:true,force:true,maxRetries:4});
     }
   });
-  const target=await account(root,state);
+  const target=await account(root,state,core);
   app=target.app;
   const {socketPath,authority}=target;
   browser=await chromium.launch();
@@ -40,7 +40,7 @@ export async function openAccount(t,state,instrument){
   const page=await context.newPage();
   page.setDefaultTimeout(6000);
   page.on('pageerror',e=>failures.push(e.message));
-  return {context,page,authority};
+  return {context,page,authority,failures};
 }
 
 export async function account(root,state,core=createCore){

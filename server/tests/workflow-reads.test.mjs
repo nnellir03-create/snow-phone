@@ -277,3 +277,35 @@ test('Joined workflow rows are isolated and a replacement page must prove covera
   cache.clear();
   assert.equal(cache.lookup(first),undefined);
 });
+
+test('A time change can prepare a bounded read of the preceding agreement without carrying authority',()=>{
+  const previous='The gallery tour is at 14:30.',now='15:45 would suit me better.';
+  assert.deepEqual(plan(input(now,previous)),[call('get_upcoming_events')]);
+  for(const context of [input(now),input(now,previous,'Good night.'),input('How are you?',previous),
+    input(now,'Do not check my calendar.',previous),input(now,'Keep this private. '+previous),
+    {...input(now,previous),dialogue:[]},
+    {...input(now,previous),dialogue:[{role:'user',text:previous},{role:'user',withdrawn:true,text:''}]}]){
+    assert.deepEqual(plan(context),[]);
+  }
+});
+test('A cancelled event is distinct from refusing access to the calendar',()=>{
+  const before='周日十点一起看展。',after='看展取消了。';
+  assert.deepEqual(plan(input(after,before)),[call('get_upcoming_events')]);
+  for(const context of [input(after),input('看球取消了。',before),input('取消查看日历。',before),
+    input(after,'别查日历。',before),input('看展取消了，别打开日历。',before)]){
+    assert.deepEqual(plan(context),[]);
+  }
+});
+
+test('Cancelling one event cannot override a separate refusal or an unrelated target',()=>{
+  const prior='周五十点一起看展。';
+  assert.deepEqual(plan(input('看展取消了，取消查日历。',prior)),[]);
+  assert.deepEqual(plan(input('看展取消了，别查看其他内容。',prior)),[]);
+  assert.deepEqual(plan(input('16:30 works.', 'Check my shopping orders at 15:30.')),[]);
+});
+
+test('Cancelling a requested lookup closes access even after discussing a time',()=>{
+  const context=input('取消了查看日历。','周五十点查日历。');
+  assert.equal(canReadAppSnapshot(context,['calendar']),false);
+  assert.deepEqual(plan(context),[]);
+});

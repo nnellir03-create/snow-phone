@@ -68,6 +68,19 @@
       // Opening Shopping for the first time supplies empty defaults, not a cart deletion.
       before={...before,shopping:{cart:[],orders:[],addresses:{},recommendations:{}}};
     }
+    if(after.forum&&latest.forum){
+      // Two tabs can both open the initial timeline before either has saved it.
+      // The seed is not an edit. Keep remote additions and respect deleted seed posts.
+      if(!before.forum){
+        // Either first edit can be a deletion. Reconstruct seed IDs from both
+        // views, preferring local seed timestamps so opening isn't an edit.
+        const seed=keyed(latest.forum.posts.filter(post=>post.demo));
+        for(const post of after.forum.posts)if(post.demo)seed.set(post.id,post);
+        before={...before,forum:{posts:[...seed.values()],following:['snow-studio'],likes:{},reposts:{},profile:{}}};
+      }
+      if(!before.forum.people&&after.forum.people&&latest.forum.people)
+        before={...before,forum:{...before.forum,people:{}}};
+    }
     const merged=mergeEdits(before,after,latest);
     if(merged===latest||merged===after)return merged;
     const old=before.generatedDeliveryShops??[],stores=after.generatedDeliveryShops;
@@ -589,10 +602,40 @@
       new BroadcastChannel('snow-phone-withdrawals-'+generation):undefined;
     controller.signal.addEventListener('abort',()=>channel?.close(),{once:true});
     const requireVersion=expected=>{if(stale||expected!==current||controller.signal.aborted)conflict();};
+    let acceptContacts,unrelatedHead;
+    // A suspended page may have missed a server-side append. Keep all other
+    // conflicts on the existing restoration path, including edits and withdrawals.
+    async function refreshContacts(observed,signal){
+      const next=observed??await head();
+      if(same(stamp,next))return true;
+      if(!acceptContacts||next.generation!==generation||stale||unconfirmed||signal?.aborted||
+        next.sequence<=stamp.sequence||same(unrelatedHead,next))return false;
+      return navigator.locks.request('snow-phone-page-'+generation,async()=>{
+        if(same(stamp,next))return true;
+        if(signal?.aborted||next.sequence<=stamp.sequence||same(unrelatedHead,next))return false;
+        const expected=current,updated=await load(client,controller.signal);
+        if(!same(next,await head())||expected!==current||stale||unconfirmed||controller.signal.aborted||signal?.aborted)return false;
+        const prior=keyed(view.data.messages),incoming=updated.data.messages.filter(m=>!prior.has(m.id));
+        const retained=updated.data.messages.filter(m=>prior.has(m.id));
+        if(!incoming.length||incoming.some(m=>m.author!=='char'||m.kind!=='proactive'||m.revoked||
+          !m.id||!m.role||typeof m.text!=='string'||!m.text.trim()||!Number.isSafeInteger(m.createdAt))||
+          retained.length!==prior.size||retained.some(m=>!same(m,prior.get(m.id)))||
+          !same({...view.data,messages:[]},{...updated.data,messages:[]})){
+          unrelatedHead=next;
+          return false;
+        }
+        const saved=JSON.parse(current.raw);
+        saved.messages.push(...incoming);
+        const version={generation,raw:JSON.stringify(saved)};
+        if(!acceptContacts(expected,version,structuredClone(incoming)))return false;
+        current=version;view=updated;stamp=next;
+        return true;
+      });
+    }
     client.confirmRestoredPage=async()=>{
       if(stale||unconfirmed||controller.signal.aborted)return false;
       await client.startBusinessPage(generation);
-      return same(stamp,await head());
+      return refreshContacts();
     };
     const library=view.library;
     const media=pageMedia(generation,library,controller.signal,()=>stamp.sequence);
@@ -755,6 +798,11 @@
         if(!/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(marker))throw Error('business_media_invalid');
         return media.blob(marker);
       },
+      gardenHead(){
+        requireVersion(current);
+        if(unconfirmed)conflict();
+        return {...stamp};
+      },
       async requireCurrent(){
         requireVersion(current);
         if(!same(stamp,await head()))conflict();
@@ -820,6 +868,7 @@
       },
       chatActions:true,
       onWithdrawal(listener){if(channel)channel.onmessage=listener;},
+      onBackgroundContact(listener){acceptContacts=listener;return refreshContacts;},
       async chatWithdrawals(expected,checkRemote,identityVersion){
         if(!accountPage()||unconfirmed||stale||controller.signal.aborted)return;
         requireVersion(expected);
@@ -925,7 +974,7 @@
         return latest?.id===message.id&&latest.author==='user'&&!latest.revoked&&
           latest.turnId===message.turnId&&latest.text===message.text;
       },
-      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation,recovery}={}){
+      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation,recovery,gardenVisit}={}){
         requireVersion(expected);
         if(recovery&&(!accountPage()||unconfirmed))conflict();
         if(unconfirmed&&(toolOperation||unconfirmed.batch.toolOperation&&unconfirmed.raw===raw))conflict();
@@ -934,7 +983,10 @@
         if((checkOnly&&!retry)||(share&&unconfirmed&&!retry))conflict();
         const account=accountPage();
         const before=JSON.parse(current.raw),after=JSON.parse(raw);
-        if(account&&(!unconfirmed||unconfirmed.batch.toolOperation)){
+        // Visits never rebase onto another save. The transaction checks this
+        // exact sequence and the pending visit together under the write lock.
+        if(gardenVisit&&(!account||unconfirmed||!same(stamp,gardenVisit.head)))conflict();
+        if(account&&!gardenVisit&&(!unconfirmed||unconfirmed.batch.toolOperation)){
           const next=await head();
           if(next.generation!==generation)conflict();
           if(next.sequence!==stamp.sequence||stale){
@@ -945,7 +997,14 @@
         }
         // The local draft can predate an edit, withdrawal or a reply from another tab.
         // Validate against the very revision used by the atomic page transaction.
-        if(recovery&&!await recovery(view.data))conflict();
+        if(recovery){
+          const fields=await recovery(view.data,stamp);
+          if(!fields)conflict();
+          // Rebuild only the recovered fields against the local baseline. The
+          // ordinary three-way merge still owns unrelated changes from other tabs.
+          Object.assign(after,fields);
+          raw=JSON.stringify(after);
+        }
         if(account)checkTimedEdits(before,after,view.data);
         // Do not merge a stale card editor into a different active identity.
         if(account&&before.user?.identityVersion!==after.user?.identityVersion&&
@@ -955,13 +1014,15 @@
         const changes=unconfirmed?.raw===raw?unconfirmed.changes:account?
           plan(view,view.data,mergePageEdits(before,after,view.data),delivery,toolOperation):plan(view,before,after,delivery);
         if(changes.length){
-          const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes,...(toolOperation&&{toolOperation})};
+          const batch=retry?unconfirmed.batch:{generation,sequence:stamp.sequence,changes,...(toolOperation&&{toolOperation}),
+            ...(gardenVisit&&{gardenVisit:gardenVisit.id})};
           unconfirmed={raw,changes,batch,share};
-          try{await client.pageTransaction(batch,controller.signal,{retry,checkOnly});}
+          const writeSignal=gardenVisit?AbortSignal.any([controller.signal,gardenVisit.signal]):controller.signal;
+          try{await client.pageTransaction(batch,writeSignal,{retry,checkOnly});}
           catch(error){
-            // Only a definite rejection can discard the batch. A lost reply still needs its original IDs.
+            // A visit cannot be replayed. Other uncertain writes retain their original IDs.
             if(retry&&!error.rejected)error.unconfirmed=true;
-            if(error.rejected||(!error.unconfirmed&&share)||
+            if(gardenVisit||error.rejected||(!error.unconfirmed&&share)||
               ['business_media_type_invalid','HTTP 413','FST_ERR_CTP_BODY_TOO_LARGE'].includes(error.message))unconfirmed=undefined;
             throw error;
           }

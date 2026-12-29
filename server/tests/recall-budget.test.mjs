@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {readFileSync} from 'node:fs';
-import vm from 'node:vm';
+import {appFactory,privateFunction} from './app-source.mjs';
 import {ContextBuilder,LanguageScenes} from '../dist/context.js';
 import {textInput} from '../dist/contracts.js';
 import {MemoryScheduler} from '../dist/memory/jobs.js';
 import {memoryFixture} from './memory-15-fixture.mjs';
 
-const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-const code=html.slice(html.indexOf('function worldbookTokens('),html.indexOf('function worldbookButton('));
+const createWorldbook=appFactory('worldbook',{structuredClone});
+const worldbookTokens=privateFunction('worldbook','worldbookTokens');
 const scene=new LanguageScenes().get('private-chat','text'),builder=new ContextBuilder();
 const current={text:'Synthetic observatory'};
 function build(input={},limit=24000,memoryReserve=0){
@@ -59,11 +58,12 @@ function lore(contents){
   const entries=contents.map((content,i)=>({name:'Line '+i,content,enabled:true,mode:'always'}));
   const books=[{enabled:true,roles:[],scenes:['chat'],name:'星图',entries,depth:2,budget:8000}];
   const worldbookLayout=[];
-  const worldbook=vm.runInNewContext(code+'\nworldbookContext("chat","A",[],16000,worldbookLayout)',{worldbooks:()=>books,worldbookLayout});
+  const {worldbookContext}=createWorldbook({state:{worldbooks:books},view:new EventTarget()});
+  const worldbook=worldbookContext('chat','A',[],16000,worldbookLayout);
   return {worldbook,worldbookLayout:JSON.parse(JSON.stringify(worldbookLayout))};
 }
 test('displayed lore estimates match the billing convention for multilingual text',()=>{
-  for(const s of ['abcdefghi','中文🛰é','text '.repeat(50)])assert.equal(vm.runInNewContext(code+'\nworldbookTokens(s)',{s}),Math.ceil(Buffer.byteLength(s)/3));
+  for(const s of ['abcdefghi','中文🛰é','text '.repeat(50)])assert.equal(worldbookTokens(s),Math.ceil(Buffer.byteLength(s)/3));
 });
 test('an oversized entry cannot evict both neighbours or split original text',()=>{
   const data=lore(['  Alpha\n【not a separator】','界'.repeat(1000),'Beta 🛰  ']);

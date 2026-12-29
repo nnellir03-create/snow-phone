@@ -174,10 +174,6 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
   if(!lines.length)return denied();
   // A structured record is one bubble. Splitting its lines at the UI's bubble
   // limit would silently drop later results, including a cheaper selected item.
-  const body=lines.join('\n');
-  // A successful search may still find nothing. A prewritten introduction
-  // cannot know that, so show the verified records alone for empty pages.
-  const empty=Array.from(results.values()).some(r=>r.status==='empty'||Array.isArray(r.rows)&&!r.rows.length);
-  return [!empty&&plan.replyAfterSuccess&&plan.replyAfterSuccess.length+body.length<16000?
-    plan.replyAfterSuccess+'\n'+body:body];
+  // A reply drafted before a lookup cannot attest to its results.
+  return [lines.join('\n')];
 }

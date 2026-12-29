@@ -3,7 +3,7 @@ import type {Profile} from './profile-repository.ts';
 
 export const appFields=['shopping','generatedDeliveryShops','deliveryNames','inspectedPhones','inspectLikes',
   'inspectCards','inspectSent','note','settings'] as const;
-const durableSettings=/^(behavior\d+|toggle\d+|replies\d+|charAuto(Voice|Image)|interval|history|maxReplies|callHistory|stickers|voiceCall|language|reactions|momentsImages|momentsCover|reversePeek)$/;
+const durableSettings=/^(behavior\d+|toggle\d+|replies\d+|charAuto(Voice|Image)|interval|history|maxReplies|callHistory|stickers|stickerNames|voiceCall|language|reactions|momentsImages|momentsCover|reversePeek)$/;
 export type AppPlan={data:Profile;roles:ReadonlyMap<string,string|null>};
 const transientTrack=new Set(['streamUrl','hotComments','cookie','token','authorization','audio']);
 const sensitiveTrackParams=/token|signature|secret|key|auth|cookie|session|expire|credential/i;

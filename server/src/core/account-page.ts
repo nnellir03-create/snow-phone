@@ -98,13 +98,23 @@ form.onsubmit=e=>{
 `;
 
 // The authenticated gateway can finish these requests after the document detaches.
-export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|sense-contact|account-organize|private-chat|language\/[\w-]+|voice\/(?:tts|stt)|image\/generate)|business\/memory\/action)$/;
+export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|garden-visit|sense-contact|account-organize|private-chat|language\/[\w-]+|voice\/(?:tts|stt)|image\/generate)|business\/memory\/action)$/;
 export const diagnosticPath=/^\/api\/v1\/b2\/(?:probe|draft-models|voice\/stt\/test|(?:voice|image)\/catalog)$/;
 export const accountClient=`(()=>{
   const modelPath=${modelPath};
   const diagnostics=${diagnosticPath};
   const timedWork='/api/v1/b2/timed-work';
   const withoutDevice=new Set([timedWork,'/api/v1/b2/settings-session','/api/v1/b2/sense']);
+  // A background key is checked against the active text key only when replacing it.
+  // Reads, permission changes, cancellations and key removal never need the device vault.
+  function needsDevice(path,init){
+    if(path!=='/api/v1/b2/wake-v2')return !withoutDevice.has(path);
+    if(init.method!=='POST'||typeof init.body!=='string')return false;
+    try{
+      const key=JSON.parse(init.body)?.key;
+      return typeof key==='string'&&key.trim().length>0;
+    }catch{return false;}
+  }
   let sessionWork=new AbortController();
   function modelSignal(path,signal){
     if(path!==timedWork&&!modelPath.test(path)&&!diagnostics.test(path))return;
@@ -167,8 +177,10 @@ export const accountClient=`(()=>{
   }
   const validKey=value=>typeof value==='string'&&/^[\\x21-\\x7e]{1,4096}$/.test(value);
   // Settings may inspect availability, never read a stored key into a form.
+  let gardenPage=account.dataset?.gardenPage;
   window.snowAccount=Object.freeze({
     openedAt:Number(account.dataset?.openedAt)||undefined,
+    takeGardenPage(){const page=gardenPage;gardenPage=undefined;return page;},
     get signal(){return sessionWork.signal;},
     confirmTurn:continueTask?.confirmTurn,
     watchSense,
@@ -273,7 +285,7 @@ export const accountClient=`(()=>{
     if(settings&&['POST','PATCH'].includes(init.method)&&typeof init.body==='string'){
       draft=JSON.parse(init.body);
     }
-    if(init.method&&init.method!=='GET'&&!withoutDevice.has(path)&&
+    if(init.method&&init.method!=='GET'&&needsDevice(path,init)&&
        !path.startsWith('/api/v1/b2/token-bill')&&!path.startsWith('/api/v1/b2/music/')&&
        (path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))){
       const vault=load(kind);
@@ -289,7 +301,8 @@ export const accountClient=`(()=>{
       if(keys.length)headers.set('X-SP-Device',btoa(JSON.stringify(keys)));
     }
     const managed=modelPath.test(path)||diagnostics.test(path)||path==='/api/v1/business/memory/transfer';
-    const dispatch=continueTask&&init.method==='POST'&&managed?continueTask:send;
+    // A visit belongs to the document that opened it. Never resume it in a later one.
+    const dispatch=continueTask&&init.method==='POST'&&managed&&path!=='/api/v1/b2/garden-visit'?continueTask:send;
     const result=await dispatch(resource,{...init,headers,redirect:'error'});
     if(result.ok&&path.includes('/settings')&&!path.includes('settings-session')&&path.startsWith('/api/v1/b2/')){
       const data=await result.clone().json();

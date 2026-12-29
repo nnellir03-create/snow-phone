@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import test from 'node:test';
@@ -121,8 +122,8 @@ test('bind the durable placeholder to the exact timed attempt before dispatch',a
   const {page,plan,invitationRow,calls}=await fixture(t,state=>{
     delete state.desktopNotePlan;
     delete state.couples.a.invitation;
-  },html=>html.replace('async function save(avatarUpdate){',
-    'globalThis.runTimed=async()=>{await refreshPlannedDesktopNote(Date.now());await refreshDailyInvitation();};async function save(avatarUpdate){'));
+  },html=>probePhone(html,
+    'globalThis.runTimed=async()=>{await refreshPlannedDesktopNote(Date.now());await refreshDailyInvitation();};'));
   await page.route('**/api/v1/b2/settings',route=>route.fulfill({json:{activeId:'synthetic'}}));
   await page.evaluate(()=>{
     globalThis.acks=[];

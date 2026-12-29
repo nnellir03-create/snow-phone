@@ -1,4 +1,7 @@
+import {chatFormat,contactFields,contactFormat} from './contact-format.ts';
 import {pluginAgent,type PluginSource} from './plugin-agent.ts';
+import {WakePaused,wakeService,type WakeService} from './wake-service.ts';
+import {readWakeReply,wakeGuidance,wakeRequest} from './wake-model.ts';
 import {accountAgents,roleEvents,sendContact,skipContact} from './agent-runtime.ts';
 import {outreachContext} from '../context.ts';
 import {randomUUID} from 'node:crypto';
@@ -11,7 +14,7 @@ import {declinesCall} from './tool-selection.ts';
 import type {Transport} from '../upstream.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
-import {wakePromptV1,amberWakeV1,amberPrivateV1,outreachPromptsV2} from '../prompts.ts';
+import {wakeHeartV1,wakePromptV1,amberWakeV1,amberPrivateV1,autonomousWakeV1,outreachPromptsV2} from '../prompts.ts';
 import type {AmberModel} from './amber-model.ts';
 
 type ChatSlot={release:()=>void;resume:(signal:AbortSignal)=>Promise<()=>void>};
@@ -81,8 +84,9 @@ export class ModelQueue {
   }
 }
 export const due=(time:number,now:number,since:number)=>Number.isSafeInteger(time)&&time>=since&&time<=now&&now-time<=86400000;
-const ask=z.strictObject({openedAt:z.int().positive().optional(),inlineGeneration:z.literal(true).optional(),proactiveActions:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().max(80),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional()});
-const invitation=sendContact.extend({amberAction:z.literal('invite').optional()});
+const ask=z.strictObject({format:chatFormat.optional(),openedAt:z.int().positive().optional(),inlineGeneration:z.literal(true).optional(),proactiveActions:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().max(80),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional()});
+const formatted=sendContact.extend(contactFields);
+const invitation=formatted.extend({amberAction:z.literal('invite').optional()});
 export type IdleClaim=(key:string,time:number,interval:number)=>boolean|{release():void;skip():void};
 export function duringContact<T>(repo:ProfileRepository,role:string,run:(signal:AbortSignal)=>Promise<T>){
   return accountAgents(repo).duringContact(role,run);
@@ -95,73 +99,117 @@ export function idleSlot({time,interval}:{time:number;interval:number},now:numbe
   if(slot>openedAt&&slot<=now)return slot;
 }
 export async function contact(input:unknown,repo:ProfileRepository,models:ConfigRepository,transport:Transport,
-  claim:IdleClaim,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource,singleDecision=false){
+  claim:IdleClaim,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource,singleDecision=false,
+  background=false,accepted?:()=>void){
   const task=ask.parse(input);
-  return await duringContact(repo,task.role,stop=>idleContact(task,repo,models,transport,claim,valid,read,
-    signal?AbortSignal.any([signal,stop]):stop,amber,owner,plugins,singleDecision))??{};
+  return await duringContact(repo,task.role,async stop=>{
+    const wake=wakeService(repo),now=Date.now();
+    if(!valid()||signal?.aborted)return {};
+    const enabled=wake?.enabled(task.role);
+    if(background&&!enabled)return {};
+    if(enabled&&(!repo.contactCandidate(task.role)||!wake!.ready(task.role,now)))return {};
+    const run=enabled?wake!.take(task.role,now,task.openedAt??0,background):undefined;
+    if(enabled&&!run)return {};
+    let outcome='failed';
+    try{
+      const result=await idleContact(task,repo,models,transport,claim,valid,read,
+        signal?AbortSignal.any([signal,stop]):stop,amber,owner,plugins,singleDecision,run,accepted);
+      outcome='message' in result?'send':run?.outcome??'skip';
+      if(background&&'message' in result&&result.message){
+        const message=z.strictObject({id:z.uuid(),role:z.literal(task.role),author:z.literal('char'),
+          kind:z.literal('proactive'),text:z.string().min(1).max(300),createdAt:z.int().positive()}).parse(result.message);
+        if(!valid()||stop.aborted||signal?.aborted){outcome='discarded';return {};}
+        try{
+          repo.conversations.saveMessages(task.role,message.id,{action:'append',messages:[{id:message.id,profile:message}]});
+          outcome='saved';
+          models.bill?.result(message.id,'saved');
+        }catch(error){outcome='save_failed';models.bill?.result(message.id,'save_failed');throw error;}
+      }
+      if('heart' in result&&result.heart){
+        const {heart,...rest}=result;
+        return {...rest,...wake?.rememberHeart(task.role,heart)};
+      }
+      return result;
+    }catch(error){
+      if(error instanceof WakePaused){outcome='paused';return {};}
+      throw error;
+    }finally{run?.finish(run.outcome==='invalid'?'invalid':outcome);}
+  })??{};
 }
-async function idleContact({role,zone,mcp,voiceCall,proactiveActions,inlineGeneration,openedAt}:z.infer<typeof ask>,repo:ProfileRepository,
+async function idleContact({role,zone,format,mcp,voiceCall,proactiveActions,inlineGeneration,openedAt}:z.infer<typeof ask>,repo:ProfileRepository,
   models:ConfigRepository,transport:Transport,claim:IdleClaim,valid:()=>boolean,read:((role:string)=>SenseReader|undefined)|undefined,
-  signal:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource,singleDecision=false){
+  signal:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource,singleDecision=false,
+  run?:ReturnType<WakeService['take']>,accepted?:()=>void){
   const now=Date.now();
   const event=roleEvents.idle(repo,role);
   if(!event||signal.aborted||!valid())return {};
-  const {key,interval,context,timeAware}=event.state;
+  const {key,interval,context,timeAware,recent=context.history??[]}=event.state;
   // Only the most recent scheduled check is eligible. Never replay missed ticks.
-  const scheduled=idleSlot(event.state,now,openedAt);
+  const scheduled=run?run.opportunity.at:idleSlot(event.state,now,openedAt);
   if(scheduled===undefined)return {};
   const localTime=timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}).format(now):undefined;
   const id=randomUUID();
-  const payload={localTime,trigger:'idle',...context};
-  const input=outreachContext(payload);
+  const payload={localTime,trigger:'idle',...context,...(format?.stickers&&{stickers:format.stickers})};
+  const projection=run&&wakeRequest(payload,run.turn,48000);
+  const input=run?projection:outreachContext(payload);
   if(!input)return {};
   let {request}=input;
   let bar=amber?.snapshot(role,id,'proactive');
   if(bar){
     const withBar=JSON.stringify({...input.payload,amber:bar.context});
-    if(Buffer.byteLength(withBar)<=32000)request=withBar;
+    if(Buffer.byteLength(withBar)<=(run?48000:32000)&&
+      (!run||Buffer.byteLength(JSON.stringify({...input.payload,wake:undefined,amber:bar.context}))<=32000))request=withBar;
     else bar=undefined;
   }
-  const offerBar=bar?.canInvite&&!(context.history??[]).slice(-4).some(m=>m.author==='user'&&declinesTrail(m.text));
+  const offerBar=bar?.canInvite&&!recent.slice(-4).some(m=>m.author==='user'&&declinesTrail(m.text));
   const snap=models.snapshot();
   const meter=models.bill?.task('account-wake',snap,{id,role,source:'idle'});
-  const reserved=claim(key,scheduled,interval);
+  const reserved=run?true:claim(key,scheduled,interval);
   if(!reserved)return {};
   const current=roleEvents.eligible(signal,()=>{
     const at=Date.now();
-    return valid()&&(!bar||bar.current())&&due(scheduled,at,0)&&at-now<86400000&&models.read().revision===snap.revision;
+    return valid()&&(!run||run.current())&&(!bar||bar.current())&&due(scheduled,at,0)&&at-now<86400000&&models.read().revision===snap.revision;
   },event,{zone,now});
+  const style=contactFormat(format,recent);
   let dispatched=false,output:string,invited=false,invitedToBar=false;
-  const voice=mcp&&voiceCall&&!(context.history??[]).slice(-4).some(m=>m.author==='user'&&declinesCall(m.text))?
+  const voice=mcp&&voiceCall&&!recent.slice(-4).some(m=>m.author==='user'&&declinesCall(m.text))?
     ()=>{invited=true;}:undefined;
   let apps:ReturnType<typeof outreachApps>|undefined;
   try{
     if(!current())return {};
-    const history=context.history??[];
+    const history=recent;
     apps=mcp?outreachApps(repo,role,zone,now,owner&&proactiveActions?
       {owner,history,...singleDecision&&{inlineGeneration:!!inlineGeneration}}:undefined,owner):undefined;
     const pluginTurn=mcp?pluginAgent(plugins,role,current,true,
       history.slice(-4).filter(m=>m.author==='user').map(m=>m.text)):undefined;
     const clock=timeAware?outreachTime(now,zone,current):undefined;
     const prompt=singleDecision&&mcp?outreachPromptsV2.idle:wakePromptV1;
-    const system=offerBar&&!mcp?amberWakeV1:bar?prompt+amberPrivateV1.shared:prompt;
-    output=await decideOutreach({snap,meter,signal,current,transport,request,system,sent(){dispatched=true;}},
-      read?.(role),clock,mcp?{voice,apps,plugins:pluginTurn,bar:offerBar?()=>{invitedToBar=true;}:undefined}:undefined,
+    const system=format||run?autonomousWakeV1(!!bar,!!offerBar&&!mcp,!!format)+(run?wakeGuidance(run.turn):''):
+      offerBar&&!mcp?amberWakeV1:bar?prompt+amberPrivateV1.shared:prompt;
+    output=await decideOutreach({snap,meter,signal,current,transport,request,system:system+style.prompt+wakeHeartV1,wakeBudget:run,sent(){dispatched=true;accepted?.();}},
+      read?.(role),clock,mcp?{validateFormat:choice=>!!style.parse(choice),voice,apps,plugins:pluginTurn,bar:offerBar?()=>{invitedToBar=true;}:undefined}:undefined,
       singleDecision?history:undefined);
     dispatched=true;
   }finally{
     if(!dispatched&&typeof reserved!=='boolean')reserved.release();
   }
   if(!current()){meter?.result('discarded');return {};}
-  let parsed;
-  try{parsed=JSON.parse(output);}catch(error){meter?.result('invalid');throw error;}
+  let decision;
+  try{decision=readWakeReply(output,run?.turn);}catch(error){
+    if(run)run.outcome='invalid';
+    meter?.result('invalid');throw error;
+  }
+  const {answer:parsed,command}=decision;
   if(skipContact.safeParse(parsed).success){
+    if(run&&!run.turn.complete(command,projection?.shownMissed)){meter?.result('discarded');return {};}
+    if(run)run.outcome='skip';
     meter?.result('skipped');
     if(typeof reserved!=='boolean')reserved.skip();
-    return {};
+    return decision.heart?{heart:decision.heart}:{};
   }
-  const result=(offerBar&&!mcp?invitation:sendContact).safeParse(parsed);
-  if(!result.success){meter?.result('invalid');return {};}
+  const result=(offerBar&&!mcp?invitation:formatted).safeParse(parsed);
+  const rendered=result.success&&style.parse(result.data);
+  if(!result.success||!rendered){if(run)run.outcome='invalid';meter?.result('invalid');return {};}
   // Revalidate the pending action before an invitation acquires any state.
   const delivery=apps?.delivery?.(id,Date.now());
   if(apps?.delivery&&!delivery){
@@ -169,8 +217,9 @@ async function idleContact({role,zone,mcp,voiceCall,proactiveActions,inlineGener
     if(typeof reserved!=='boolean')reserved.skip();
     return {};
   }
+  if(run&&!run.turn.complete(command,projection?.shownMissed)){meter?.result('discarded');return {};}
   const amberCard=bar&&offerBar&&!invited&&(invitedToBar||!mcp&&'amberAction' in result.data&&result.data.amberAction==='invite')?bar.invite():undefined;
-  const message={id,role,author:'char',kind:'proactive',text:result.data.text,createdAt:Date.now(),...(amberCard?{amberCard}:{})};
+  const message={id,role,author:'char',kind:'proactive',text:rendered.text,createdAt:Date.now(),...(amberCard?{amberCard}:{})};
   meter?.result('pending');
-  return {message,...delivery,...(invited&&!amberCard?{voiceCall:true}:{})};
+  return {message,...(decision.heart&&{heart:decision.heart}),...rendered.extras,...delivery,...(invited&&!amberCard?{voiceCall:true}:{})};
 }

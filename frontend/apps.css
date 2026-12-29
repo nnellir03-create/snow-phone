@@ -406,3 +406,48 @@
 .shop-order-progress{width:100%;height:6px;accent-color:var(--accent)}
 .shop-empty{margin:24px 0;text-align:center;color:var(--ink-muted)}
 @media(max-width:340px){.shop-head .row,.shop-bar{gap:5px}.shop-body{padding:6px}.shop-product{padding:10px}.shop-qty{gap:3px}}
+
+/* Keep the X feed switcher flush with the header, outside the scrolling posts. */
+.forum-screen>.forum-tabs{flex:none;position:static}
+.forum-screen>.forum-tabs+.forum-content{padding-top:0}
+.forum-screen .forum-discover{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.forum-screen .forum-discover>.forum-chip{flex:none}
+
+/* Moments uses a compact reading column and uncropped single-photo previews. */
+.moments .moments-post{
+  --moment-link:color-mix(in srgb,var(--ink) 35%,#7591bb);
+  grid-template-columns:34px minmax(0,1fr);gap:10px;
+  margin:0;padding:14px 16px;
+}
+.moments .moments-post>.avatar{width:34px;height:34px;border-radius:6px}
+.moments .moment-name,.moments .comment-target b,.moments .moment-likes{color:var(--moment-link)}
+.moments .moment-name{display:block;line-height:1.35;overflow-wrap:anywhere}
+.moments .post-copy{margin:3px 0 5px;line-height:1.45}
+.moments .post-content>.photo{
+  display:block;width:auto;height:auto;max-width:min(60%,210px);max-height:clamp(145px,43vw,200px);
+  object-fit:contain;margin-top:7px;border-radius:4px;
+}
+.moments .moment-actions{margin-top:0;gap:4px}
+.moments .moment-actions small{color:var(--ink-secondary);font-size:12px}
+.moments .moment-icon-actions{gap:0;margin-inline-end:-7px}
+.moments .moment-icon-actions .moment-icon{color:var(--moment-link)}
+.moments .moment-icon-actions .ui-icon{width:18px;height:18px}
+.moments .moment-icon[data-moment-delete] .ui-icon{width:31px;height:21px;background:var(--surface-soft);border-radius:5px}
+.moments .moment-comments{margin-top:0;border-radius:5px}
+.moments .moment-likes{padding:6px 9px}
+.moments .moment-thread{padding:3px 9px}
+.moments .comment-target{padding:3px 0}
+
+/* Account wake controls use the existing settings surface and switches. */
+.wake-page,.wake-box{display:grid;gap:12px;min-width:0;overflow-wrap:anywhere}
+.wake-box{padding:14px 16px}
+.wake-page .check{padding:0;min-height:38px}
+.wake-page .line,.wake-page p{margin:0;min-width:0}
+.wake-page .muted,.wake-page time,.wake-page output{font-size:.92em;line-height:1.55}
+.wake-page .wake-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.wake-page input:not([type=checkbox]){min-width:0;max-width:100%}
+.wake-row{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:32px}
+.wake-row>:last-child{text-align:end;font-weight:550}
+.wake-entry{padding:6px 0;white-space:pre-wrap}
+.wake-entry+.wake-entry{border-top:1px solid color-mix(in srgb,var(--ink) 10%,transparent)}
+.wake-box .black-pill-action{flex:none}

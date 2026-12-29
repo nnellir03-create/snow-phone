@@ -1,13 +1,6 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {phoneFactory,pageTimers} from './schedule-fixture.mjs';
 import test from 'node:test';
-import {runInNewContext} from 'node:vm';
-
-const page=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-const fragment=(from,to)=>page.slice(page.indexOf(from),page.indexOf(to,page.indexOf(from)));
-const livePage=fragment('let desktopPlanBusy','async function createDesktopNote(')+
-  fragment('function togetherInvitation(','const invitationJobs=')+
-  fragment('const openingDay=localDay(openingDate)','function checkTimedWork(');
 
 function openEveningPage(){
   const openedAt=new Date(2026,5,1,18).getTime(),char={id:'a'},space={acceptedAt:openedAt};
@@ -19,15 +12,22 @@ function openEveningPage(){
   }
   const ctx={state,accountMode:false,openedAt,openingDate:new Date(openedAt),Date:PageDate,
     AbortSignal,navigator:{},systemEnglish:new Map(),name:()=>char.id,localDay:()=>'2026-06-01',
-    page:'home',view:{querySelector:()=>null},desktopChar:()=>char,gardenText:text=>text,
+    route:{page:'home'},desktopUi:{},view:{querySelector:()=>null},desktopChar:()=>char,gardenText:text=>text,
     recentCharText:()=>[],characterPersona:()=>({}),textResponseLanguage:()=>({}),
     legacyStore:{readState:()=>saved},save:async()=>{saved=structuredClone(state);return true;},
     coreModelRequest:async()=>({activeId:'fixture'}),textRequestFailure:e=>e.message,
-    dailyDates(){},completeDeliveries(){},refreshGarden(){},flushHabitWakeup(){},tick(){}};
-  runInNewContext(livePage,ctx);
+    dailyDates(){},completeDeliveries(){},refreshGarden(){},flushHabitWakeup(){}};
+  const deps={...ctx,save:()=>ctx.save(),requestGlobalText:(...args)=>ctx.requestGlobalText(...args)};
+  const invitationsApi=phoneFactory('invitations',ctx)(deps);
+  const desktopNotesApi=phoneFactory('desktop-notes',ctx)(deps);
+  Object.assign(ctx,{refreshDailyInvitation:invitationsApi.refreshDailyInvitation,
+    togetherInvitationHTML:invitationsApi.togetherInvitationHTML,
+    refreshPlannedDesktopNote:desktopNotesApi.refreshPlannedDesktopNote});
+  const {pageEvents}=pageTimers(ctx,{...ctx,invitationsApi,desktopNotesApi,accountWork:()=>()=>{},
+    habitsApi:{habitDisplayDay:ctx.localDay()}});
   return {ctx,space,char,async advance(ms){
     now+=ms;
-    ctx.pageEvents();
+    pageEvents();
     await new Promise(resolve=>setImmediate(resolve));
   }};
 }

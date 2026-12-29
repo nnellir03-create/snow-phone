@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -55,17 +56,17 @@ test('account calls ring once, wait for consent and retain incoming call outcome
     if(result.statusCode>=400)errors.push([url.pathname,result.statusCode]);
     const responseHeaders={...result.headers};
     for(const h of ['connection','transfer-encoding','content-length'])delete responseHeaders[h];
-    const body=info.isNavigationRequest()?result.rawPayload.toString().replace('async function save(avatarUpdate){',`
+    const body=info.isNavigationRequest()?probePhone(result.rawPayload.toString(),`
       globalThis.callsTest={state,save,
         // Avoid scheduling an unrelated model request while the seeded note is being committed.
         saveFixture:async()=>{
-          const previous=desktopPlanBusy;
-          desktopPlanBusy=true;
-          try{return await save()}finally{desktopPlanBusy=previous}
+          const previous=probe.desktopPlanBusy;
+          probe.desktopPlanBusy=true;
+          try{return await save()}finally{probe.desktopPlanBusy=previous}
         },
-        ready:id=>canReceiveAgentCall(id),canOffer:id=>mayOfferAgentCall(id),show:(...args)=>showAgentVoiceCall(...args),
-        saved:()=>!walletSalaryPending&&!outstandingSaves&&!pendingStateSave,bubbles:()=>state.messages.filter(m=>m.kind==='voiceCall').map(renderBubble)};
-      async function save(avatarUpdate){`):result.rawPayload;
+        ready:id=>probe.canReceiveAgentCall(id),canOffer:id=>mayOfferAgentCall(id),show:(...args)=>showAgentVoiceCall(...args),
+        saved:()=>!probe.walletSalaryPending&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave,bubbles:()=>state.messages.filter(m=>m.kind==='voiceCall').map(renderBubble)};
+      `):result.rawPayload;
     await route.fulfill({status:result.statusCode,headers:responseHeaders,body});
   });
   const page=await context.newPage();

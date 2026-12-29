@@ -4,11 +4,11 @@ const test=require('node:test');
 const {runInNewContext}=require('node:vm');
 
 test('one desktop preview selects its author once, and an empty board never needs a role lookup',()=>{
-  const html=readFileSync(require.resolve('../小手机.html'),'utf8');
-  const source=html.slice(html.indexOf('function desktopNotePreview()'),html.indexOf('let desktopPlanBusy'));
+  const source=readFileSync(require.resolve('../frontend/desktop-notes.js'),'utf8');
+  const create=runInNewContext(source+'\ncreateDesktopNotes');
   let id='a',lookups=0;
   const state={};
-  const preview=runInNewContext(source+'\ndesktopNotePreview',{state,esc:String,gardenText:zh=>zh,
+  const {desktopNotePreview:preview}=create({state,esc:String,gardenText:zh=>zh,
     desktopChar(){lookups++;return {id};}});
   assert.match(preview(),/暂时没有留言/);
   assert.equal(lookups,0);

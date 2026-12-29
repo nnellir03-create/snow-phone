@@ -5,7 +5,7 @@ export const workflowPromptsV1={
   select:'Choose a unique numeric min or max, or one exact match with unique. Use where for equality and exclude for a field shared with an earlier list. Use catalog to page within budget. Ties, missing matches and incomplete lists stop execution. The chosen row is selected. Prices are cents.',
   when:'All checks must pass on earlier results. Missing paths such as selected.cents stop execution. Omit value for exists.',
   bind:'Bind only omitted arguments using these verified links. Never bind private text, instructions, permissions or amounts.',
-  success:'Write your in-character reply here for every gift. It appears only after all receipts are verified. Introduce lookup results without guessing. The app displays records. Never imply acceptance.',
+  success:'Write your in-character reply here for every gift. It appears only after all receipts are verified. For a lookup alone, omit this field. The app displays the verified records. Never imply acceptance.',
   unavailable:'Reply if data is missing, ambiguous or fails a check. Do not claim success.',
   failed:'Reply if unconfirmed. Never assume success or repeat a charge.',
   track:'Use search_shared_music with unique, then only listen_invite. Bind selected.title and selected.artist to title and artist. Never search private data.',

@@ -28,6 +28,7 @@ async function openPhone(t,replies,sections,seed=fixture,exposeMessages=false){
         }
         views.push(operation);
         viewRoles.push(ref.binding);
+        if(replies[0]==='stale'){replies.shift();throw Error('memory_stale');}
         if(replies[0]==='wait'){replies.shift();return new Promise(resolve=>pending.push(resolve));}
         if(replies.length)return replies.shift();
         if(operation.summary)return {online:true,summary:{count:2,anchors:1}};
@@ -50,9 +51,9 @@ async function openPhone(t,replies,sections,seed=fixture,exposeMessages=false){
     globalThis.localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
   },{seed,replies});
   const url=new URL('../../小手机.html',import.meta.url);
-  if(exposeMessages)await page.route('**/*.html',route=>route.fulfill({
-    contentType:'text/html; charset=utf-8',body:readFileSync(url,'utf8').replace('const memoryPreview=',
-      'globalThis.getSyntheticMessages=()=>state.messages;const memoryPreview=')
+  if(exposeMessages)await page.route('**/frontend/memory-preview.js',route=>route.fulfill({
+    contentType:'application/javascript',body:readFileSync(new URL('../../frontend/memory-preview.js',import.meta.url),'utf8').replace('  const sessions=new Map();',
+      'globalThis.getSyntheticMessages=conversation;const sessions=new Map();')
   }));
   await page.goto(url.href);
   await page.click('#dock [data-go=messages]');
@@ -197,6 +198,104 @@ test('Editing a remote hit invalidates the old query and refreshes results on re
   assert.equal(await page.locator('[data-mem-results] .mem-card').count(),0);
   await page.locator('[data-mem-query]').fill('');
   assert.equal(await page.locator('[data-mem="detail:x"] strong').textContent(),'Changed');
+});
+
+const legacy=(version,text,localOnly=false)=>({...library,items:[
+  {id:'x',title:'Island',text,date:'2026-01-01',category:2,origin:'legacy',legacyRevision:version.repeat(64),
+    localOnly,readable:!localOnly,...(localOnly&&{canReauthorize:true,unavailableReason:'permission'})},
+  {id:'y',title:'Outside scope',text:'Private',category:2,origin:'legacy',localOnly:true,readable:false}
+]});
+
+test('Legacy edits keep using the revision returned by the last save',async t=>{
+  const page=await openMemory(t,[home,legacy('a','One'),legacy('b','Two'),legacy('c','Three')],true);
+  await page.click('[data-mem=library]');
+  await page.click('[data-mem="detail:x"]');
+  for(const [version,text] of [['a','Two'],['b','Three']]){
+    await page.click('[data-mem=editor]');
+    await page.locator('[data-mem-field=text]').fill(text);
+    await page.click('[data-mem=apply]');
+    await page.locator('.mem-card').getByText(text,{exact:true}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>globalThis.views.at(-1)),{
+      action:'edit',legacyRevision:version.repeat(64),item:{id:'x',title:'Island',text,date:'2026-01-01',category:2}
+    });
+    assert.match(await page.locator('.memory-ui .mem-row small').first().textContent(),/^(是|Yes)$/);
+    assert.equal(await page.locator('[data-mem=reauthorize]').count(),0);
+  }
+});
+
+test('Legacy reauthorization requires confirmation of one saved revision and excludes unreviewed entries',async t=>{
+  const page=await openMemory(t,[home,legacy('a','Old',true),legacy('b','Updated',true),legacy('c','Updated')],true);
+  await page.click('[data-mem=library]');
+  const marker=/可重新授权|Can restore access/;
+  assert.match(await page.locator('[data-mem="detail:x"]').textContent(),marker);
+  assert.doesNotMatch(await page.locator('[data-mem="detail:y"]').textContent(),marker);
+  await page.click('[data-mem="detail:x"]');
+  const grant=page.locator('[data-mem=reauthorize]');
+  assert.equal(await grant.count(),1);
+  await page.click('[data-mem=editor]');
+  await page.locator('[data-mem-field=text]').fill('Updated');
+  await page.click('[data-mem=apply]');
+  await page.locator('.mem-card').getByText('Updated',{exact:true}).waitFor();
+  assert.match(await page.locator('.memory-ui .mem-row small').first().textContent(),/^(否|No)$/);
+  await grant.click();
+  const dialog=page.locator('dialog[data-phone-question=confirm][open]');
+  assert.match(await dialog.textContent(),/Island/);
+  await dialog.locator('[value=cancel]').click();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views.map(op=>op.action)),['view','view','edit']);
+  await grant.click();
+  await dialog.locator('[value=accept]').click();
+  await grant.waitFor({state:'detached'});
+  assert.deepEqual(await page.evaluate(()=>globalThis.views.at(-1)),{action:'reauthorize',id:'x',legacyRevision:'b'.repeat(64)});
+  assert.match(await page.locator('.memory-ui .mem-row small').first().textContent(),/^(是|Yes)$/);
+  await page.click('.page-heading [data-action=back]');
+  assert.doesNotMatch(await page.locator('[data-mem="detail:x"]').textContent(),marker);
+  await page.click('[data-mem="detail:y"]');
+  assert.equal(await grant.count(),0);
+  assert.equal(await page.locator('[data-mem=editor]').count(),0);
+});
+
+test('Legacy archive restoration and unforgetting stay separate from reauthorization',async t=>{
+  const hidden=(version,archived)=>{
+    const data=legacy(version,'Private island',true);
+    Object.assign(data.items[0],{hidden:true,archived,canReauthorize:false,unavailableReason:'hidden'});
+    return data;
+  };
+  const page=await openMemory(t,[home,hidden('a',true),hidden('b',false),legacy('c','Private island',true)],true);
+  await page.click('[data-mem=library]');
+  await page.click('[data-mem=filters]');
+  await page.click('[data-mem="mode:3"]');
+  await page.click('[data-mem="detail:x"]');
+  const grant=page.locator('[data-mem=reauthorize]');
+  const restore=page.locator('[data-mem=restoreLegacy]');
+  const unforget=page.locator('[data-mem=unforgetLegacy]');
+  assert.equal(await grant.count(),0);
+  assert.equal(await unforget.count(),0);
+  assert.equal(await restore.count(),1);
+  await restore.click();
+  await unforget.waitFor();
+  assert.equal(await grant.count(),0);
+  assert.equal(await restore.count(),0);
+  await unforget.click();
+  await grant.waitFor();
+  assert.match(await page.locator('.memory-ui .mem-row small').first().textContent(),/^(否|No)$/);
+  assert.deepEqual(await page.evaluate(()=>globalThis.views.slice(2)),[
+    {action:'archive',id:'x',value:false,legacyRevision:'a'.repeat(64)},
+    {action:'forget',id:'x',value:false,legacyRevision:'b'.repeat(64)}]);
+});
+
+test('Legacy reauthorization refreshes a stale preview without approving a replacement',async t=>{
+  const page=await openMemory(t,[home,legacy('a','Old',true),'stale',legacy('b','Replacement',true)],true);
+  await page.click('[data-mem=library]');
+  await page.click('[data-mem="detail:x"]');
+  const grant=page.locator('[data-mem=reauthorize]');
+  assert.equal(await grant.count(),1);
+  await grant.click();
+  await page.click('dialog[data-phone-question=confirm][open] [value=accept]');
+  await page.locator('.mem-card').getByText('Replacement',{exact:true}).waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.views.slice(2)),[
+    {action:'reauthorize',id:'x',legacyRevision:'a'.repeat(64)},{action:'view'}]);
+  assert.equal(await grant.count(),1);
+  assert.match(await page.locator('.memory-ui .mem-row small').first().textContent(),/^(否|No)$/);
 });
 
 test('A failed section can be reopened from home without loading unrelated views',async t=>{

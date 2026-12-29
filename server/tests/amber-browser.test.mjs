@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import {chromium} from 'playwright';
 import {test} from 'node:test';
@@ -96,8 +97,8 @@ async function fixture(t){
     }
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.testPage={state,save,go,pending,get barPending(){return barPending}};async function save(avatarUpdate){'));
+    if(requestInfo.isNavigationRequest())result.body=Buffer.from(probePhone(result.body.toString(),
+      'globalThis.testPage={state,save,go,pending,get barPending(){return barPending}};'));
     await route.fulfill(result);
   });
   const page=await context.newPage();

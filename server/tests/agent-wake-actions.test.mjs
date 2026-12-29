@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,10 +32,9 @@ for(const single of [false,true])for(const kind of ['note','garden'])for(const p
     packets.push(body);
     const def=t=>(protocol==='gemini-native'?(t.tools?.[0]?.functionDeclarations??[]):t.tools??[]).map(d=>d.function??d);
     const offered=single?JSON.parse(body.contents?.at(-1).parts[0].text??body.messages.at(-1).content).actions:def(body);
-    const care=offered.find(d=>d.name==='tend_shared_plant');
-    const task=care&&(care.inputSchema??care.parameters??care.input_schema??care.parametersJsonSchema).properties.task.enum[0];
-    const action=kind==='garden'?{name:'tend_shared_plant',args:{task}}:{name:'create_signed_note',args:{title:'明天',text:'泳帽'}};
-    const step=single?undefined:[{name:'use_package',args:{packages:[kind==='garden'?'garden':'notes','calls']}},action,{name:'start_voice_call',args:{}}][index];
+    assert.ok(!offered.some(d=>d.name==='tend_shared_plant'));
+    const action={name:'create_signed_note',args:{title:'明天',text:'泳帽'}};
+    const step=single?undefined:[{name:'use_package',args:{packages:['notes','calls']}},action,{name:'start_voice_call',args:{}}][index];
     const text=JSON.stringify({decision:'send',text:'合成主动来电',...single&&{
       action:{name:action.name,arguments:action.args},invitation:'start_voice_call'
     }});
@@ -76,17 +76,17 @@ for(const single of [false,true])for(const kind of ['note','garden'])for(const p
     if(result.status>=400)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(info.isNavigationRequest())result.body=result.body.toString().replace('async function save(avatarUpdate){',`
-      globalThis.flow={state,save,
+    if(info.isNavigationRequest())result.body=probePhone(result.body.toString(),`
+      globalThis.flow={state,save,care:dream.dailyCare,
         // Avoid scheduling an unrelated model request while the seeded note is being committed.
         saveFixture:async()=>{
-          const previous=desktopPlanBusy;
-          desktopPlanBusy=true;
-          try{return await save()}finally{desktopPlanBusy=previous}
+          const previous=probe.desktopPlanBusy;
+          probe.desktopPlanBusy=true;
+          try{return await save()}finally{probe.desktopPlanBusy=previous}
         },
         open:async()=>{go('profile','a');await restoreAppToolBinding('a',true)},grant:changeAppToolPermission,
-        saved:()=>!walletSalaryPending&&!outstandingSaves&&!pendingStateSave};
-      async function save(avatarUpdate){`);
+        saved:()=>!probe.walletSalaryPending&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave};
+      `);
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -116,13 +116,16 @@ for(const single of [false,true])for(const kind of ['note','garden'])for(const p
   assert.ok(await page.evaluate(async()=>{
     const {flow}=globalThis, started=Date.now()-15000;
     Object.assign(flow.state.settings,{toggle0:true,interval:1});
-    // Daily goals are already met, so one care action adds exactly one point.
     flow.state.couples={a:{acceptedAt:Date.now()-86400000,garden:{
-      careHistory:['water','sun','dust','prune'].flatMap(task=>[1,2].map(()=>({who:'user',task,at:Date.now()}))),
-      active:{species:'lemon',started,slot:0,careEpoch:started,care:3,health:73,done:'',careLog:[]}}}};
+      active:{species:'lemon',started,care:3},dream:{active:{species:'pinkrose',started,days:[]}}}}};
     flow.state.messages.push({id:crypto.randomUUID(),role:'a',author:'user',text:'明天去游泳，想带上泳帽。',createdAt:Date.now()-120000});
     return flow.save();
   }));
+  if(kind==='garden'){
+    await page.clock.setFixedTime(new Date(Date.now()+61000));
+    await page.evaluate(()=>globalThis.flow.care());
+    await page.clock.setFixedTime(new Date());
+  }
   await page.evaluate(()=>globalThis.window.dispatchEvent(new Event('online')));
   const panel=page.locator('.voice-call.ringing');
   await panel.waitFor().catch(error=>{
@@ -133,7 +136,7 @@ for(const single of [false,true])for(const kind of ['note','garden'])for(const p
     assert.equal(packets.length,1);
     const wire=JSON.stringify(packets[0]);
     assert.match(wire,/start_voice_call/);
-    assert.match(wire,kind==='garden'?/tend_shared_plant/:/create_signed_note/);
+    assert.match(wire,/create_signed_note/);
     assert.doesNotMatch(wire,/use_package/);
   }else{
     assert.equal(packets.length,4);
@@ -144,7 +147,7 @@ for(const single of [false,true])for(const kind of ['note','garden'])for(const p
   await load();
   const current=await page.evaluate(()=>{
     const {state}=globalThis.flow;
-    return {messages:state.messages.filter(m=>m.kind==='proactive'),plant:state.couples.a.garden.active,notes:state.notes||[]};
+    return {messages:state.messages.filter(m=>m.kind==='proactive'),plant:state.couples.a.garden.active,days:state.couples.a.garden.dream.active.days,notes:state.notes||[]};
   });
   assert.equal(current.messages.length,1);
   if(kind==='note'){
@@ -154,11 +157,12 @@ for(const single of [false,true])for(const kind of ['note','garden'])for(const p
     assert.equal(current.notes[0].body,'泳帽');
     assert.equal(current.plant.care,3);
   }else{
-    assert.equal(current.plant.care,4);
-    assert.equal(current.plant.done,'char');
-    assert.equal(current.plant.careLog.length,1);
-    assert.equal(current.plant.careLog[0].who,'char');
-    assert.equal(current.notes.length,0);
+    assert.equal(current.plant.care,3);
+    assert.equal(current.days.length,1);
+    assert.ok(current.days[0].char.task);
+    assert.equal(current.days[0].user,undefined);
+    assert.equal(current.notes.length,1);
+    assert.equal(current.notes[0].id,current.messages[0].id);
   }
   assert.deepEqual(errors,[]);
 });

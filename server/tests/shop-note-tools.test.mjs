@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import {chromium} from 'playwright';
@@ -73,8 +74,8 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
     if(result.status>=400&&result.status!==401)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      `globalThis.testPage={state,save,go,roleAccount,roleAppScopes,restoreAppToolBinding,appToolRequest,ensureAppToolClientId,
+    if(requestInfo.isNavigationRequest())result.body=Buffer.from(probePhone(result.body.toString(),
+      `globalThis.testPage={state,save,go,roleAccount,roleAppScopes:probe.roleAppScopes,restoreAppToolBinding,appToolRequest:probe.appToolRequest,ensureAppToolClientId:probe.ensureAppToolClientId,
         read:()=>[...appToolGranted.keys()].sort(),
         grant:changeAppToolPermission,
         inspect:async (id,turnId,text='想吃甜品，再帮我找一本笔记本')=>{
@@ -82,20 +83,20 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
           state.messages.push(message);
           if(!await save())throw Error('Synthetic turn not saved');
           chatJobs.set(id,{message,attempted:new Set(),notices:[]});
-          await appToolRequest('/bridge/connections','POST',appToolBinding);
-          const handlers=appToolHandlers(id,appToolBinding,()=>!document.hidden,turnId,undefined,undefined,()=>true);
+          await probe.appToolRequest('/bridge/connections','POST',probe.appToolBinding);
+          const handlers=appToolHandlers(id,probe.appToolBinding,()=>!document.hidden,turnId,undefined,undefined,()=>true);
           prepareTurnHandlers(handlers,chatJobs.get(id),true);
           globalThis.testPage.catalog=()=>characterCatalog(handlers,id);
           globalThis.testPage.background=[...handlers].filter(([,fn])=>fn.backgroundAppTool).map(([name])=>name);
           globalThis.testPage.receive=async event=>{
             const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event;
             const value=await handlers.get(event.toolName)(event.arguments,AbortSignal.timeout(8000),event);
-            await appToolRequest('/bridge/results','POST',{connectionId,operationId,turnId,attemptId,
+            await probe.appToolRequest('/bridge/results','POST',{connectionId,operationId,turnId,attemptId,
               toolCallId,permissionRevision,result:{status:'success',value}});
           };
           return [...handlers.keys()];
         }};
-        async function save(avatarUpdate){`));
+        `));
     await route.fulfill(result);
   });
   const page=await context.newPage();

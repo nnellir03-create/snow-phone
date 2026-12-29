@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import test from 'node:test';
@@ -86,15 +87,15 @@ for(const single of [false,true])for(const [protocol,packages,read,write,args] o
     if(result.status>=400)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(info.isNavigationRequest())result.body=result.body.toString().replace('async function save(avatarUpdate){',`
+    if(info.isNavigationRequest())result.body=probePhone(result.body.toString(),`
       globalThis.flow={state,
         // Keep the desktop planner from consuming a scripted turn before the seeded note is committed.
         saveFixture:async()=>{
-          const previous=desktopPlanBusy;
-          desktopPlanBusy=true;
-          try{return await save()}finally{desktopPlanBusy=previous}
+          const previous=probe.desktopPlanBusy;
+          probe.desktopPlanBusy=true;
+          try{return await save()}finally{probe.desktopPlanBusy=previous}
         },books:legacyStore.books,chat:()=>go('chat','a'),open:async()=>{go('profile','a');await restoreAppToolBinding('a',true)},grant:changeAppToolPermission,
-        saved:()=>!walletSalaryPending&&!outstandingSaves&&!pendingStateSave,
+        saved:()=>!probe.walletSalaryPending&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave,
         replay:()=>{
           const message=state.messages.findLast(m=>m.role==='a'&&m.author==='user');
           const actions=new Map();
@@ -108,7 +109,7 @@ for(const single of [false,true])for(const [protocol,packages,read,write,args] o
               retained:!!privateTurnChoices(char,{...next,text:'不要收藏'},actions).keep};
           }finally{chatJobs.delete('a');}
         }};
-      async function save(avatarUpdate){`);
+      `);
     await route.fulfill(result);
   });
   await context.addInitScript(()=>{
@@ -137,7 +138,7 @@ for(const single of [false,true])for(const [protocol,packages,read,write,args] o
     flow.state.desktopNotes=[{roleId:'a',author:'synthetic',text:'sample',createdAt:Date.now()}];
     flow.state.roles.push({id:'a',name:'synthetic',permissions:{13:true}},{id:'b',name:'another',permissions:{}});
     flow.state.togetherRoleId='a';
-    flow.state.couples={a:{acceptedAt:Date.now()-1000,keepsakes:{},garden:{journal:{
+    flow.state.couples={a:{acceptedAt:Date.now()-1000,keepsakes:{},garden:{active:{species:'lemon',care:4,health:80},journal:{
       lemon:{count:1,user:'private journal',harvest:{health:94,care:8,careLog:[]}}}}}};
     if(!await flow.saveFixture())throw Error('fixture did not persist');
     await flow.books('readwrite',store=>store.put({id:'first',format:'txt',title:'窗边的画',text:'明天再画最后一笔。',chapters:[{title:'傍晚',offset:0}]}));
@@ -204,6 +205,7 @@ for(const single of [false,true])for(const [protocol,packages,read,write,args] o
     assert.equal(saved[0].charNote,args.comment);
   }
   if(write==='comment_garden_harvest'){
+    assert.deepEqual(space.garden.active,{species:'lemon',care:4,health:80});
     assert.equal(space.garden.journal.lemon.charNote,args.comment);
     assert.equal(space.garden.journal.lemon.user,'private journal');
   }

@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import {chromium} from 'playwright';
@@ -56,8 +57,8 @@ async function accountPage(t){
     if(result.status>=400&&result.status!==401)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.testPage={state,save,go,attachMusicAudio,senseRest,checkAccountContact,flushHabitWakeup,busy:()=>checkingContact,ready:()=>!!state.wallet&&!walletSalaryPending&&!outstandingSaves&&!pendingStateSave};async function save(avatarUpdate){'));
+    if(requestInfo.isNavigationRequest())result.body=Buffer.from(probePhone(result.body.toString(),
+      'globalThis.testPage={state,save,go,attachMusicAudio:probe.attachMusicAudio,senseRest:probe.senseRest,checkAccountContact,flushHabitWakeup,busy:()=>probe.checkingContact,ready:()=>!!state.wallet&&!probe.walletSalaryPending&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave};'));
     await route.fulfill(result);
   });
   const page=await context.newPage();

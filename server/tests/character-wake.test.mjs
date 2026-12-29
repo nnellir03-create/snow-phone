@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {onPhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {registerPhoneAssets} from './phone-assets.mjs';
 import {wakeSeal} from '../dist/business/wake-budget.js';
@@ -37,8 +38,8 @@ async function openPage(browser,origin){
     if(url.origin!==origin||url.pathname.startsWith('/api/music'))return route.abort();
     if(!route.request().isNavigationRequest())return route.continue();
     const res=await route.fetch();
-    const html=(await res.text()).replace('async function save(avatarUpdate){',
-      'globalThis.wakeFixture={state,refreshCharacterDaily,go,readCharacterActivity,offlineNoteSummary};async function save(avatarUpdate){');
+    const html=probePhone((await res.text()),
+      'globalThis.wakeFixture={state,refreshCharacterDaily,go,readCharacterActivity,offlineNoteSummary};');
     await route.fulfill({response:res,body:html});
   });
   await page.goto(origin);
@@ -51,7 +52,7 @@ import {createServer as http} from 'node:http';
 import {pending,readControl} from '../dist/business/wake-repository.js';
 const now=Date.parse('2026-06-01T20:01:00Z'),minute=60000,day='2026-06-01';
 const send={decision:'send',text:'你好'},skip={decision:'skip'};
-async function setup(t,custom={}){
+async function setup(t,{modelContext,...custom}={}){
   const clock={ms:now,grant:'v1',desktop:'a',response:send};
   const seen=[];
   const server=http(async(req,res)=>{
@@ -91,7 +92,7 @@ async function setup(t,custom={}){
     const base='https://wake.example/';
     repository.approve(base,0);
     const id=repository.save({base,key:'mock-only',label:'Mock',model:'mock',protocol:clock.protocol??'openai-compatible',
-      parameters:{temperature:0}},1);
+      parameters:{temperature:0,...modelContext&&{contextWindow:modelContext}}},1);
     if(!extra.unconfigured)repository.activate(id,2);
     const wake={protection:custom.events?{...fixtureBudget(repo),legacyFixture:false}:fixtureBudget(repo),verifiedHead:repo.watermark(),drained:true,zone:'UTC',grant:()=>clock.grant,
       desktop:()=>clock.desktop,now:()=>clock.ms,activity:()=>clock.lease,attach:w=>{worker=w},...custom,...extra};
@@ -479,7 +480,7 @@ test('P2 page split life commands arm only fields actually changed in this trans
 
 test('synthetic event runs after Chromium closes and original page reloads one private message',async t=>{
   const cap=Symbol();
-  const a=await setup(t,{events:{adapters:new Map([[cap,'alpha']]),binding:()=>({
+  const a=await setup(t,{modelContext:4096,events:{adapters:new Map([[cap,'alpha']]),binding:()=>({
     scope:'test',object:'one',roles:['a'],sourceEpoch:'v1',typeEpoch:'v1',version:1})}});
   const origin=await a.app.listen({host:'127.0.0.1',port:a.port});
   let browser=await chromium.launch();
@@ -622,7 +623,7 @@ test('F403 only the authorized current activity reaches an idle decision',async 
 });
 
 test('PRIVATE offline board uses a due plan first, generates once across ticks and honors revocation',async t=>{
-  const a=await setup(t);
+  const a=await setup(t,{modelContext:4096});
   const db=a.repo.enableManaged();
   let enabled=true;
   const grant=()=>enabled?'yes':undefined;
@@ -640,6 +641,11 @@ test('PRIVATE offline board uses a due plan first, generates once across ticks a
   assert.equal(a.seen.length,0);
   a.clock.raw={choices:[{message:{content:'Hello there'}}]};
   await a.tick(86400000);
+  assert.deepEqual(notes(),['Scheduled']);
+  assert.equal(a.seen.length,0);
+  // Isolate the board grant from the independent idle message triggered by a user turn.
+  a.clock.grant=undefined;
+  a.user('a','We finished rehearsal.');
   await a.tick(minute);
   assert.deepEqual(notes(),['Hello there','Scheduled']);
   assert.equal(a.seen.length,1);
@@ -647,6 +653,9 @@ test('PRIVATE offline board uses a due plan first, generates once across ticks a
   await a.tick(86400000);
   assert.equal(a.seen.length,1);
   enabled=true;a.clock.response=null;
+  await a.tick();
+  assert.equal(a.seen.length,1);
+  a.user('a','Tomorrow is the concert.');
   await assert.rejects(a.tick(minute),/fetch failed/);await a.tick(minute);
   assert.equal(a.seen.length,2);
   assert.equal(notes().length,2);
@@ -1008,8 +1017,7 @@ for(const mode of single?['create','move','cancel','follow up','decline','revoke
      host.get(url,async(_req,reply)=>{
        const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
        return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
-         .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
-          .replace('async function save(avatarUpdate){','globalThis.chatCalendar={open:()=>go("chat","a"),saved:()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave,events:()=>state.events};async function save(avatarUpdate){'):content);
+         .send(url==='/'?probePhone(content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;'),'globalThis.chatCalendar={open:()=>go("chat","a"),saved:()=>!chatJobs.has("a")&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave,events:()=>state.events};'):content);
      });
    }
  }}});
@@ -1171,8 +1179,7 @@ test('PRIVATE instant signed note SQLite open chat '+mode+(single?' single':' le
       host.get(url,async(_req,reply)=>{
         const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
         return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
-          .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
-            .replace('async function save(avatarUpdate){','globalThis.openChat=()=>go("chat","a");globalThis.noteTool=()=>chatResults.get("a")?.detail?.noteTool;globalThis.activityView=()=>activitySummary(state.roles,[]);globalThis.chatSaved=()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave;async function save(avatarUpdate){'):content);
+          .send(url==='/'?probePhone(content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;'),'globalThis.openChat=()=>go("chat","a");globalThis.noteTool=()=>chatResults.get("a")?.detail?.noteTool;globalThis.activityView=()=>activitySummary(state.roles,[]);globalThis.chatSaved=()=>!chatJobs.has("a")&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave;'):content);
       });
     }
  }}});
@@ -1358,8 +1365,7 @@ test('PRIVATE music '+mode+(single?' single':' legacy'),async t=>{
      host.get(url,async(_req,reply)=>{
        const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
        return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
-         .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.privateMusic=true;SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
-          .replace('async function save(avatarUpdate){','globalThis.chatMusic={open:()=>go("chat","a"),saved:()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave,events:()=>state.messages,playlist:()=>state.sharedMusicPlaylists?.a,start:()=>{musicInviteRole="a";neteaseQueue=[{title:"Night Road",artist:"Example",originalId:"42"},{title:"Sun",artist:"Example",originalId:"43"}];musicIndex=0;musicAudio=new Audio();return musicAudio.play()},stale:()=>musicRequest++,song:()=>[musicTracks()[musicIndex]?.originalId,!!musicAudio&&!musicAudio.paused]};async function save(avatarUpdate){'):content);
+         .send(url==='/'?probePhone(content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.privateMusic=true;SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;'),'globalThis.chatMusic={open:()=>go("chat","a"),saved:()=>!chatJobs.has("a")&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave,events:()=>state.messages,playlist:()=>state.sharedMusicPlaylists?.a,start:()=>{probe.musicInviteRole="a";probe.neteaseQueue=[{title:"Night Road",artist:"Example",originalId:"42"},{title:"Sun",artist:"Example",originalId:"43"}];probe.musicIndex=0;probe.musicAudio=new Audio();return probe.musicAudio.play()},stale:()=>probe.musicRequest++,song:()=>[musicTracks()[probe.musicIndex]?.originalId,!!probe.musicAudio&&!probe.musicAudio.paused]};'):content);
      });
    }
  }}});
@@ -1511,8 +1517,7 @@ test('PRIVATE simulated character funds '+mode+(legacy?' legacy continuation':''
       host.get(url,async(_req,reply)=>{
         const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
         return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
-          .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
-            .replace('async function save(avatarUpdate){','globalThis.openChat=()=>go("chat","a");globalThis.noteTool=()=>chatResults.get("a")?.detail?.noteTool;globalThis.chatSaved=()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave;async function save(avatarUpdate){'):content);
+          .send(url==='/'?probePhone(content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;'),'globalThis.openChat=()=>go("chat","a");globalThis.noteTool=()=>chatResults.get("a")?.detail?.noteTool;globalThis.chatSaved=()=>!chatJobs.has("a")&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave;'):content);
       });
     }
  }}});
@@ -1614,8 +1619,7 @@ test('PRIVATE star trail '+mode+(legacy?' legacy continuation':''),async t=>{
      host.get(url,async(_req,reply)=>{
        const content=(await a.app.inject({method:'GET',url,headers:{host:'127.0.0.1:'+a.port}})).body;
        return reply.removeHeader('Content-Security-Policy').type((url==='/'?'text/html':'text/javascript')+'; charset=utf-8')
-         .send(url==='/'?content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;')
-          .replace('async function save(avatarUpdate){','globalThis.trail={open:()=>go("chat","a"),lobby:()=>go("游戏大厅","a"),ready:()=>!!appToolBinding,saved:()=>!chatJobs.has("a")&&!outstandingSaves&&!pendingStateSave,server:args=>modelClient().modelSettings("/app-tools/star-trail",{method:"POST",body:{reference:appToolBinding,...args},autoConnect:false})};async function save(avatarUpdate){'):content);
+         .send(url==='/'?probePhone(content.replace('SnowPhoneModelClient.wakeManaged=true;', 'SnowPhoneModelClient.ownerBudget=true;SnowPhoneModelClient.wakeManaged=true;'),'globalThis.trail={open:()=>go("chat","a"),lobby:()=>go("游戏大厅","a"),ready:()=>!!probe.appToolBinding,saved:()=>!chatJobs.has("a")&&!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave,server:args=>modelClient().modelSettings("/app-tools/star-trail",{method:"POST",body:{reference:probe.appToolBinding,...args},autoConnect:false})};'):content);
      });
    }
  }}});

@@ -176,7 +176,8 @@ function serializeModel({url,model,stream,parameters,messages,protocol='openai-c
   let messageIndex=0;
   const openAIMessages=protocol==='openai-compatible'&&nativeFeatures?.images?.length?turns.map(message=>{
     if(message.role==='system')return message;
-    const associated=nativeFeatures.images!.filter(image=>image.messageIndex===messageIndex++);
+    const position=messageIndex++;
+    const associated=nativeFeatures.images!.filter(image=>image.messageIndex===position);
     return associated.length?{role:message.role,content:[{type:'text',text:message.content},...associated.map(image=>({
       type:'image_url',image_url:{url:'data:'+image.mimeType+';base64,'+image.base64}
     }))]}:message;

@@ -5,12 +5,14 @@ import {RoleChanges,turnDigest} from './role-changes.ts';
 import {amberSchema,amberTables} from './amber-schema.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
 import {wakeSchema,wakeTables} from './wake-schema.ts';
+import {contactHistory} from './chat-context.ts';
+import {readWakeInput} from './wake-input.ts';
 import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
 import {createHash} from 'node:crypto';
 import {memoryTables,memorySchema,trackReplyEdits} from '../memory/schema.ts';
 import {appGrantSchema,RecoveryLog} from './recovery.ts';
-import type {DatabaseSync} from 'node:sqlite';
+import type {DatabaseSync,StatementSync} from 'node:sqlite';
 import {openDatabase} from '../timed-sqlite.ts';
 import {ConversationRepository} from './conversation-repository.ts';
 import {conversationMigration} from './conversation-schema.ts';
@@ -62,7 +64,7 @@ const migrations=[
 ];
 
 import {settings as accountSettings,confirmed,pending} from './wake-repository.ts';
-import {wakeContext} from '../core/wake-context.ts';
+import {roleProfileFields,wakeContext} from '../core/wake-context.ts';
 import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type AccountLifeClock,type DailyKind} from '../core/daily-input.ts';
 import type {DailyAvailability,DailyProof,DailyScope,DailyState} from '../core/account-daily.ts';
 const bookkeeping=new Set<string>([...pluginTables,...amberTables,...managedTables,...wakeTables,...dailyTables,
@@ -151,6 +153,29 @@ export class ProfileRepository {
   wakeManaged(){
     return !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='wake_control'").get();
   }
+  // Keep switch edges in the same transaction as the actual profile or page
+  // write. The short execution window never needs to enter a user archive.
+  private contactGaps?:StatementSync;
+  watchContactGates(){
+    if(this.contactGaps)return;
+    this.db.exec('CREATE TEMP TABLE wake_contact_gaps(scope TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER) STRICT');
+    this.contactGaps=this.db.prepare("SELECT 1 FROM wake_contact_gaps WHERE (scope=? OR (scope='' AND ?)) AND since<=? AND (until IS NULL OR until>?) LIMIT 1");
+    this.apps.contactChanged=enabled=>this.contactEdge('',enabled);
+  }
+  private contactEdge(scope:string,enabled:boolean){
+    const now=Date.now();
+    this.db.prepare('DELETE FROM wake_contact_gaps WHERE until<=?').run(now-120000);
+    if(!enabled)this.db.prepare('INSERT INTO wake_contact_gaps VALUES(?,?,NULL)').run(scope,now);
+    else if(!this.db.prepare('UPDATE wake_contact_gaps SET until=? WHERE scope=? AND until IS NULL').run(now,scope).changes){
+      // A lazy host may first observe an already-disabled switch.
+      this.db.prepare('INSERT INTO wake_contact_gaps VALUES(?,0,?)').run(scope,now);
+    }
+  }
+  naturalWake?: (role:string)=>boolean;
+  legacyNaturalEnabled(){return accountSettings(this.db).legacyNatural;}
+  contactPausedAt(role:string,at:number,independent=false){
+    return !!this.contactGaps?.get(role,independent?0:1,at,at);
+  }
   // Grants belong to this business database. Never serialize them into browser archives.
   private hasAppGrants=false;
   // In-flight wake decisions cannot survive a revoke and immediate re-grant.
@@ -237,6 +262,23 @@ export class ProfileRepository {
   timeAware(){
     return accountSettings(this.db).timeAware;
   }
+  wakeInput(role:string,zone:string,now:number,since?:number){
+    this.assertActive();
+    return readWakeInput(this.db,this,role,zone,now,since);
+  }
+  wakeSourceCurrent(role:string,zone:string,instant:number,event:{kind:string;id:string;at:number}|{kind:string;id:string;at:number}[]){
+    const external=(Array.isArray(event)?event:[event]).filter(e=>e.kind==='calendar'||e.kind==='reminder');
+    if(!external.length)return ()=>true;
+    const due=new Map(this.wakeInput(role,zone,instant).events.map(item=>[item.id,item]));
+    if(!external.every(e=>due.get(e.id)?.kind===e.kind&&due.get(e.id)?.at===e.at))return ()=>false;
+    const today=calendar(zone,this.accountClock)(instant).schedule;
+    const stamp=()=>{
+      const access=this.outreachAccess(role,zone,instant,today);
+      return access?.calendar&&JSON.stringify([access.revision,access.settingsRevision,access.calendar]);
+    };
+    const original=stamp();
+    return ()=>!!original&&original===stamp();
+  }
   private idleAnchor(role:string){
     return this.db.prepare(`SELECT id,json_extract(payload,'$.createdAt') AS createdAt FROM messages
       WHERE role_id=? AND deleted=0 AND author IN ('user','char')
@@ -255,7 +297,7 @@ export class ProfileRepository {
     const roles=this.db.prepare("SELECT id,payload->'permissions' AS grants FROM profiles WHERE kind='char' ORDER BY ordinal,id")
       .all().map(row=>{
         const permissions=JSON.parse(String(row.grants??'null'));
-        const role=String(row.id),contact=prefs.enabled&&permissions?.[0]===true;
+        const role=String(row.id),contact=permissions?.[0]===true&&(prefs.enabled||this.naturalWake?.(role)===true);
         const anchor=contact&&this.idleAnchor(role);
         return {role,sense:contact&&permissions?.[14]===true,contact,
           idle:anchor?{time:Number(anchor.createdAt)+prefs.interval,interval:prefs.interval,
@@ -275,7 +317,7 @@ export class ProfileRepository {
   private outreach(role:string,sense:boolean){
     const p=this.get('char',role);
     const prefs=accountSettings(this.db);
-    if(!p||!prefs.enabled)return;
+    if(!p||!prefs.enabled&&!this.naturalWake?.(role))return;
     const profile=JSON.parse(p.payload);
     if(profile.permissions?.[0]!==true||sense&&profile.permissions?.[14]!==true)return;
     const rows=this.db.prepare(`SELECT id,payload FROM messages WHERE role_id=? AND deleted=0
@@ -288,21 +330,62 @@ export class ProfileRepository {
       last=this.idleAnchor(role);
     }
     const history=messages.reverse().filter(m=>m.kind!=='amber').map(m=>({author:m.author,text:m.text}));
+    // Keep local refusal checks independent of the selected model history window.
+    const selected=prefs.history===undefined?history:contactHistory(this.db,role,prefs.history);
     return {last,interval:prefs.interval,revision:p.revision,settingsRevision:prefs.revision,timeAware:prefs.timeAware,
-      context:{...wakeContext(this.db,role,profile,prefs.language,history),history}};
+      recent:history,context:{...wakeContext(this.db,role,profile,prefs.language,selected),history:selected}};
+  }
+  gardenAccess(role:string){
+    this.assertActive();
+    if(!this.hasAppGrants)return;
+    const row=this.db.prepare(`SELECT c.revision,p.revision AS profile FROM app_records c
+      JOIN profiles p ON p.kind='char' AND p.id=c.role_id
+      JOIN role_app_grants g ON g.role=p.id AND g.scope='garden.read'
+      WHERE c.domain='couple' AND c.id=? AND c.role_id=? AND c.deleted=0
+        AND json_extract(c.payload,'$.acceptedAt')>0`).get(role,role);
+    if(row)return {gardenRevision:Number(row.revision),revision:[row.profile,this.outreachEpoch,this.outreachRevocations.get(role)??0]};
+  }
+  gardenVisitor(role:string){
+    this.assertActive();
+    const selection=this.db.prepare(`SELECT revision FROM app_records WHERE domain='social-settings'
+      AND id='selection' AND deleted=0 AND json_extract(payload,'$.coupleDesktopRoleId')=?`).get(role);
+    if(!selection)return;
+    const row=this.get('char',role);
+    if(!row)return;
+    const p=JSON.parse(row.payload);
+    const character=roleProfileFields({name:p.name,nickname:p.nickname,gender:p.gender,personality:p.personality,
+      background:p.bs,relation:p.relation,prompt:p.prompt},12000);
+    // Check refusals locally. No message contents, user profile, notes or worldbooks go into this request.
+    const history=this.db.prepare(`SELECT author,payload FROM messages WHERE role_id=? AND deleted=0
+      AND author IN ('user','char') ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 12`).all(role)
+      .filter(m=>m.author==='user').map(m=>JSON.parse(String(m.payload)))
+      .filter(m=>!m.revoked&&m.kind!=='amber'&&typeof m.text==='string')
+      .map(m=>String(m.text));
+    return {selection:selection.revision,character,history};
   }
   contactCandidate(role:string){
     const entry=this.outreach(role,false);
     if(!entry?.last||!Number.isSafeInteger(entry.last.createdAt))return;
-    const {last,interval,context,revision,settingsRevision,timeAware}=entry;
+    const {last,interval,context,revision,settingsRevision,timeAware,recent}=entry;
     const time=last.createdAt+interval;
     // Keep the same claim across edits. Revisions catch a revoke followed by a re-grant
     // even when the current permissions and the model input look identical again.
     const key=JSON.stringify([role,last.id,last.createdAt]);
-    const fingerprint=createHash('sha256').update(JSON.stringify([revision,settingsRevision,time,timeAware,context])).digest('hex');
-    return {key,time,interval,context,timeAware,fingerprint};
+    const fingerprint=createHash('sha256').update(JSON.stringify([revision,settingsRevision,time,timeAware,context,recent])).digest('hex');
+    return {key,time,interval,context,timeAware,fingerprint,recent};
   }
   accountClock?:AccountLifeClock;
+  // An approved theme receipt increments settings exactly once. All other
+  // account settings, role grants and contact context must remain unchanged.
+  wakeThemeChange(role:string,theme:unknown){
+    const background=theme==='lilac'?'浅紫色':theme==='apricot'?'暖杏色':undefined;
+    const before=this.outreach(role,false),other=this.otherSettingsStamp();
+    if(!background||!before||!other)return;
+    const expected=JSON.stringify({...before,settingsRevision:Number(before.settingsRevision)+1});
+    return ()=>this.otherSettingsStamp()===other&&JSON.stringify(this.outreach(role,false))===expected&&
+      !!this.db.prepare(`SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0
+        AND payload->>'$.background'=?`).get(background);
+  }
   // Only the background field belongs to a staged theme change.
   otherSettingsStamp(){
     this.assertActive();
@@ -317,7 +400,7 @@ export class ProfileRepository {
     const profile=this.get('char',role);
     if(!profile||!chatScopes&&JSON.parse(profile.payload).permissions?.[0]!==true)return;
     const settings=this.db.prepare(`SELECT revision ${toolSettings}
-      AND (? OR json_type(payload,'$.toggle0')='true')`).get(chatScopes?1:0);
+      AND (? OR json_type(payload,'$.toggle0')='true')`).get(chatScopes||this.naturalWake?.(role)?1:0);
     if(!settings)return;
     const grants=new Set(this.db.prepare('SELECT scope FROM role_app_grants WHERE role=?').all(role).map(row=>String(row.scope)));
     if(chatScopes)for(const key of grants)if(!chatScopes.has(key))grants.delete(key);
@@ -376,7 +459,7 @@ export class ProfileRepository {
     const entry=this.outreach(role,true);
     if(!entry)return;
     const {last,revision,settingsRevision,context}=entry;
-    return {key:JSON.stringify([revision,settingsRevision,last?.id,last?.createdAt,context]),context,timeAware:entry.timeAware};
+    return {key:JSON.stringify([revision,settingsRevision,last?.id,last?.createdAt,context,entry.recent]),context,recent:entry.recent,timeAware:entry.timeAware};
   }
   dailyAvailable?:DailyAvailability;
   timedStamp(scene:'desktop-note-plan'|'together-invite-generate',role:string,day:string,kind?:string){
@@ -538,6 +621,10 @@ export class ProfileRepository {
         this.db.prepare(`INSERT INTO profiles VALUES(?,?,?,?,?)
           ON CONFLICT(kind,id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload`)
           .run(row.kind,row.id,row.ordinal,row.revision,row.payload);
+        if(this.contactGaps&&existing&&kind==='char'&&Object.hasOwn(patch,'permissions')){
+          const enabled=JSON.parse(row.payload).permissions?.[0]===true;
+          if(enabled!==(JSON.parse(existing.payload).permissions?.[0]===true))this.contactEdge(id,enabled);
+        }
         if(this.hasAppGrants&&!existing&&kind==='char')this.db.prepare(
           "INSERT INTO role_app_grants SELECT ?,scope FROM role_app_defaults WHERE scope IN ('garden.read','character.schedule.read')"
         ).run(id);

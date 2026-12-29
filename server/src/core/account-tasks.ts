@@ -17,7 +17,8 @@ const field=(value:unknown)=>typeof value==='string'&&value.length<=256?value:un
 const object=(v:unknown):Record<string,unknown>=>v!==null&&typeof v==='object'?v as Record<string,unknown>:{};
 
 // Extract identifiers only after Fastify has parsed the original body. Never retain a request or its headers.
-export function captureTaskContext(req:IncomingMessage,body:unknown){
+export function captureTaskContext(req:IncomingMessage,body:unknown,
+  contact?:(role:string)=>{generation:string;digest:string;autonomous:boolean}|undefined){
   const set=bindings.get(req);
   if(!set)return;
   bindings.delete(req);
@@ -36,6 +37,11 @@ export function captureTaskContext(req:IncomingMessage,body:unknown){
     for(const key of ['voiceId','voiceBase'])data[key+'Hash']=createHash('sha256').update(String(b[key]??'')).digest('hex');
   }
   if(typeof timed.habitAt==='number')data.habitAt=timed.habitAt;
+  // Only plain contacts can be recovered without replaying a browser operation.
+  if(role&&b.habitAt===undefined&&(req.url==='/api/v1/b2/account-wake'||req.url==='/api/v1/b2/sense-contact')){
+    const source=contact?.(role);
+    if(source)Object.assign(data,{generation:source.generation,digest:source.digest,autonomous:source.autonomous});
+  }
   return set(data);
 }
 
@@ -91,6 +97,8 @@ export class AccountTasks{
         let bytes=body.length;
         for(const j of this.jobs.values())bytes+=j.result?.body.length??0;
         job.result=bytes>128*1024*1024?{status:413,type:'text/plain',body:Buffer.alloc(0)}:{status,type,body};
+        if(job.context.digest&&job.result.status===200)
+          job.context.resultHash=createHash('sha256').update(body).digest('hex');
         // A browser can disappear between receiving the final byte and confirming a save.
         if(!job.detached)job.until=Date.now()+60000;
         job.expires=Date.now()+60*60000;

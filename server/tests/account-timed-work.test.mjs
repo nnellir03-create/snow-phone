@@ -134,10 +134,10 @@ test('diary and schedule use the local date, existing history, saved facts and t
   assert.deepEqual(await list(),['idle']);
   t.mock.timers.setTime(Date.parse(day+'T22:00:00Z'));
   const openedAt=Date.now()-1;
-  assert.deepEqual(await list({openedAt}),['desktop-note-plan','schedule']);
+  assert.deepEqual(await list({openedAt}),['schedule']);
   assert.deepEqual(await list({openedAt:Date.now()}),[]);
   grant(false);
-  assert.deepEqual(await list({openedAt}),['desktop-note-plan']);
+  assert.deepEqual(await list({openedAt}),[]);
 });
 
 test('a saved note may publish at its minute but an unfinished draft cannot restart generation',async t=>{

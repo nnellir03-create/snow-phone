@@ -1,3 +1,4 @@
+import {contactFields} from './contact-format.ts';
 import {z} from 'zod';
 import {privateDecision} from '../b1/private-decision.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
@@ -18,7 +19,7 @@ import {TurnReads} from './workflow-reads.ts';
 
 export type OutreachHistory=readonly {author:string;text:string}[];
 const operation=z.strictObject({name:z.string(),arguments:z.record(z.string(),z.unknown())});
-const send=sendContact.extend({
+const send=sendContact.extend({...contactFields,heart:z.unknown().optional(),
   invitation:z.enum(['start_voice_call','invite_amber']).optional()
 });
 // The shared executor validates the condition grammar, references, argument schemas and budget.
@@ -96,6 +97,7 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
     if(!parsed||typeof parsed!=='object'||!Object.hasOwn(parsed,'action')&&!Object.hasOwn(parsed,'workflow'))return output;
     const result=actionDecision.safeParse(parsed);
     if(!result.success)return fail(502,'invalid_upstream_reply');
+    if(outreach?.validateFormat&&!outreach.validateFormat(result.data))return fail(502,'invalid_upstream_reply');
     const {invitation,text}=result.data;
     const plan='action' in result.data?{steps:[{id:'act',...result.data.action}]}:result.data.workflow;
     const invite=invitation==='start_voice_call'?voice:invitation==='invite_amber'?bar:undefined;
@@ -149,6 +151,6 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
     if(last.name===voiceInvitation.name)voice?.();
     else if(last.name===amberInvitation.name)bar?.();
     else invite?.();
-    return JSON.stringify({decision:'send',text});
+    return JSON.stringify({decision:'send',text,heart:result.data.heart,media:result.data.media,stickerIndex:result.data.stickerIndex});
   }finally{budget.close()}
 }

@@ -1,5 +1,4 @@
-import {readFileSync} from 'node:fs';
-import {runInNewContext} from 'node:vm';
+import {appFactory,privateFunction} from './app-source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ContextBuilder,LanguageScenes} from '../dist/context.js';
@@ -94,38 +93,46 @@ test('long character profiles keep both ends within the wake budget without muta
   } finally { db.close(); }
 });
 
-const page=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-function section(first,next){
-  const start=page.indexOf(first),end=page.indexOf(next,start);
-  assert.ok(start>=0&&end>start,first);
-  return page.slice(start,end);
-}
-
 test('local character lines use English even with Chinese interface labels and preserve the dish name',async()=>{
-  const state={roles:[{id:'r',name:'River'}],messages:[]};
-  const status={};
-  const context={state,systemLocale:()=> 'zh-CN',roleId:'r',name:r=>r.name,view:{querySelector:()=>status},
-    peekSession:{role:'r',since:0,elapsed:0},peekLimit:100,deliveryShops:[],deliveryOrders:()=>[],
-    page:'chat',deliveryOrder:id=>({id,roleId:'r',status:'pending'}),save:()=>true,render(){},
-    structuredClone,uuid:()=> 'order',walletDebit:()=>true,appName:'外卖',deliveryName:()=> '店名',
-    delivery:{view:'checkout',recipient:'r',payment:'self',carts:{}},
-    deliveryCart:()=>({count:1,total:10,items:[{name:'蛋糕'}]})};
-  runInNewContext(section('function startDelivery(','function completeDeliveries(')+
-    section('function deliveryReply(','function deliveryCart(')+
-    section('function walletRollback(','function settleWallet(')+
-    section('async function placeWalletDelivery(','function filterDelivery(')+
-    section('function updatePeekVisit(','function openPeekPicker('),context);
-  context.decideDeliveryOrder('1','paid');
-  context.decideDeliveryOrder('2','declined');
-  context.updatePeekVisit(500,true);
+  const state={roles:[{id:'r',name:'River'}],messages:[],
+    deliveryOrders:{1:{id:'1',roleId:'r',status:'pending'},2:{id:'2',roleId:'r',status:'pending'}},
+    generatedDeliveryShops:[{name:'店名',menu:[['蛋糕','',8]],fee:0,minutes:5}]};
+  const status={},route={roleId:'r',page:'chat',appName:'外卖'};
+  const context={state,route,systemLocale:()=> 'zh-CN',name:r=>r.name,uuid:()=> 'order',
+    view:Object.assign(new EventTarget(),{querySelector:()=>status}),save:()=>true,render(){}};
+  let pending;
+  const {delivery,deliveryShops,deliveryOrders,deliveryAction,decideDeliveryOrder}=appFactory('delivery')({
+    ...context,walletRollback:privateFunction('persistence','walletRollback',{state,structuredClone}),
+    walletDebit:()=>true,runWalletTask:action=>{pending=action();}
+  });
+  const dialog=Object.assign(new EventTarget(),{
+    setAttribute(){},close(){},closest:()=>({dataset:{peekRole:'r'}})
+  });
+  const document=Object.assign(new EventTarget(),{body:{append(){}},createElement:()=>dialog});
+  const phone=appFactory('inspection',{document,performance:{now:()=>0}})({
+    ...context,route:{page:'app',appName:'查手机'},systemText:String,esc:String,avatar:()=>'',
+    localizeUI(){},phoneDialogs:{show(){dialog.dispatchEvent(new Event('click'));}}
+  });
+  phone.openPeekPicker();
+  phone.updatePeekVisit(5*60*1000,true);
+  assert.equal(status.textContent,undefined);
+  decideDeliveryOrder('1','paid');
+  decideDeliveryOrder('2','declined');
+  phone.updatePeekVisit(5*60*1000+500,true);
   assert.match(status.textContent,/发现你了/);
-  context.page='app';
-  await context.placeWalletDelivery();
+  route.page='app';
+  Object.assign(delivery,{view:'checkout',recipient:'r',payment:'self',shop:deliveryShops.length});
+  delivery.carts[delivery.shop]=[1];
+  deliveryAction({dataset:{delivery:'order'}});
+  await pending;
+  assert.equal(delivery.view,'result');
+  const deliveryTaste=privateFunction('delivery','deliveryTaste');
+  const makeDeliveryReview=privateFunction('delivery','makeDeliveryReview',{deliveryTaste,deliveryShops,deliveryOrders});
   const lines=state.messages.filter(m=>m.author==='char').map(m=>m.text);
   assert.equal(lines.length,4);
   assert.ok(lines[3].includes('蛋糕'));
   for(const personality of ['开朗','冷静','温和']){
-    const text=context.makeDeliveryReview({id:'1',roleId:'r',items:[{name:'蛋糕'},{name:'牛奶'}]},
+    const text=makeDeliveryReview({id:'1',roleId:'r',items:[{name:'蛋糕'},{name:'牛奶'}]},
       {personality,foodLikes:'牛奶',foodDislikes:'蛋糕'});
     assert.ok(text.includes('蛋糕')&&text.includes('牛奶'));
     lines.push(text);
@@ -141,12 +148,12 @@ test('liking a forum post keeps its text in reference data, while a direct user 
   const posts=[liked,own],requests=[];
   const context={forumPreferences:()=>({dm:true}),forumData:()=>({posts}),Math:{random:()=>0},
     state:{roles:[{id:'r',permissions:{0:true}}],settings:{toggle0:true},messages:[]},
-    worldbookContext(){},forumWorldbookMessages(){},chatReplyLanguages:new Map(),characterPersona:()=>({name:'River'}),
+    worldbookContext(){},forumWorldbookMessages(){},linked:{chatJobsApi:{chatReplyLanguages:new Map()}},characterPersona:()=>({name:'River'}),
     requestGlobalText:async(_scene,input)=>{requests.push(input);return 'Synthetic reply';},AbortSignal,
     uuid:()=> 'id',save(){},forumActive:()=>false,reportForumRequestFailure:e=>{throw e;}};
-  runInNewContext(section('async function forumReactTo(','function reportForumRequestFailure('),context);
-  await context.forumReactTo(liked,true);
-  await context.forumReactTo(own);
+  const forumReactTo=privateFunction('forum','forumReactTo',context);
+  await forumReactTo(liked,true);
+  await forumReactTo(own);
   assert.equal(requests[0].app.post,liked.text);
   assert.doesNotMatch(requests[0].current.text,/请用中文/);
   assert.equal(requests[1].current.text,own.text);

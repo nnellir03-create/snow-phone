@@ -2,14 +2,21 @@ import {Buffer} from 'node:buffer';
 import {z} from 'zod';
 import {fail, section, ServiceError, textInput} from './contracts.ts';
 import type {Message, ModelParams, TokenSections} from './contracts.ts';
-import type {ChatContext,ChatEntry,ChatRef} from './business/chat-context.ts';
+import type {ChatContext,ChatEntry,ChatRef,LocalMemoryRef} from './business/chat-context.ts';
 import {isCharacterScene,memoryPromptsV1,privateActivityV1,systemPrompt} from './prompts.ts';
 
 type TextInput = z.infer<typeof textInput>;
 
+// Keep replies with the user message that opened their turn.
+export function trimOutreachTurn(history:readonly unknown[]){
+  const user=(row:unknown)=>!!row&&typeof row==='object'&&'author' in row&&row.author==='user';
+  const next=history.findIndex((row,i)=>i>0&&user(row));
+  return next>0?history.slice(next):user(history[0])?history:history.slice(1);
+}
+
 // Trim only the request copy. The full history still participates in role revalidation.
 export function outreachContext(input:{history?:readonly unknown[];character?:{userPersona?:unknown};
-  insights?:unknown;characterActivity?:unknown;worldbook?:unknown},managed?:'habit'|'event'|'idle'){
+  insights?:unknown;characterActivity?:unknown;worldbook?:unknown},managed?:'habit'|'event'|'idle',keepLastTurn=false){
   const limit=managed?16384:32000;
   const payload={...input};
   let request=JSON.stringify(payload);
@@ -20,14 +27,16 @@ export function outreachContext(input:{history?:readonly unknown[];character?:{u
     request=JSON.stringify(payload);
   }
   while(tooLarge()&&payload.history&&payload.history.length>1){
-    payload.history=payload.history.slice(1);
+    const rest=managed?payload.history.slice(1):trimOutreachTurn(payload.history);
+    if(rest===payload.history)break;
+    payload.history=rest;
     request=JSON.stringify(payload);
   }
   if(managed&&tooLarge()&&payload.character){
     payload.character={...payload.character,userPersona:undefined};
     request=JSON.stringify(payload);
   }
-  if((managed==='habit'||managed==='event')&&tooLarge()){
+  if((managed==='habit'||managed==='event'||!managed&&!keepLastTurn&&payload.history?.length)&&tooLarge()){
     payload.history=[];
     request=JSON.stringify(payload);
   }
@@ -93,7 +102,9 @@ export class LanguageScenes {
     'garden-note': {operations: ['text'], history: 0, worldbook:true, context: z.strictObject({responseLanguage, gardenRecord: section})},
     'moment-reply': {operations:['text'],history:0,worldbook:true},
     'character-schedule': {operations:['text'],history:12,defaultOutput:512,
-      context:z.strictObject({day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),responseLanguage})},
+      context:z.strictObject({day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),responseLanguage,
+        localTime:z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+        lastMessageAt:z.string().regex(/^\d{4}-\d{2}-\d{2} ([01]\d|2[0-3]):[0-5]\d$/).optional()})},
     'character-diary': {operations:['text'],history:40,defaultOutput:768,
       context:z.strictObject({day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),responseLanguage})},
     'moment-update': {operations:['text'],history:0,worldbook:true},
@@ -126,7 +137,7 @@ export class LanguageScenes {
       avatarChange:z.literal('enabled').optional(),musicComments:z.string().refine(value=>Boolean(parseMusicOffer(value))).optional(),
       thought:section.max(240).optional(), perspective:section.max(240).optional(), wish:section.max(240).optional(),
       texting:z.literal('enabled').optional(), singleBubble:z.literal('enabled').optional(), splitBubbles:z.literal('enabled').optional(),habitStatus:z.string().max(256).optional(),characterActivity:z.string().max(512).refine(value=>value.trim().length>0).optional(),readingPosition:z.string().max(512).optional(),
-      memeSearch:z.literal('enabled').optional(), phonePreview:section.max(4000).optional()
+      stickers:section.max(4000).optional(),memeSearch:z.literal('enabled').optional(), phonePreview:section.max(4000).optional()
     })},
     'voice-call-text': {operations: ['text', 'stream'], history: 8},
     'model-test': {operations: ['text', 'stream'], history: 0}
@@ -177,7 +188,7 @@ const estimate = (content: string) => Buffer.byteLength(content, 'utf8') + 12;
 export const estimateText = estimate;
 
 export type Selection={worldbook?:string;memory?:string;otherMemoryIncluded?:boolean;history?:string;requestedTurns?:number;includedTurns?:number;availableTurns?:number;historyReason?:string};
-type MemoryContext={inputLimit?:number;selection?:Selection;tokens:TokenSections;messages:Message[];dialogueStart?:number;framingEstimate?:number};
+type MemoryContext={localMemoryRefs?:LocalMemoryRef[];inputLimit?:number;selection?:Selection;tokens:TokenSections;messages:Message[];dialogueStart?:number;framingEstimate?:number};
 export const memoryRoom=(context:MemoryContext)=>(context.inputLimit??24000)-(context.framingEstimate??0)-Object.values(context.tokens).reduce((n,cost)=>n+cost,0);
 
 // Old clients send a single opaque block. Never guess boundaries from user text.
@@ -252,7 +263,7 @@ function historySelection(count:number,available:number,size:number,first:number
 
 export class ContextBuilder {
   addMidterm<T extends {text:string;author:string;createdAt:number}>(context:MemoryContext,
-    ranked:readonly T[],companion:(hit:T)=>T|undefined,budget:number,count:number,available:number){
+    ranked:Iterable<T>,companion:(hit:T)=>T|undefined,budget:number,count:number,available:number){
     const limit=Math.min(Math.floor(budget*0.4),Math.min(budget,memoryRoom(context))-(budget-available));
     const existing=context.messages.map(m=>m.content).join('\n');
     const duplicate=(row:T)=>existing.includes(row.text)||existing.includes(JSON.stringify(row.text).slice(1,-1));
@@ -276,27 +287,57 @@ export class ContextBuilder {
       return {selected,tokens};
     }
   }
-  addCharacterMemories(context:MemoryContext,rows:{id:string;content:string;domain:string[];ref?:string;event?:object;source?:object}[],
-    budget:number,count:number,instruction:string,omitted?:Map<string,'count'|'present'|'budget'>){
+  addCharacterMemories(context:MemoryContext,rows:{id:string;content:string;domain:string[];ref?:string;event?:object;source?:object;requested?:boolean}[],
+    budget:number,count:number,instruction:string,omitted?:Map<string,'count'|'present'|'budget'|'duplicate'>){
     const selected:typeof rows=[];
     const existing=context.messages.map(m=>m.content).join('\n');
+    const present=(text:string)=>!text.trim()||existing.includes(text)||existing.includes(JSON.stringify(text).slice(1,-1));
+    const serialize=(row:typeof rows[number])=>JSON.stringify({domains:row.domain,memory:row.content,ref:row.ref,event:row.event,source:row.source});
+    const header=Buffer.byteLength(instruction+'\n');
+    const messages:Message[]=[];
     let remaining=Math.min(budget,memoryRoom(context));
-    let tokens=0;
+    let tokens=0,hasSource=false,reserved:number|undefined,reservedText:string|undefined;
     for(const row of rows){
       if(selected.length>=count){
         if(!omitted)break;
         omitted.set(row.id,'count');
         continue;
       }
-      if(!row.content.trim()||existing.includes(row.content)||existing.includes(JSON.stringify(row.content).slice(1,-1))||
-        selected.some(other=>other.content===row.content)){omitted?.set(row.id,'present');continue}
-      const content=(selected.length?'':instruction+'\n')+JSON.stringify({domains:row.domain,memory:row.content,ref:row.ref,event:row.event,source:row.source});
-      const cost=estimate(content);
-      if(cost>remaining){omitted?.set(row.id,'budget');continue}
-      context.messages.splice(context.messages.length-1,0,{role:'user',content});
+      if(present(row.content)||selected.some(other=>other.content===row.content)){omitted?.set(row.id,'present');continue}
+      // Keep rank order, but don't spend the last slot or bytes on a reference
+      // before the first eligible ordinary hit. No reserve for an empty match.
+      if(row.source&&!row.requested&&reserved===undefined){
+        reserved=0;
+        for(const candidate of rows){
+          if(candidate.source||present(candidate.content)||selected.some(other=>other.content===candidate.content))continue;
+          const size=estimate(serialize(candidate));
+          if((selected.length?0:header)+size<=remaining){reserved=size;reservedText=candidate.content;break}
+        }
+      }
+      const hold=row.source&&!row.requested?reserved??0:0;
+      if(hold&&selected.length+1>=count){omitted?.set(row.id,'count');continue}
+      const content=serialize(row);
+      const warning=row.source&&!hasSource?Buffer.byteLength(memoryPromptsV1.materials):0;
+      const cost=estimate(content)+(selected.length?0:header)+warning;
+      if(cost+hold>remaining){omitted?.set(row.id,'budget');continue}
+      if(row.source){
+        hasSource=true;
+        // This representation already covers the reserved text. A different
+        // ordinary match may still need a slot when the next reference arrives.
+        if(row.content===reservedText){reserved=undefined;reservedText=undefined;}
+      }else reserved=0;
+      messages.push({role:'user',content});
       remaining-=cost;
       tokens+=cost;
       selected.push(row);
+    }
+    if(messages.length){
+      if(omitted&&rows.some(row=>row.source)){
+        const picked=new Map(selected.map(row=>[row.content,row.id]));
+        for(const row of rows)if(picked.has(row.content)&&picked.get(row.content)!==row.id)omitted.set(row.id,'duplicate');
+      }
+      messages[0].content=instruction+(hasSource?memoryPromptsV1.materials:'')+'\n'+messages[0].content;
+      context.messages.splice(context.messages.length-1,0,...messages);
     }
     context.tokens.memory+=tokens;
     return {selected,tokens};
@@ -341,6 +382,7 @@ export class ContextBuilder {
 
     const rules = systemPrompt(name, {actorKind:input.app?.actorKind,phoneContext:input.app?.phoneContext,maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
       media: Boolean(input.app?.media),habitStatus: Boolean(input.app?.habitStatus),
+      toolReactions: !!params.mcp&&Boolean(input.app?.reactions), stickers:Boolean(input.app?.stickers),
       reactions: !params.mcp&&Boolean(input.app?.reactions), texting: Boolean(input.app?.texting), avatarChange:!params.mcp&&input.app?.avatarChange==='enabled', musicShare:!params.mcp&&Boolean(input.app?.musicComments), splitBubbles:input.app?.splitBubbles==='enabled'&&!input.app?.singleBubble})+
       (input.userAvatar?' The attached image is the user’s profile avatar. Use it only as visual reference for the user’s appearance.':'');
     if (!take('system', 'system', rules) || !take('current', 'user', input.current.text)) {
@@ -501,7 +543,13 @@ export class ContextBuilder {
     if(name==='private-chat')Object.assign(selection,historySelection(count,available,window.length,first,chat));
     remaining-=tokens.history;
     if(reserved>remaining)return fail(422,'chat_quotes_over_budget');
-    if(unique.length&&memoryCost(unique)+reserved<=remaining)take('memory','user',localMemory(unique));
+    const localMemoryRefs:LocalMemoryRef[]=[];
+    if(unique.length&&memoryCost(unique)+reserved<=remaining&&take('memory','user',localMemory(unique))){
+      for(const text of unique){
+        const ref=chat?.localMemoryRefs?.get(text);
+        if(ref)localMemoryRefs.push(ref);
+      }
+    }
     const selected=window.slice(first).flat();
     const dialogueStart=messages.length;
     let chatRefs:Map<string,ChatRef>|undefined;
@@ -519,6 +567,7 @@ export class ContextBuilder {
     }
     messages.push(...selected.map(({role, text}) => ({role, content: text})), current);
     const recent=window.slice(Math.max(first,window.length-3)).flat().filter(m=>!m.withdrawn).map(m=>m.text);
-    return {messages,tokens,selection,framingEstimate:4,dialogueStart,recent,...(chatRefs&&{chatRefs})};
+    return {messages,tokens,selection,framingEstimate:4,dialogueStart,recent,...(chatRefs&&{chatRefs}),
+      ...(localMemoryRefs.length&&{localMemoryRefs})};
   }
 }

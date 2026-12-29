@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
+import {pendingCare} from './dream-care-fixture.mjs';
 import {outreachApps} from '../dist/core/outreach-apps.js';
 
 const now=Date.parse('2032-03-28T23:30:00Z'),zone='Asia/Shanghai',day='2032-03-29';
@@ -22,7 +23,8 @@ function fixture(t,{loaded=true}={}){
     {name:role,permissions:{0:enabled}},randomUUID(),randomUUID());
   const calendar=(role,id,title,expectedRevision=0)=>repo.life.fromPage(randomUUID(),[
     {domain:'calendar',action:'save',role,id,expectedRevision,payload:{date:day,time:'09:00',title}}]);
-  const garden={active:{species:'lemon',care:3,health:73,careLog:['water','sun','dust','prune'].map(task=>({task,at:now-1000}))}};
+  const garden={dream:{active:{species:'pinkrose',started:now-3*86400000,
+    days:['2032-03-27','2032-03-28',day].map((day,i)=>({day,user:{task:'water',at:now-(2-i)*86400000}}))}}};
   for(const role of ['a','b'])character(role);
   if(loaded){
     for(const role of ['a','b']){
@@ -43,9 +45,9 @@ test('A proactive turn can inspect only today’s unlocked activity and its save
   assert.deepEqual(names(apps),['get_character_schedule','get_garden_status','get_garden_tasks']);
   assert.deepEqual(apps.read(call('get_character_schedule')),{status:'ok',data:{activity:'a 05 时段'}});
   assert.deepEqual(apps.read(call('get_garden_status')),{status:'ok',data:{
-    species:'lemon',health:73,care:3,careGoal:8,source:'saved_state'}});
+    species:'pinkrose',health:100,care:3,careGoal:7,source:'saved_state'}});
   const {tasks}=apps.read(call('get_garden_tasks')).data;
-  assert.equal(tasks.length,3);
+  assert.deepEqual(tasks,[{task:'care',goal:1,completed:1}]);
   assert.ok(tasks.every(task=>task.completed===1));
   assert.deepEqual(repo.social.read('a','garden').couples[0].payload.garden,garden);
   assert.deepEqual(names(open('b')),['get_character_schedule']);
@@ -117,24 +119,26 @@ test('Only a live proactive turn may stage a signed note, never on a refusal or 
   assert.throws(()=>turn.delivery(randomUUID()));
 });
 
-test('A care proposal is bound to the accepted plant and its current unfilled care slot',t=>{
-  const {repo,garden}=fixture(t);
-  const context={owner:'session',history:[{author:'user',text:'今天是个晴天'}]};
-  const open=()=>outreachApps(repo,'a',zone,now,context);
+test('A care proposal is bound to the accepted Dream plant, session and unfilled character day',t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const {repo,open,garden}=fixture(t);
   assert.ok(!names(open()).includes('tend_shared_plant'));
-  const started=now-5000;
-  Object.assign(garden.active,{slot:0,started,done:''});
+  const changed=pendingCare(repo,zone,day);
+  changed.garden.journal={pinkrose:{count:101}};
+  assert.equal(changed.consume(),false);
+  const forged=pendingCare(repo,zone,day);
+  assert.equal(forged.service.consume(forged.receipt.id,'session','a',garden),false);
+  const {service,request,receipt,consume}=pendingCare(repo,zone,day);
+  assert.equal(receipt.started,garden.dream.active.started);
+  assert.throws(()=>service.care({...request,task:'harvest'},'session'));
+  assert.equal(service.consume(receipt.id,'other','a'),false);
+  assert.equal(service.consume(receipt.id,'session','b'),false);
+  assert.equal(consume(),true);
+  assert.equal(consume(),false);
+  assert.deepEqual(repo.social.read('a','garden').couples[0].payload.garden,garden);
+  garden.dream.active.days.at(-1).char={task:'water',at:now};
   repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',expectedRevision:1,value:{acceptedAt:1,garden}});
-  const turn=open(),definition=turn.definitions.find(t=>t.name==='tend_shared_plant');
-  assert.ok(definition);
-  const task=definition.inputSchema.properties.task.enum[0];
-  const care=call('tend_shared_plant',{task});
-  assert.throws(()=>turn.read(call(care.name,{task:'harvest'})));
-  assert.equal(turn.read(care).status,'pending_delivery');
-  assert.throws(()=>turn.read(care));
-  assert.deepEqual(turn.delivery(randomUUID()),{care:{started,slot:0,task}});
-  assert.equal(repo.social.read('a','garden').couples[0].payload.garden.active.care,3);
-  assert.ok(!names(outreachApps(repo,'a',zone,now+1200000,context)).includes('tend_shared_plant'));
+  assert.deepEqual(service.care(request,'session'),{});
 });
 
 test('Recent proactive reads keep names only within an authorized session and role',t=>{

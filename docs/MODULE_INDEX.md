@@ -6,11 +6,18 @@
 
 | 范围 | 入口 |
 | --- | --- |
-| 手机网页、设置、聊天和日程 | [小手机.html](../小手机.html) |
+| 手机网页、装配与状态 | [双入口和各应用生命周期](FRONTEND.md) · [页面](../小手机.html) · [装配](../frontend/start.js) · [保存](../frontend/persistence.js) · [定时检查](../frontend/timed-work.js) |
+| 导航、事件和渲染 | [路由](../frontend/route.js) · [返回与切换](../frontend/navigation.js) · [点击](../frontend/clicks.js) · [输入](../frontend/input-events.js) · [提交](../frontend/forms.js) · [页面选择](../frontend/screens.js) · [渲染](../frontend/render.js) |
+| 角色、私聊与恢复 | [角色](../frontend/characters.js) · [发送](../frontend/chat-submit.js) · [历史](../frontend/chat-history.js) · [回复](../frontend/private-reply.js) · [上下文](../frontend/reply-context.js) · [回复草稿](../frontend/reply-draft.js) · [任务恢复](../frontend/task-recovery.js) |
+| 手机设置 | [偏好](../frontend/preferences.js) · [账号](../frontend/account-settings.js) · [通知](../frontend/account-push.js) · [插件](../frontend/account-plugins.js) · [存档](../frontend/account-data.js) · [模型](../frontend/model-settings.js) |
+| 日程与日历 | [日历](../frontend/calendar.js) · [日程](../frontend/daily-work.js) · [日记](../frontend/diary.js) · [后台联系](../frontend/account-contact.js) |
+| 手机应用 | [音乐](../frontend/player.js) · [购物](../frontend/shopping.js) · [外卖](../frontend/delivery.js) · [论坛](../frontend/forum.js) · [阅读](../frontend/reader.js) · [备忘录](../frontend/notes.js) · [动态](../frontend/moments.js) · [情侣空间](../frontend/together.js) |
+| 梦境花园 | [玩法与存档](DREAM_GARDEN.md) · [交互](../frontend/dream-garden.js) · [生长与解锁](../frontend/dream-plants.js) · [画面](../frontend/dream-scene.js) · [角色到访](../server/src/core/dream-garden.ts) |
+| 记忆页面与来源绑定 | [页面、请求和历史](../frontend/memory-preview.js) · [角色与后台频道](../frontend/memory-binding.js) · [图谱](../frontend/memory-network.js) · [资料与事实](../frontend/memory-catalog.js) · [信件](../frontend/memory-letters.js) · [设置与详情](../frontend/memory-settings.js) |
 | 前端样式与加载顺序 | [入口](../小手机.html) · [基础](../frontend/base.css) · [通讯](../frontend/communication.css) · [应用](../frontend/apps.css) · [布局](../frontend/layout.css) · [记忆图谱](../frontend/memory.css) · [后置样式](../frontend/overrides.css) |
 | 桌面、显示与语言 | [应用目录](../frontend/catalog.js) · [桌面布局与分页](../frontend/desktop.js) · [本地化](../frontend/localization.js) · [字体](../frontend/fonts.js) |
-| 本地时间、钱包 | [时钟](../frontend/clock.js) · [账本计算](../frontend/wallet.js) · 持久化与事件留在入口 |
-| 前端资源访问 | [共享白名单 phoneAssets](../snow-phone-music.cjs) · [Fastify](../server/src/core/app.ts) · [静态资源测试](../tests/music-entry.test.cjs) |
+| 本地时间、钱包 | [时钟](../frontend/clock.js) · [账本计算](../frontend/wallet.js) · [钱包结算](../frontend/ledger.js) · [提交协调](../frontend/persistence.js) |
+| 前端资源访问 | [共享白名单与 HTTP 分组](../snow-phone-music.cjs) · [Fastify](../server/src/core/app.ts) · [静态资源测试](../tests/music-entry.test.cjs) |
 | HTTP 客户端、登录与 CSRF | [core-client.js](../ai/core-client.js) |
 | Fastify 核心、路由与静态入口 | [app.ts](../server/src/core/app.ts) |
 | 角色运行与事件 | [事件和状态复核](../server/src/core/agent-runtime.ts) · [并发与预算](../server/src/core/agent-resources.ts) · [主动联系](../server/src/core/account-jobs.ts) · [日程领取](../server/src/core/account-daily.ts) |
@@ -28,6 +35,7 @@
 | 第三方插件、在线 MCP、ZIP 和 Operit .toolpkg | [插件说明](PLUGINS.md) · [安装与授权](../server/src/core/plugins.ts) · [包解析](../server/src/core/plugin-package.ts) · [网络](../server/src/core/plugin-network.ts) · [角色调用](../server/src/core/plugin-agent.ts) |
 | 工具权限与浏览器桥接 | [工具清单](ACCOUNT_AGENT_TOOLS.md) · [策略](../server/src/core/app-tool-policy.ts) · [桥接测试](../server/tests/browser-tool-bridge.test.mjs) |
 | 唤醒与日程 | [角色唤醒](../server/src/core/character-wake.ts) · [日程](../server/src/core/character-daily.ts) · [唤醒测试](../server/tests/character-wake.test.mjs) |
+| 账号版自主唤醒 | [通路与验收](WAKE_V2.md) · [节律](../server/src/core/wake-policy.ts) · [来源](../server/src/business/wake-input.ts) · [状态与授权](../server/src/core/wake-service.ts) · [后台](../server/src/core/wake-worker.ts) · [浏览器通路](../server/tests/wake-flow.test.mjs) |
 | 记忆与后台任务 | [记忆服务](../server/src/memory/service.ts) · [任务](../server/src/memory/jobs.ts) · [重启测试](../server/tests/memory-restart.mjs) |
 | 私聊中期记忆 | [读取规则](MEMORY.md#私聊中期记忆) · [来源和复核](../server/src/memory/midterm.ts) · [本地匹配](../server/src/memory/midterm-match.ts) · [私聊验证](../server/tests/midterm-private-chat.test.mjs) |
 | 中长期混合检索 | [模型安装](MEMORY.md#可选-cpu-运行库) · [进程](../server/src/memory/encoder.ts) · [索引与排名](../server/src/memory/hybrid.ts) · [本地对照](../server/tests/memory-hybrid-local.mjs) |

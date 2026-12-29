@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import {chromium} from 'playwright';
@@ -74,8 +75,8 @@ test('account tools persist per character, respect opt-outs and expose all app h
     if(result.status>=400&&result.status!==401)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      `globalThis.testPage={state,save,go,roleAppScopes,restoreAppToolBinding,appToolRequest,ensureAppToolClientId,
+    if(requestInfo.isNavigationRequest())result.body=Buffer.from(probePhone(result.body.toString(),
+      `globalThis.testPage={state,save,go,roleAppScopes:probe.roleAppScopes,restoreAppToolBinding,appToolRequest:probe.appToolRequest,ensureAppToolClientId:probe.ensureAppToolClientId,
         read:()=>[...appToolGranted.keys()].sort(),
         grant:changeAppToolPermission,
         saveInvite:async id=>{
@@ -92,17 +93,17 @@ test('account tools persist per character, respect opt-outs and expose all app h
           state.messages.push(message);
           if(!await save())throw Error('Synthetic turn not saved');
           chatJobs.set(id,{message,listening:{}});
-          await appToolRequest('/bridge/connections','POST',appToolBinding);
-          const handlers=appToolHandlers(id,appToolBinding,()=>true,turnId);
+          await probe.appToolRequest('/bridge/connections','POST',probe.appToolBinding);
+          const handlers=appToolHandlers(id,probe.appToolBinding,()=>true,turnId);
           globalThis.testPage.receive=async event=>{
             const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event;
             const value=await handlers.get(event.toolName)(event.arguments,AbortSignal.timeout(8000),event);
-            await appToolRequest('/bridge/results','POST',{connectionId,operationId,turnId,attemptId,
+            await probe.appToolRequest('/bridge/results','POST',{connectionId,operationId,turnId,attemptId,
               toolCallId,permissionRevision,result:{status:'success',value}});
           };
           return [...handlers.keys()];
         }};
-        async function save(avatarUpdate){`));
+        `));
     await route.fulfill(result);
   });
   const page=await context.newPage();
@@ -164,11 +165,12 @@ test('account tools persist per character, respect opt-outs and expose all app h
     },turnId);
     const handlers=await begin();
     const offered=turn.beforeRound();
-    const restored=['place_shopping_order','place_takeout_order','read_daily_checkins','publish_character_moment','draft_user_moment','draft_user_reply','change_chat_theme','tend_shared_plant','manage_shared_garden','create_calendar_event','create_signed_note','append_shared_note','read_relationship_date','read_shared_reading_position','read_visible_moments','read_character_diary','read_notes','invite_star_trail','search_shared_music'];
+    const restored=['place_shopping_order','place_takeout_order','read_daily_checkins','publish_character_moment','draft_user_moment','draft_user_reply','change_chat_theme','create_calendar_event','create_signed_note','append_shared_note','read_relationship_date','read_shared_reading_position','read_visible_moments','read_character_diary','read_notes','invite_star_trail','search_shared_music'];
     for(const name of restored){
       assert.ok(handlers.includes(name),'missing handler for '+name);
       assert.ok(offered.includes(name),'missing bridge tool '+name);
     }
+    for(const retired of ['tend_shared_plant','manage_shared_garden'])assert.ok(!handlers.includes(retired));
     assert.equal(new Set(offered).size,29);
     const resolve=async(name,args)=>{
       try{

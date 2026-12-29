@@ -2,9 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {readFileSync} from 'node:fs';
+import {phoneSource} from './schedule-fixture.mjs';
 import {accountPage,accountScript,accountClient,modelPath} from '../src/core/account-page.ts';
 const core=readFileSync(new URL('../../ai/core-client.js',import.meta.url),'utf8');
-const phone=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
+const player=phoneSource('player','attachMusicAudio');
 const origin='http://127.0.0.1:8765';
 async function fixture(t,body){
   const browser=await chromium.launch();
@@ -231,10 +232,10 @@ test('music controls follow the active player and a reload restores only this ac
       Object.defineProperty(globalThis.navigator,'mediaSession',{value:{setActionHandler(k,f){globalThis.controls[k]=f}}});
     },owner);
     await page.addScriptTag({content:`
-      let musicAudio=null,musicRequest=0,musicMode=0,musicStatus='',musicModes=[{}],musicApp={record(){}};
-      function updateMusic(){} function cancelMusicCard(){} function musicAction(){} function updateMusicStatus(){}
-      ${phone.slice(phone.indexOf('function stopMusic(){'),phone.indexOf('function updateMusic(){'))}
-      ${phone.slice(phone.indexOf('function attachMusicAudio('),phone.indexOf('async function performMusicAction('))}
+      ${player}
+      const {attachMusicAudio,stopMusic}=createPlayer({view:document.body,route:{page:'home'}},
+        {musicViewApi:{musicApp:{record(){}}}});
+      globalThis.stopMusic=stopMusic;
       globalThis.attach=id=>{
         const a=Object.assign(new EventTarget(),{duration:180,currentTime:0,paused:false,ended:false,
           pause(){this.paused=true},async play(){this.paused=false}});

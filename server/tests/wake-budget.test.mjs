@@ -47,7 +47,7 @@ async function setup(t,opts={}){
   const config=new ConfigRepository(':memory:'),url='https://wake.example/';
   config.approve(url,0);
   const id=config.save({base:url,key:'mock-only',label:'Mock',model:opts.model??'mock',protocol:opts.protocol??'openai-compatible',
-    parameters:{temperature:0,tokens:1024}},1);
+    parameters:{temperature:0,tokens:opts.tokens??1024}},1);
   config.activate(id,2);
   let authority=await openAuthority(live),repo=authority.repo,worker;
   const connect=(db,extra={})=>new CharacterWake(db,config,(_url,req)=>{
@@ -169,7 +169,7 @@ test('skip reconciles usage, missing/incomplete usage stays reserved, low remain
   await a.next();
   assert.deepEqual(a.stats(),[1,0,['skip'],20]);
   assert.equal(a.rows()[0].bytes,a.seen[0].bytes);
-  assert.equal(a.seen[0].max,512);
+  assert.equal(a.seen[0].max,1024);
   a.clock.usage={prompt_tokens:8};await a.next();
   a.clock.usage=undefined;await a.next('b');await a.next('c');
   assert.deepEqual(a.stats(),[3,0,['skip','skip','skip'],2*unit+20]);
@@ -589,4 +589,24 @@ test('event: P2 desktop lookup failure cannot block a different role during rank
   assert.deepEqual(a.stats(),[1,1,['saved'],unit]);
   assert.equal(a.rows()[0].role,'b');
   assert.equal(pending(a.repo.db,'a').updates['2026-06-01'].waterCups,2);
+});
+
+test('a larger completion is charged at its reported size',async t=>{
+  const a=await setup(t);
+  a.clock.decision=skip;
+  a.clock.usage={prompt_tokens:8,completion_tokens:900,total_tokens:908};
+  await a.next();
+  assert.deepEqual(a.stats(),[1,0,['skip'],3608]);
+});
+
+test('global completion allowance must fit before dispatch and remain reserved on missing usage',async t=>{
+  const denied=await setup(t,{tokens:50000});
+  await denied.next();
+  assert.deepEqual(denied.stats(),[0,0,[],0]);
+  const allowed=await setup(t,{tokens:28000});
+  await allowed.next();
+  assert.equal(allowed.seen[0].max,28000);
+  assert.ok(allowed.stats()[3]>=allowed.seen[0].bytes+4*28000);
+  await allowed.next('b');
+  assert.equal(allowed.seen.length,1);
 });

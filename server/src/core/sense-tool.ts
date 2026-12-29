@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import type {ContactChoice} from './contact-format.ts';
 import {singleOutreach,type OutreachHistory} from './outreach-plan.ts';
 import {callModel,target} from '../b1/client.ts';
 import {abortable,type Transport} from '../upstream.ts';
@@ -50,21 +51,27 @@ export function contextTools(reader?:SenseReader,clock?:Clock){
 }
 
 // Only a live and authorized proactive turn may request a decision.
-export type Outreach={plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;bar?:()=>void;apps?:{
+export type Outreach={validateFormat?:(choice:ContactChoice)=>boolean;plugins?:ReturnType<typeof pluginAgent>;voice?:()=>void;bar?:()=>void;apps?:{
   firstReads?:readonly string[];available?:(name:string)=>boolean;definitions:Parameters<typeof runToolTurns>[1];verify:(at?:number)=>void;read:(call:ToolCall)=>Record<string,unknown>
 }};
 export function decideOutreach(options:{
+  wakeBudget?:{reserve:(bytes:number,output:number|undefined)=>void;dispatch:()=>boolean;observe:(usage:import('../contracts.ts').Usage)=>void};
   snap:ReturnType<ConfigRepository['snapshot']>;meter:Parameters<typeof callModel>[0]['meter'];
   system:string;request:string;signal:AbortSignal;current:()=>boolean;transport:Transport;
-  sent:()=>void;received?:(ok:boolean)=>void;dispatch?:()=>boolean;
+  sent:()=>void;received?:(ok:boolean)=>void;dispatch?:()=>boolean;agentBudget?:AgentBudget;
 },reader?:SenseReader,clock?:Clock,outreach?:Outreach,history?:OutreachHistory){
   const {snap,meter,system,request,signal,current,transport,sent,received}=options;
   const p=snap.parameters;
-  return callOutreach({meter,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
+  const maxTokens=p.tokens;
+  // A configured context window bounds the whole turn. Never put it on the wire as an output cap.
+  const ceiling=maxTokens??(snap.protocol==='anthropic-native'?4096:p.contextWindow??undefined);
+  return callOutreach({meter,agentBudget:options.agentBudget,url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,key:snap.key,
+    onDispatch:options.wakeBudget?bytes=>options.wakeBudget!.reserve(bytes,ceiling):undefined,
+    onUsage:options.wakeBudget?.observe,
     protocol:snap.protocol,stream:false,signal:AbortSignal.any([signal,AbortSignal.timeout(35000)]),strictSingle:true,
     messages:[{role:'system',content:system},{role:'user',content:request}],
     nativeParameters:{top_k:p.topK,stop:p.stop},
-    parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:Math.min(512,p.tokens??256)},
+    parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:maxTokens},
     onHeaders(){},onProgress(){},transport:async(url,req)=>{
       received?.(false);
       const response=await transport(url,{...req,beforeSend:()=>{
@@ -73,11 +80,13 @@ export function decideOutreach(options:{
           outreach?.plugins?.verify();
           if(req.signal.aborted||!current()||req.beforeSend&&!req.beforeSend())return false;
           if(options.dispatch&&!options.dispatch())return false;
+          if(options.wakeBudget&&!options.wakeBudget.dispatch())return false;
         }catch{return false;}
         sent();
         return true;
       }});
       // A response also proves dispatch for local transports without a pre-send hook.
+      options.wakeBudget?.dispatch();
       sent();
       received?.(response.ok);
       return response;

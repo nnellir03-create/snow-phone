@@ -5,7 +5,7 @@
 - 根目录 `npm start` 使用 Node 24.13.0、TypeScript 和 Fastify，在 `127.0.0.1:8765` 启动核心。文字接口与网易云适配、静态资源共享同一个监听。网易云验证码保留独立 Origin。已配置的私有 Tailscale 入口转到同一核心。
 - 私聊、论坛、朋友圈、阅读、通话语言生成和其他文字场景由前端通过同源 API 调用，Fastify 校验会话、Origin 和 CSRF。应用上下文、提示词、输出结构与模型传输分开。内部 OpenAI Compatible 客户端按配置直接请求上游。旧 `/api/v1/ai/*` 仅返回 410。
 - 账号的 [SQLite 配置库](../server/src/b2/repository.ts)按能力选取语言、生图、语音合成与识别配置，每次请求固定快照。上游地址由用户批准，后端保留 HTTPS、出站目的地和重定向限制。密钥在受 ACL 保护的 SQLite 中明文保存，读取响应只返回是否存在密钥。账号业务库、媒体、角色记忆空间与浏览器兼容存储各自保留原边界。
-- 用户手动操作能直接进入应用服务。角色行为经事件核验和同角色调度。[账号网关](../server/src/core/account-gateway.ts)将已受理任务与页面连接分开。切屏、锁屏、刷新和关闭最后一页后，已启动的服务端工作继续。没有网页时不新开定时生成。显式取消、注销、撤权、来源失效和原有时限仍生效。
+- 用户手动操作能直接进入应用服务。角色行为经事件核验和同角色调度。[账号网关](../server/src/core/account-gateway.ts)将已受理任务与页面连接分开。切屏、锁屏、刷新和关闭最后一页后，已启动的服务端工作继续。没有网页时默认不新开定时生成。显式取消、注销、撤权、来源失效和原有时限仍生效。
 - [任务记录](../server/src/core/account-tasks.ts)仅在进程内按账号和原设备会话隔离。每次只允许一个页面领取同一结果。支持自动归位的任务由页面保存后确认，其余可在[任务结果](../server/src/core/task-inbox.ts)中查看。进程重启会失去临时结果。已派发的高风险动作、日程领取和已保存的业务结果可以跨重启复查。未知结果不重放。
 - 系统生成的模型操作说明、工具和参数定义固定使用英文。界面语言与角色回复语言独立。保留原始中文资料和其他原文。普通私聊在 OpenAI Compatible、Gemini Native、Anthropic Native 三种协议上共用[单次语言决策](../server/src/b1/private-decision.ts)。
 
@@ -23,7 +23,32 @@
 
 [角色事件](../server/src/core/agent-runtime.ts)从已有业务库读取私聊来源、空闲联系、感知和习惯记录，发出请求和使用结果前复核。应用变化只能影响已授权工具的选择。用户手动操作经鉴权后直接访问业务服务。工具回执进入本轮上下文，业务事务提交后才确认持久化。
 
-页面隐藏、返回、刷新或关闭最后一页时，账号网关已经受理的任务继续运行。页面连接可以断开，需用户确认的步骤仍等待本人操作。最后一页关闭后不再发起新定时生成。从浏览器往返缓存恢复时，先核实账号和存档版本，再允许模型调用。未交给网关的请求仍取决于原连接。逐项实现范围及未验证边界见[架构验收记录](AGENT_ACCEPTANCE.md)。
+页面隐藏、返回、刷新或关闭最后一页时，账号网关已经受理的任务继续运行。页面连接可以断开，需用户确认的步骤仍等待本人操作。只有显式开启[自主唤醒后台运行](WAKE_V2.md)的账号和角色可在页面停止检查后发起新的文字决策。从浏览器往返缓存恢复时，先核实账号和存档版本，再允许模型调用。未交给网关的请求仍取决于原连接。历史验收边界见[架构验收记录](AGENT_ACCEPTANCE.md)。
+
+## 私聊与社交整合验证
+
+- 配置 OB 的账号自动召回通过原角色队列刷新[内存索引](../server/src/memory/vault-index.ts)，由[记忆服务](../server/src/memory/service.ts)合并普通记忆、资料和已就绪的可选语义结果。查询与后台编码分开调度，保留原来的聊天轮数、工具、记忆预算和发送前复核。角色、来源、版本或权限失效时不得发送旧依据。未新增网络接口、存档格式、业务表或外部模型调用。详见[检索规则](MEMORY.md)及[隔离验证记录](archive/2026-12-27-recall.md)。
+
+2026-12-27 的本地分支沿用 Fastify、全局模型配置、前端模块和现有 SQLite 表结构。与[前端交互](FRONTEND.md#私聊与社交交互)共同验证。
+
+- [私聊](../server/src/core/private-chat.ts)在已授权时可由 `finish_private_reply` 一次返回气泡、当前消息引用、一个候选表情和一个已命名贴纸索引。引用只接收已提供的来源，保存继续要求原会话的有效回执。表情沿用开关和最近五条的间隔。恢复时核对原消息、角色和轮次，与回复一起保存，不重复请求模型。
+- [本轮记忆](MEMORY.md)从实际进入上下文的内容复核，不补猜旧轮次的资料。贴纸只随请求提供名称和索引，不发送贴纸图片。
+- [日程](../server/src/core/daily-input.ts)和[页面生成](../frontend/daily-work.js)在开启时间感知时提供本地时间及最后一条有效消息的时间，保留最近 12 条可用上下文和原始角色资料。时间自然跨分钟不会导致保存失效。手动、自动、私聊内联生成与后续私聊均按计划处理日程，要求优先服从实际对话，不把计划当作已发送消息的证据。
+
+Docker 使用 Node 24.13.0、npm 11.20.0、双锁依赖与 Playwright 1.58.2 的 Chromium 1208。下列定向组均通过，存在重叠，不累计。另用 TypeScript 检查服务端，ESLint 检查改动的 JS 和 MJS。只用了合成数据和模拟提供者，未验证真实模型、真机与远端 CI。
+
+```sh
+# 270/270
+node --test --test-concurrency=2 server/tests/combined-reply.test.mjs server/tests/core-language.test.mjs server/tests/prompt-compact.test.mjs server/tests/account-daily.test.mjs server/tests/character-daily.test.mjs server/tests/daily-flow.test.mjs server/tests/daily-dispatch.test.mjs server/tests/daily-tools.test.mjs server/tests/chat-refresh-speed.test.mjs server/tests/chat-message-browser.test.mjs server/tests/phone-interactions.test.mjs server/tests/chat-stickers.test.mjs server/tests/social-feed-refresh.test.mjs server/tests/turn-recall.test.mjs server/tests/private-forum-refresh.test.mjs server/tests/private-moments-refresh.test.mjs server/tests/archived-chat-browser.test.mjs server/tests/web-recover-chat.test.mjs server/tests/task-recovery-lease.test.mjs
+# 调整时间感知和样式后 239/239
+node --test --test-concurrency=2 server/tests/chat-context.test.mjs server/tests/memory-scene-access.test.mjs server/tests/turn-recall.test.mjs server/tests/account-daily.test.mjs server/tests/character-daily.test.mjs server/tests/combined-reply.test.mjs server/tests/core-language.test.mjs server/tests/prompt-compact.test.mjs server/tests/chat-refresh-speed.test.mjs server/tests/phone-interactions.test.mjs
+# 多气泡收藏与图片预览 6/6
+node --test --test-name-pattern='favorit|Saving a staged|Only the backdrop' server/tests/chat-refresh-speed.test.mjs server/tests/phone-interactions.test.mjs
+# 恢复、改名、停用、转账样式 6/6
+node --test --test-concurrency=2 --test-name-pattern='detached sticker|PRIVATE Me|PRIVATE transfer cards|named stickers' server/tests/web-recover-chat.test.mjs server/tests/chat-stickers.test.mjs server/tests/private-wallet-transfer.test.mjs
+# 独立入口 4/4
+node --test --test-name-pattern='reaction switch|staging more lines|chat photos|home skips memory CSS' tests/behavior-settings.cjs
+```
 
 ## 私聊与日程本地复验
 

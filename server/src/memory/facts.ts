@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
-import {hasTopic,topicKeys} from './midterm-match.ts';
+import {decisive,hasTopic,topicKeys} from './midterm-match.ts';
 import {protectedAutomaticSource} from './source-window.ts';
 import type {Bucket} from './ob.ts';
 import type {MemoryWriter} from './jobs.ts';
@@ -99,7 +99,6 @@ function requestedHistory(text:string,rows:Bucket[],meta:Map<string,Details>){
   }
   return selected;
 }
-const decisive=(s:string)=>/(?:改成|改到|改为|改期|更正|纠正|说错|不是.+是|不再|取消了|实际是|\b(?:correction|actually|instead|rescheduled|changed to|no longer|moved to)\b)/iu.test(s);
 const suppresses=(type:string)=>type==='corrects'||type==='duplicate';
 export const factQuery=(text:string)=>!memoryPrivacyBoundary(text)&&(hasTopic(text)||/\d{4}-\d\d-\d\d/.test(text));
 const matches=(s:string)=>[...new Set(normal(s).match(/[\p{L}\p{N}]{2,}/gu)??[])].flatMap(t=>

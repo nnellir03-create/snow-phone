@@ -1,15 +1,12 @@
-import {readFileSync} from 'node:fs';
+import {appSource,appFactory} from './app-source.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import vm from 'node:vm';
-const source=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
 const expose=messages=>{
- const capture=source.slice(source.indexOf('const activityNames='),source.indexOf('function offlineNoteSummary('));
- assert.match(capture,/function collectAutoMedia/);
- const sandbox={messages};
- vm.runInNewContext("const budgetText=(zh,en)=>en,localDay=()=>1,systemLocale=()=>'en',esc=x=>x.replaceAll('<','&lt;'),legacyStore={readState:()=>({messages})};"+capture+
-  ';globalThis.summary=()=>autoMediaSummary([{id:"a",name:"A"}])+activitySummary([{id:"a",name:"A"}],[]);',sandbox);
- return sandbox;
+ assert.match(appSource('activity'),/function collectAutoMedia/);
+ const activity=appFactory('activity')({budgetText:(_,en)=>en,localDay:()=>1,systemLocale:()=>'en',
+   esc:x=>x.replaceAll('<','&lt;'),legacyStore:{readState:()=>({messages})}});
+ const roles=[{id:'a',name:'A'}];
+ return {...activity,messages,summary:()=>activity.autoMediaSummary(roles)+activity.activitySummary(roles,[])};
 };
 test('Automatic media readback distinguishes generated, attached, failed, manual and revoked',()=>{
  const m={role:'a',author:'char',createdAt:10,charMedia:{id:'a',kind:'voice',status:'done'},generatedVoice:{base64:'secret-sound'}};

@@ -1,15 +1,16 @@
+import {appFactory} from './app-source.mjs';
 import assert from 'node:assert/strict';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomUUID} from 'node:crypto';
-import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {runInNewContext} from 'node:vm';
 import Fastify from 'fastify';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {registerPrivateChat} from '../dist/core/private-chat.js';
+import {WakeService} from '../dist/core/wake-service.js';
 import {AppToolPolicy} from '../dist/core/app-tool-policy.js';
 import {BrowserToolBridge} from '../dist/core/browser-tool-bridge.js';
 import {chatTasks} from '../dist/core/role-state.js';
@@ -25,12 +26,10 @@ const event={title:'约定',date:'2032-03-29',time:'09:00',utcOffsetMinutes:0};
 const create='create_calendar_event',generate='generate_character_schedule';
 const theme='change_chat_theme',music='manage_shared_music';
 function listening(tracks){
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const appText=html.slice(html.indexOf('function appToolText('),html.indexOf('function appToolLocalDate('));
-  const apply=html.slice(html.indexOf('async function applySharedMusic('),html.indexOf('function attachMusicAudio('));
-  const page={state:{},musicInviteRole:'a',musicTracks:()=>tracks,musicIndex:0,musicAudio:{paused:false},
-    hasForegroundTools:()=>false,performMusicAction:async()=>{page.musicIndex++;}};
-  return runInNewContext(appText+apply+'\napplySharedMusic',page);
+  const {appToolText}=appFactory('app-reads')({});
+  const player={musicInviteRole:'a',musicIndex:0,musicAudio:{paused:false}};
+  return appFactory('listening')({state:{},player,musicTracks:()=>tracks,appToolText,
+    hasForegroundTools:()=>false,performMusicAction:async()=>{player.musicIndex++;}}).applySharedMusic;
 }
 function fixture(t,plan){
   t.mock.timers.enable({apis:['Date'],now:instant});
@@ -54,8 +53,8 @@ function fixture(t,plan){
     initialize=false;
     if(!repo.get('char','a')){
       repo.db.exec("INSERT INTO imports(digest,summary,conversation_summary,apps_summary,life_summary) VALUES('mock','{}','{}','{}','{}')");
-      repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true,toggle0:false}});
-      repo.save('char','a',0,{name:'a',permissions:{11:true}},randomUUID(),randomUUID());
+      repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:0,value:{behavior4:true,toggle0:!!plan?.wake}});
+      repo.save('char','a',0,{name:'a',permissions:{11:true,...plan?.wake&&{0:true}}},randomUUID(),randomUUID());
       grants.allow('a','calendar.read');
       for(const text of plan?.history??[])repo.conversations.saveMessages('a',randomUUID(),{action:'append',
         messages:[{id:randomUUID(),profile:{role:'a',turnId:randomUUID(),text,author:'user',createdAt:instant-2000}}]});
@@ -72,6 +71,9 @@ function fixture(t,plan){
         profile:{role:'a',turnId,text:message,author:'user',createdAt:instant-1000}}]});
       if(plan?.grant)grants.allow('a',plan.grant);
     }
+    const wake=plan?.wake?new WakeService(repo,models):undefined;
+    wake?.configure({settings:{enabled:true,background:false,zone:'UTC',quietStart:'',quietEnd:'',dailyRequests:5,dailyTokens:50000},
+      role:'a',grants:{enabled:true,rhythm:true,plan:true}});
     const policy=new AppToolPolicy(Date.now,false,undefined,undefined,grants);
     const owner={id:randomUUID(),expiresAt:Date.now()+2*86400000};
     const bridge=new BrowserToolBridge(policy,false,state.timeout?50:undefined),begin=bridge.begin.bind(bridge);
@@ -91,7 +93,7 @@ function fixture(t,plan){
       let value;
       if(op.toolName===theme){
         const command={action:'edit',kind:'app',id:'settings',revision:1,value:{
-          behavior4:plan.mode!=='disabled',toggle0:false,background:'浅紫色',...(plan.mode==='mixed'&&{font:14})}};
+          behavior4:plan.mode!=='disabled',toggle0:!!plan.wake,background:'浅紫色',...(plan.mode==='mixed'&&{font:14})}};
         const proof=bridge.stagePage?.(session,op.operationId,[{type:'app',body:{command}}]);
         if(plan.mode!=='missing'){
           repo.apps.apply(randomUUID(),command);
@@ -168,7 +170,7 @@ function fixture(t,plan){
         personal:{mcp:true,dailyZone:'UTC',calendar:true,...plan?.personal},toolConnectionId:connectionId,chatSource:source,context:{},
         input:{history:[],current:{id:turnId,text:message}}}});
     };
-    const close=async()=>{await app.close();repo.close();hosts.delete(close);};
+    const close=async()=>{await app.close();wake?.close();repo.close();hosts.delete(close);};
     hosts.add(close);
     const devicePost=(...targets)=>models.device.run([{id,base,protocol:'openai-compatible',key:'mock'}],()=>post(...targets));
     return {repo,post,devicePost,plain,close,grants,saveSchedule,source};
@@ -342,6 +344,14 @@ for(const mode of ['resume','lost','regranted'])test('three writes across two re
   assert.equal(third.repo.accountDailyState('a','schedule',day),mode==='resume'?'saved':'missing');
 });
 
+for(const mode of ['saved','mixed','external','revoked'])test('Wake grants survive only a confirmed theme change · '+mode,async t=>{
+  const state=fixture(t,{message:'请把聊天背景改为浅紫色',grant:'theme.change',pack:'theme',wake:true,
+    args:[{theme:'lilac',replyAfterSuccess:'已经换好了。'}],mode,single:true});
+  const page=state.open(),result=await page.post(theme);
+  assert.match(JSON.stringify(state.packets[0]),/wakeControl/);
+  assert.deepEqual(state.writes,[theme]);
+  assert.match(result.body,mode==='saved'?/event: done/:/event: error/);
+});
 for(const single of [true,false])
 for(const mode of ['saved','revoked','regranted','disabled','unverified','missing','external','mixed'])test((single?'single':'legacy')+' theme with calendar access · '+mode,async t=>{
   const state=fixture(t,{message:'请把聊天背景改为浅紫色',grant:'theme.change',pack:'theme',args:[{theme:'lilac',...single&&{replyAfterSuccess:'已换好浅紫色背景。'}}],mode,single});

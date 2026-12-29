@@ -1,10 +1,12 @@
 import {isDeepStrictEqual} from 'node:util';
+import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {factRows,groupSources,type SnapshotEvidence} from './facts.ts';
 import type {MemoryWriter} from './jobs.ts';
 import type {Bucket} from './ob.ts';
 import {sourceWindow,validOriginals} from './source-window.ts';
+import {fallbackTopicKeys} from './midterm-match.ts';
 
 const key=z.string().min(1).max(256);
 const title=z.string().min(1).max(200).refine(s=>!!s.trim());
@@ -83,8 +85,10 @@ export function profile(w:MemoryWriter,role:string,rows:Bucket[],meta=catalog(w,
   });
 }
 
-export function materials(w:MemoryWriter,role:string):Material[]{
-  return w.db.prepare('SELECT * FROM memory_materials WHERE role_id=?').all(role).map(row=>
+export function materials(w:MemoryWriter,role:string,ids?:string[]):Material[]{
+  const rows=ids?w.db.prepare('SELECT * FROM memory_materials WHERE role_id=? AND id IN (SELECT value FROM json_each(?))')
+    .all(role,JSON.stringify(ids)):w.db.prepare('SELECT * FROM memory_materials WHERE role_id=?').all(role);
+  return rows.map(row=>
     ({...JSON.parse(String(row.value)),kind:row.kind,id:row.id}));
 }
 export function saveMaterial(w:MemoryWriter,role:string,m:Material){
@@ -112,7 +116,14 @@ export function passages(content:string){
   }
   return result;
 }
+// Only the splitter can attest to a paragraph boundary. Keep its offsets
+// alongside the original candidate, without retaining the document or a grant.
+type Passage=ReturnType<typeof passages>[number]&{chunkIndex:number};
+const bounds=new WeakMap<Bucket,{digest:string;range:Passage}>();
 export function materialRows(all:Material[],includeInactive=false,withDocuments=true){
+  return expand(all,includeInactive,withDocuments);
+}
+function expand(all:Material[],includeInactive:boolean,withDocuments:boolean,requested?:Map<string,Bucket[]>){
   return all.flatMap((m):Bucket[]=>{
     if(!includeInactive&&(!m.authorized||m.archived||m.hidden||['inference','fiction'].includes(m.domain)))return [];
     const base:Bucket={id:m.id,title:m.title,domain:[m.domain],content:m.content,importance:m.importance,
@@ -120,14 +131,32 @@ export function materialRows(all:Material[],includeInactive=false,withDocuments=
       material:{origin:m.kind,id:m.id,version:m.version}};
     if(m.kind!=='document')return [base];
     if(!withDocuments||!m.authorized)return [];
-    return passages(m.content).map((range,chunkIndex)=>({...base,id:m.id+'#'+m.version+'-'+range.start,
-      material:{...base.material!,...range,chunkIndex},content:m.content.slice(range.start,range.end)}));
+    const digest=createHash('sha256').update(m.content,'utf16le').digest('hex');
+    const proofs=requested?.get(m.id)?.map(r=>bounds.get(r));
+    // Revalidate the current whole source once per document. Copied rows
+    // without an original proof still require the complete canonical split.
+    const ranges=proofs?.every(p=>p!==undefined)
+      ?proofs.filter(p=>p.digest===digest).map(p=>p.range)
+      :passages(m.content).map((range,chunkIndex)=>({...range,chunkIndex}));
+    return ranges.map(range=>{
+      const row={...base,id:m.id+'#'+m.version+'-'+range.start,
+        material:{...base.material!,...range},content:m.content.slice(range.start,range.end)};
+      if(!requested)bounds.set(row,{digest,range});
+      return row;
+    });
   });
 }
 export function checkMaterials(w:MemoryWriter,role:string,rows:Bucket[],human=false){
   const p=w.permissions(role);
   if(!human&&(!p.read||!p.value.retrieve))return new Set<string>();
-  const expected=new Map(materialRows(materials(w,role),human).map(r=>[r.id,r]));
+  const requested=new Map<string,Bucket[]>();
+  for(const row of rows)if(row.material){
+    const id=row.material.id;
+    if(!requested.has(id))requested.set(id,[]);
+    requested.get(id)!.push(row);
+  }
+  const fresh=materials(w,role,[...requested.keys()]);
+  const expected=new Map(expand(fresh,human,true,requested).map(r=>[r.id,r]));
   return new Set(rows.filter(r=>r.material&&isDeepStrictEqual(r,expected.get(r.id))).map(r=>r.id));
 }
 export function materialSource(row:Bucket){
@@ -141,8 +170,13 @@ export function materialMatches(rows:Bucket[],query:string){
   const terms=[...new Set((text.match(/[\p{L}\p{N}]{2,}/gu)??[]).flatMap(t=>
     /\p{Script=Han}/u.test(t)?Array.from({length:t.length-1},(_,i)=>t.slice(i,i+2)):[t])
     .filter(t=>!['什么','记得','这个','那个','我的','一下','怎么','的事','the','you','what','and','was'].includes(t)))].slice(-96);
+  const topics=fallbackTopicKeys(text);
   return rows.map(row=>{
     const hay=norm(row.title+'\n'+row.content);
+    // A common two-character fragment outside the topic (e.g. a pronoun)
+    // must not make an unrelated document compete with a concrete memory.
+    if(row.material?.origin==='document'&&topics.length&&!hay.includes(text)&&
+      !topics.some(term=>hay.includes(term)))return {row,score:0};
     const score=(text&&hay.includes(text)?100:0)+terms.reduce((n,t)=>n+Number(hay.includes(t)),0);
     return {row,score};
   }).filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score).map(hit=>hit.row);

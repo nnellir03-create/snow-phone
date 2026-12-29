@@ -76,3 +76,11 @@ for(const protocol of ['openai-compatible','anthropic-native','gemini-native']){
     });
   }
 }
+
+test('Previous application use cannot open a read first without a current lookup',()=>{
+  for(const text of ['好呀。','嗯。','Okay.']){
+    assert.deepEqual(choices(text,'read_notes'),[],text);
+    assert.deepEqual(choices(text,'read_notes',[],[{role:'user',text:'看看备忘录。'}]),[],text);
+  }
+  assert.deepEqual(choices('查一下','read_notes'),['read_notes']);
+});

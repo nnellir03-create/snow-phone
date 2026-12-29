@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {openAccount,origin} from './web-account-fixture.mjs';
@@ -5,18 +6,18 @@ import {openAccount,origin} from './web-account-fixture.mjs';
 async function chat(t){
   const {page,authority:{repo}}=await openAccount(t,{
     roles:[{id:'a',name:'Synthetic',permissions:{}}],messages:[],settings:{systemLanguage:'en'}
-  },html=>html.replace('async function generateMessageImage(message,signal){',`
+  },html=>probePhone(html,`
     globalThis.seedChatImage=()=>{
       const source={id:uuid(),role:'a',author:'char',text:'A ceramic cup',createdAt:Date.now()};
       const photo=document.createElement('canvas').toDataURL();
       state.messages.push(source,{id:uuid(),role:'a',author:'char',kind:'photo',photo,
         imageSourceId:source.id,createdAt:Date.now()});
       // Skip scene selection but keep the actual image request and its abort signal.
-      generateMessageImage=(message,signal)=>generateAppImage(message.text,signal,'private-chat-image',
+      probe.generateMessageImage=(message,signal)=>generateAppImage(message.text,signal,'private-chat-image',
         undefined,{role:message.role,expectedRevision:1});
       render();
     };
-    $&`));
+    `));
   await page.addInitScript(()=>{
     globalThis.snowTaskSupport=true;
     const send=globalThis.fetch;

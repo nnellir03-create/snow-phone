@@ -1,3 +1,5 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {test,before,after} from 'node:test';
 import {chromium} from 'playwright';
@@ -21,7 +23,10 @@ async function open(t,language='zh-CN',otherRole=false){
     seed.messages=[{id:'latest',author:'char',role:seed.roles[0].id,text:'日历',createdAt:1}];
     localStorage.setItem('xiaoshouji-demo-v1',JSON.stringify(seed));
   },{seed:fixture,language,otherRole});
-  await p.goto(new URL('../../小手机.html',import.meta.url).href);
+  const url=new URL('../../小手机.html',import.meta.url);
+  await p.route('**/*.html',route=>route.fulfill({contentType:'text/html',body:probePhone(readFileSync(url,'utf8'),
+    'Object.assign(globalThis,{showIncomingMessage,showMusicReceipt:probe.showMusicReceipt});')}));
+  await p.goto(url.href);
   await p.locator('.desktop-cards').waitFor();
   return p;
 }

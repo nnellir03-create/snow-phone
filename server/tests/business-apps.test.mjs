@@ -1,3 +1,4 @@
+import {appFactory} from './app-source.mjs';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
@@ -294,9 +295,8 @@ for(const scenario of ['wrong-role','object-key','self','self-name']){
     const card=repo.conversations.get('b','card').profile;
     state.roles=seed.roles;
     state.messages=[card];
-    const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-    const visible=vm.runInNewContext(html.slice(html.indexOf('function isSelfShopOrder('),html.indexOf('function shopProducts('))+
-      html.slice(html.indexOf('const visibleInChat='),html.indexOf('function modelConversation('))+"messages('b')",{state});
+    const {isSelfShopOrder}=appFactory('shopping')({state,view:new EventTarget()});
+    const visible=appFactory('conversation')({state,isSelfShopOrder}).messages('b');
     if(scenario.startsWith('self'))assert.equal(visible.length,0);
     if(scenario==='wrong-role')assert.equal(visible[0].shopOrderId,undefined);
     if(scenario==='object-key')assert.equal(state.deliveryOrders[visible[0].deliveryOrderId]?.roleId,'b');
@@ -363,10 +363,9 @@ test('SQLite browser projection retains legacy note fallback and passes unchange
   assert.equal(Object.hasOwn(projected,'notes'),false);
   assert.equal(projected.note,data.note);
   assert.deepEqual(JSON.parse(JSON.stringify(projected.worldbooks)),data.worldbooks);
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const selector=html.slice(html.indexOf('function worldbookTokens('),html.indexOf('function worldbookButton('));
-  const inject=(books,role,history,budget)=>vm.runInNewContext(selector+'\nworldbookContext("chat",role,history,budget)',
-    {worldbooks:()=>books,role,history,budget});
+  const createWorldbook=appFactory('worldbook',{structuredClone});
+  const inject=(books,role,history,budget)=>createWorldbook({state:{worldbooks:books},view:new EventTarget()})
+    .worldbookContext('chat',role,history,budget);
   assert.equal(inject(projected.worldbooks,'a',['触发'],120),inject(data.worldbooks,'a',['触发'],120));
   assert.match(inject(projected.worldbooks,'a',['触发'],120),/保留原文😀/);
   assert.equal(inject(projected.worldbooks,'b',['触发'],120),'');

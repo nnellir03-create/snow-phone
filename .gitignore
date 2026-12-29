@@ -82,6 +82,8 @@ test-results/
 Thumbs.db
 *.wav
 *.mp3
+!/frontend/garden/moonlight.mp3
+!/frontend/garden/touches.mp3
 *.mp4
 *.webm
 *.m4a

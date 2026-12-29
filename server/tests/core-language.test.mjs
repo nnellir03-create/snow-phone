@@ -817,3 +817,24 @@ test('a long image caption still fits the message limit after line splitting',as
   assert.ok(reply.bubbles.every(b=>b.length<=16000));
   assert.equal(reply.bubbles.join('\n').replace(/\n+/g,'\n'),caption);
 });
+
+test('private sticker choices are bound to supplied labels and never interpreted as user text',async t=>{
+  let selection=0,request;
+  const invoke=await harness(t,async(_,req)=>{
+    request=JSON.parse(req.body);
+    return json(JSON.stringify({reply:['Hi','There'],stickerIndex:selection}));
+  });
+  const payload=input('Morning');
+  payload.input.app={stickers:'[[0,"Wave"]]'};
+  assert.deepEqual((await invoke(payload)).json().reply.sticker,{index:0,name:'Wave'});
+  assert.match(JSON.stringify(request.messages),/Wave/);
+  assert.equal(request.messages.at(-1).content,'Morning');
+  selection=9;
+  payload.attemptId=randomUUID();
+  assert.equal((await invoke(payload)).json().reply.sticker,undefined);
+  selection=0;
+  payload.attemptId=randomUUID();
+  delete payload.input.app.stickers;
+  assert.equal((await invoke(payload)).json().reply.sticker,undefined);
+  assert.doesNotMatch(JSON.stringify(request.messages),/Wave|stickerIndex/);
+});

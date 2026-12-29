@@ -1,12 +1,11 @@
 import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {appSource} from './app-source.mjs';
 import {test} from 'node:test';
 import {chromium} from 'playwright';
 
-const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
 test('account listening tools use strict song inputs and explicit results',async()=>{
-  assert.ok(html.includes('function registerMusicChatTools('),'account listening tools are not registered');
+  assert.ok(appSource('listening').includes('function registerMusicChatTools('),'account listening tools are not registered');
   const {musicChatTools}=await import('../dist/core/music-chat-tools.js');
   const byName=new Map(musicChatTools.map(tool=>[tool.name,tool]));
   assert.equal(byName.size,5);
@@ -28,19 +27,14 @@ test('the browser stages a single listening card, checks the active track and ve
   const browser=await chromium.launch();
   t.after(()=>browser.close());
   const page=await browser.newPage();
-  const source=(first,next)=>{
-    const from=html.indexOf(first),to=html.indexOf(next,from);
-    assert.ok(from>=0&&to>from);
-    return html.slice(from,to);
-  };
   // Synthetic playback, a local catalog and an in-memory account. No external requests.
-  await page.addScriptTag({content:readFileSync(new URL('../../frontend/dialogs.js',import.meta.url),'utf8')});
+  for(const name of ['dialogs','listening','music-share'])await page.addScriptTag({content:appSource(name)});
   await page.addScriptTag({content:`(()=>{
     const phoneDialogs=globalThis.SnowPhoneDialogs;
     const char={id:'a',name:'Synthetic'},role=()=>char,name=char=>char.name,voiceAddressText=(_,en)=>en;
-    const track={title:'Sample',artist:'Test',originalId:'8'},musicCardSong=track=>({...track});
+    const track={title:'Sample',artist:'Test',originalId:'8'};
     const musicApp={invalidateLikes(){}},chatJobs=new Map(),likeUpdates=new Set(),state={messages:[]};
-    let likedSongs,writes=0,checks=0,liked=false;
+    let writes=0,checks=0,liked=false;
     const hasMusicJudgment=()=>false;
     const commitAppToolFields=async(data,guard)=>{guard();await guard.permit();guard();Object.assign(state,data);};
     const musicAPI=async(path,write)=>{
@@ -48,8 +42,10 @@ test('the browser stages a single listening card, checks the active track and ve
       if(!write||path!=='like?id=8&liked=true')throw Error('unexpected request');
       writes++;liked=true;return {liked:true};
     };
-    ${source('async function likeSharedSong(','async function acceptListeningCard(')}
-    ${source('async function saveMusicShare(','async function getNeteaseSong(')}
+    const {saveMusicShare,musicCardSong}=createMusicShare({state,commitAppToolFields});
+    const {registerMusicChatTools,attachListeningChoice}=createListening({phoneDialogs,chatJobs,role,name,
+      voiceAddressText,likeUpdates,musicLibraryApi:{},musicAPI,musicCardSong,hasMusicJudgment},
+      {musicViewApi:{musicApp}});
     globalThis.runMusic=async(tool,args,invalid=false)=>{
       const actions=new Map(),signal=new AbortController().signal;
       const check=()=>{if(invalid)throw Error('track_changed');};
@@ -68,6 +64,7 @@ test('the browser stages a single listening card, checks the active track and ve
       return {outcome:job.actions[0].outcome,receipt,duplicate,writes,checks,reply:replies[0],messages:state.messages};
     };
   })()`});
+  assert.equal(await page.evaluate(()=>typeof globalThis.runMusic),'function');
   const run=(tool,args={},invalid=false)=>page.evaluate(params=>globalThis.runMusic(...params),[tool,args,invalid]);
   const invite=await run('listen_invite',{title:'Sample'});
   assert.equal(invite.receipt.status,'pending_delivery');

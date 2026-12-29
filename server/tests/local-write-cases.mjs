@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {authorizedBodies} from '../dist/upstream.js';
 import {registerGeneration} from './app-tool-usage-cases.mjs';
 import assert from 'node:assert/strict';
@@ -33,14 +34,14 @@ const decide=c=>({approved:true,id:c.id,digest:c.digest});
 const exposure=`
 globalThis.writeProbe={
   async setup({role,tracks,seed}){
-    bookShelf=[{id:'book-a',title:'Reading',charId:role,openedAt:11}];
+    probe.bookShelf=[{id:'book-a',title:'Reading',charId:role,openedAt:11}];
     if(seed)await useBookStore('readwrite',store=>store.put({id:'progress:book-a',
       readingState:{charId:role,anchor:17,discussion:[]}}));
-    musicIndex=0;
-    musicInviteRole=role;
-    sharedMusicQueue=tracks;
+    probe.musicIndex=0;
+    probe.musicInviteRole=role;
+    probe.sharedMusicQueue=tracks;
   },
-  snapshot:localWriteSnapshot,
+  snapshot:probe.localWriteSnapshot,
   vote(){
     const key='xiaoshouji-demo-v1',stored=JSON.parse(localStorage.getItem(key));
     stored.forum.posts.find(p=>p.id==='mine').poll.vote=0;
@@ -48,14 +49,14 @@ globalThis.writeProbe={
     localStorage.setItem(key,JSON.stringify(stored));
   },
   run(event,ref,permission){
-    if(event.writeDigest&&globalThis.directPermit)appToolRequest=(_path,_method,body)=>globalThis.directPermit(body);
-    roleId=ref.roleRef;
-    appToolBinding=ref;
+    if(event.writeDigest&&globalThis.directPermit)probe.appToolRequest=(_path,_method,body)=>globalThis.directPermit(body);
+    route.roleId=ref.roleRef;
+    probe.appToolBinding=ref;
     appToolGranted.set(permission,Date.now()+60000);
-    const handler=appToolHandlers(roleId,ref,()=>true,event.turnId).get(event.toolName);
+    const handler=appToolHandlers(route.roleId,ref,()=>true,event.turnId).get(event.toolName);
     return handler(event.arguments,new AbortController().signal,event);
   },
-  ready:()=>!outstandingSaves&&!pendingStateSave
+  ready:()=>!pageWrites.outstandingSaves&&!pageWrites.pendingStateSave
 };
 `;
 
@@ -308,8 +309,8 @@ export function registerWriteTests({fixture,fixtureSeed,root,bridge,bootstrap,re
       if(['/storage/legacy-store.js','/storage/snapshot.js'].includes(url.pathname))
         return route.fulfill({path:fileURLToPath(new URL('../..'+url.pathname,import.meta.url)),contentType:'text/javascript'});
       if(url.pathname==='/snow-phone'){
-        const response=await route.fetch(),marker='async function changeAppToolPermission(input){';
-        return route.fulfill({response,body:(await response.text()).replace(marker,exposure+marker)});
+        const response=await route.fetch();
+        return route.fulfill({response,body:probePhone(await response.text(),exposure)});
       }
       return route.continue();
     });

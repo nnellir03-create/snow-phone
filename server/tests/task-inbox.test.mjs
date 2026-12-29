@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {after,before,test} from 'node:test';
 import {chromium} from 'playwright';
 import {taskInbox} from '../src/core/task-inbox.ts';
@@ -264,4 +265,23 @@ test('a new result does not replace the open detail or acknowledge a different t
   assert.match(await panel.innerText(),/Read this second/);
   await confirm();
   assert.deepEqual(await answers(),[true,true]);
+});
+
+test('the isolated inbox keeps its own frosted toggle and dialog with a solid fallback',async t=>{
+  const {add,toggle,panel,page}=await setup(t);
+  for(const css of ['base','overrides']){
+    await page.addStyleTag({content:readFileSync(new URL('../../frontend/'+css+'.css',import.meta.url),'utf8')});
+  }
+  await add(root+'probe',{localStatus:200});
+  await toggle.click();
+  for(const el of [toggle,panel]){
+    const styles=await el.evaluate(node=>{
+      const css=globalThis.getComputedStyle(node);
+      return [css.backdropFilter,css.backgroundColor];
+    });
+    assert.match(styles[0],/blur\(12px\)/);
+    assert.match(styles[1],/^rgba/);
+  }
+  await page.emulateMedia({forcedColors:'active'});
+  assert.equal(await panel.evaluate(node=>globalThis.getComputedStyle(node).backdropFilter),'none');
 });

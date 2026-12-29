@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {appSource} from './app-source.mjs';
 import {chromium} from 'playwright';
 import {calendarRole,trial,range,sample} from './calendar-trial.mjs';
 import {CalendarTrialRepository} from '../dist/core/app-tool-executor.js';
@@ -37,11 +37,6 @@ test('F304C rejects stale snapshots and invalid arguments before reading',async 
 test('F304C field equality against original page calendar projection',async t=>{
   const repo=await trial(),browser=await chromium.launch();
   t.after(async()=>{await browser.close();repo.close();});
-  const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-  const section=(a,b)=>{const start=html.indexOf(a),end=html.indexOf(b,start);assert.ok(start>=0&&end>start);return html.slice(start,end);};
-  const js=section('const localDay=', '\n')+section('const calendarRepeats=', 'function calendarEntries(')+
-    section('function appToolText(', 'async function sharedNotesForTurn(')+
-    'globalThis.readRange=(events,id,args)=>readCalendarForTool(events,id,args,new Date(),false);';
   const before=repo.life.read(calendarRole,'calendar');
   const rows=before.collections.calendar.map(row=>({...row.payload,id:row.id,role:row.role??''}));
   const ticket=repo.pin(calendarRole);
@@ -51,7 +46,16 @@ test('F304C field equality against original page calendar projection',async t=>{
     {startDate:'2028-03-01',endDate:'2028-03-31'},{startDate:'2028-11-01',endDate:'2028-11-30'}];
   for(const timezoneId of ['Asia/Hong_Kong','UTC','America/New_York']){
     const page=await browser.newPage({timezoneId});
-    await page.addScriptTag({content:js});
+    for(const name of ['catalog','clock','localization','ui','calendar','app-reads']){
+      await page.addScriptTag({content:appSource(name)});
+    }
+    await page.addScriptTag({content:`{
+      const {localDay}=createUi({state:{settings:{}}});
+      const {calendarMonthEvents}=createCalendar({localDay});
+      const {readCalendarForTool}=createAppReads({localDay,calendarMonthEvents});
+      globalThis.readRange=(events,id,args)=>readCalendarForTool(events,id,args,new Date(),false);
+    }`});
+    assert.equal(await page.evaluate(()=>typeof globalThis.readRange),'function');
     for(const args of cases){
       const expected=await page.evaluate(({rows,id,args})=>globalThis.readRange(rows,id,args),{rows,id:calendarRole,args});
       const actual=ticket.execute(args);

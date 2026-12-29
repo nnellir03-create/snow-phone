@@ -12,6 +12,7 @@ import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
+import {phoneScripts,httpPhonePage} from '../snow-phone-music.cjs';
 import {accountClient} from '../server/dist/core/account-page.js';
 
 import {account,origin,routeAccount} from '../server/tests/web-account-fixture.mjs';
@@ -29,7 +30,19 @@ const clients=['snowphone/00-base','94c2b42',extra,control,candidate].filter(Boo
   for(const [,name] of html.matchAll(/(?:src|href)="((?:frontend|storage|ai)\/[a-z0-9-]+\.(?:css|js))"/g)){
     assets.set('/'+name,read(name).replace('/*private-origin*/false','location.origin==='+JSON.stringify(origin)));
   }
-  return {version,html:trace?traceArchive(html):html,assets};
+  const history='/frontend/chat-history.js';
+  if(trace&&assets.has(history))assets.set(history,traceArchive(assets.get(history)));
+  // Keep historical clients on their own asset lists. The working client uses
+  // exactly the HTTP page and group boundaries the account entry serves.
+  if(version==='working'){
+    for(const [url,files] of phoneScripts){
+      const modules=files.map(file=>assets.get('/'+file));
+      assert.ok(modules.every(Boolean),url);
+      assets.set(url,modules.join('\n;\n'));
+    }
+    return {version,html:httpPhonePage(html.replaceAll('\r\n','\n')),assets};
+  }
+  return {version,html:trace&&!assets.has(history)?traceArchive(html):html,assets};
 });
 
 function scenario(total){

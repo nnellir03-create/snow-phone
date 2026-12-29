@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {routeGateway} from './gateway-route.mjs';
 import {pluginChecks} from './plugin-ui.mjs';
 import {pushFixture,notificationChecks} from './notification-ui.mjs';
@@ -51,8 +52,8 @@ test('mobile signup, refresh, settings, device logout and email reset',async t=>
     if(result.status>=400&&result.status!==401)errors.push([url.pathname,result.status]);
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
-    if(requestInfo.isNavigationRequest())result.body=Buffer.from(result.body.toString().replace('async function save(avatarUpdate){',
-      'globalThis.testPage={state,save,media:legacyStore.media,voiceBlob,saveMessageVoice,toggleCoupleMessage,refreshCharacterDaily,refreshPlannedDesktopNote,chat:id=>go("chat",id),mockDaily:fn=>{requestGlobalText=fn}};async function save(avatarUpdate){'));
+    if(requestInfo.isNavigationRequest())result.body=Buffer.from(probePhone(result.body.toString(),
+      'globalThis.testPage={state,save,media:legacyStore.media,voiceBlob,saveMessageVoice,toggleCoupleMessage,refreshCharacterDaily,refreshPlannedDesktopNote,chat:id=>go("chat",id),mockDaily:fn=>{probe.requestGlobalText=fn}};'));
     await route.fulfill(result);
   });
   const page=await context.newPage();

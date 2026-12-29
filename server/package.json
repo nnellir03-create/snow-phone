@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@ai-sdk/provider": "4.0.42",
+    "@node-rs/jieba": "2.0.4",
     "acorn": "8.19.2",
     "ai": "7.1.10",
     "fastify": "5.12.8",

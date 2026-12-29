@@ -1,18 +1,15 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {phoneFactory} from './schedule-fixture.mjs';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {runInNewContext} from 'node:vm';
 import {chromium} from 'playwright';
 import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import {BrowserToolBridge} from '../dist/core/browser-tool-bridge.js';
 import {account,origin,routeAccount} from './web-account-fixture.mjs';
-
-const html=readFileSync(new URL('../../小手机.html',import.meta.url),'utf8');
-const fragment=(from,to)=>html.slice(html.indexOf(from),html.indexOf(to,html.indexOf(from)));
 
 test('onlyPending counts only future unnotified gifts from this role',async()=>{
   const turnId=randomUUID(),now=Date.now();
@@ -23,11 +20,11 @@ test('onlyPending counts only future unnotified gifts from this role',async()=>{
   const ctx={state,roleId:'a',page:'chat',document:{hidden:false},outstandingSaves:0,pendingStateSave:false,
     saveVersion:1,legacyStore:{},voiceAddressText:zh=>zh,declinesSpending:()=>false,
     commitAppToolFields:async fields=>Object.assign(state,fields)};
-  runInNewContext(fragment('const shopStages=','function shopRefresh(')+
-    fragment('function uniqueNamedGift(','async function shopPlaceOrder('),ctx);
+  const shop=phoneFactory('shopping',ctx)({state,route:ctx,view:new EventTarget()});
+  const tools=phoneFactory('gift-tools',ctx)({...ctx,...shop,route:ctx,pageWrites:ctx});
   const actions=new Map(),guard=()=>{};
   guard.permit=async()=>{};
-  ctx.registerShopNoteTools(actions,'a',turnId);
+  tools.registerShopNoteTools(actions,'a',turnId);
   const expedite=()=>actions.get('expedite_shopping_gift')[1]({onlyPending:true},AbortSignal.timeout(2000),guard);
   assert.equal((await expedite()).status,'ok');
   assert.equal(state.messages.at(-1).shopOrderId,'future');
@@ -36,25 +33,20 @@ test('onlyPending counts only future unnotified gifts from this role',async()=>{
 });
 
 test('garden receipt confirms the saved daily reward as well as the turn',async()=>{
-  const now=Date.parse('2026-06-01T12:00Z'),plant={species:'lemon',started:now-1000,slot:0,health:80,care:2,done:''};
-  const state={couples:{a:{acceptedAt:1,garden:{active:plant}}}};
-  const ctx={state,saveVersion:1,document:{hidden:false},Date:class extends Date{static now(){return now;}},
-    structuredClone,localDay:date=>date.toISOString().slice(0,10),
-    commitAppToolFields:async fields=>{ctx.saved=structuredClone(fields.couples.a);},
-    savedCouple:()=>ctx.saved};
-  runInNewContext(fragment('async function commitPrivateAction(','const appToolReads=')+
-    fragment('const gardenTasks=','const gardenText=')+fragment('function tendGarden(','function gardenArt(')+
-    fragment('function gardenDailyTasks(','function readGardenTasks(')+fragment('function recordGardenCare(','function gardenPlant('),ctx);
-  const daily=ctx.gardenDailyTasks(now).find(item=>item.task!=='prune');
-  for(let i=0;i<64&&ctx.gardenNeed(plant)!==daily.task;i++)plant.started--;
-  assert.equal(ctx.gardenNeed(plant),daily.task);
-  state.couples.a.garden.careHistory=Array.from({length:daily.goal-1},()=>({task:daily.task,at:now-1000,who:'user'}));
-  const guard=()=>{};
-  guard.gardenTurn=randomUUID();
-  const tend=()=>ctx.commitPrivateAction('a','tend_shared_plant',{task:daily.task},guard);
-  assert.equal((await tend()).care,4);
-  ctx.savedCouple=()=>{ctx.saved.garden.active.care--;return ctx.saved;};
-  await assert.rejects(tend(),/tool_state_conflict/);
+  const plants=phoneFactory('dream-plants',{})();
+  const day='2026-06-01',at=Date.parse(day+'T12:00Z'),id=randomUUID();
+  const garden={dream:{active:{species:'pinkrose',started:at-1000,days:[{day,user:{task:'sun',at:at-1}}]}}};
+  const visit={id,actions:['care'],day,at,task:'water',note:'A quiet morning.'};
+  assert.equal(plants.care(garden,garden.dream.active,'char',visit.task,day,at),true);
+  garden.dream.lastVisit=id;
+  const saved=structuredClone(garden);
+  assert.equal(saved.dream.lastVisit,id);
+  assert.deepEqual(saved.dream.active.days[0].char,{task:'water',at});
+  assert.equal(plants.shards(saved.dream).balance,1);
+  assert.equal(plants.care(garden,garden.dream.active,'char','dust',day,at+1),false);
+  assert.deepEqual(structuredClone(garden),saved);
+  delete saved.dream.active.days[0].char;
+  assert.equal(plants.shards(saved.dream).balance,0);
 });
 
 test('confirmed page tools preserve sparse account settings and the original post',async t=>{
@@ -81,20 +73,20 @@ test('confirmed page tools preserve sparse account settings and the original pos
   for(const scope of ['theme.change','moments.user.reply'])grants.allow('a',scope);
   browser=await chromium.launch();
   const context=await browser.newContext({serviceWorkers:'block'});
-  channel=await routeAccount(context,target.socketPath,undefined,source=>source.replace('async function save(avatarUpdate){',`
+  channel=await routeAccount(context,target.socketPath,undefined,source=>probePhone(source,`
     globalThis.openTools=async turnId=>{
       go('chat','a');
       await restoreAppToolBinding('a',true);
-      const handlers=appToolHandlers('a',appToolBinding,()=>true,turnId);
+      const handlers=appToolHandlers('a',probe.appToolBinding,()=>true,turnId);
       globalThis.receiveTool=async event=>{
         const {connectionId,operationId,turnId,attemptId,toolCallId,permissionRevision}=event;
         const value=await handlers.get(event.toolName)(event.arguments,AbortSignal.timeout(8000),event);
-        await appToolRequest('/bridge/results','POST',{connectionId,operationId,turnId,attemptId,
+        await probe.appToolRequest('/bridge/results','POST',{connectionId,operationId,turnId,attemptId,
           toolCallId,permissionRevision,result:{status:'success',value}});
       };
-      await appToolRequest('/bridge/connections','POST',appToolBinding);
+      await probe.appToolRequest('/bridge/connections','POST',probe.appToolBinding);
     };
-    async function save(avatarUpdate){`));
+    `));
   const page=await context.newPage(),writes=[];
   let turnId;
   page.on('request',request=>{

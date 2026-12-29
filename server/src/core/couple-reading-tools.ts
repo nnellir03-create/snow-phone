@@ -4,7 +4,23 @@ const empty=z.strictObject({});
 const saved=z.strictObject({status:z.literal('ok')});
 const unavailable=z.strictObject({status:z.literal('unavailable')});
 export const shortText=z.string().trim().min(1).max(400).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u);
-export const species=z.enum(['lemon','rose','begonia','monstera','lavender','orchid','fern','jasmine','gardenia']);
+export const dreamSpecies=z.enum(['pinkrose','lilybell','sweetpea','cosmos','ranunculus','forgetmenot',
+  'hydrangea','tulip','alyssum','pansy','fuchsia','muscari','delphinium','daffodil','peony','anemone','camellia','poppy']);
+export const seedNames={
+  pinkrose:'blush rose',lilybell:'lily of the valley',sweetpea:'sweet pea',cosmos:'white cosmos',
+  ranunculus:'apricot ranunculus',forgetmenot:'forget-me-not',hydrangea:'blue hydrangea',tulip:'pink tulip',
+  alyssum:'sweet alyssum',pansy:'pansy',fuchsia:'fuchsia',muscari:'grape hyacinth',delphinium:'delphinium',
+  daffodil:'daffodil',peony:'pink peony',anemone:'Japanese anemone',camellia:'white camellia',poppy:'Iceland poppy'
+} satisfies Record<z.infer<typeof dreamSpecies>,string>;
+
+export const legacySpecies=z.enum(['lemon','rose','begonia','monstera','lavender','orchid','fern','jasmine','gardenia']);
+export const species=z.enum([...legacySpecies.options,...dreamSpecies.options]);
+const contribution=z.object({task:z.enum(['water','sun','dust','prune']),at:z.int().nonnegative()});
+export const dreamPlant=z.object({
+  species:dreamSpecies,started:z.int().nonnegative(),
+  days:z.array(z.object({day:z.iso.date(),user:contribution.optional(),char:contribution.optional()})
+    .refine(row=>!!(row.user||row.char))).max(7).refine(rows=>new Set(rows.map(row=>row.day)).size===rows.length)
+});
 const total=z.int().nonnegative();
 
 export const coupleReadingTools=[
@@ -21,7 +37,7 @@ export const coupleReadingTools=[
   {name:'read_garden_journal',permission:'garden.read',pack:'garden',risk:2,
     description:'Check harvest counts and which plants still need a character comment. This does not expose pictures or user notes.',
     input:empty,output:z.union([unavailable,z.strictObject({status:z.literal('ok'),plants:z.array(
-      z.strictObject({species,count:z.int().positive(),canComment:z.boolean()})).max(9)})])},
+      z.strictObject({species,count:z.int().positive(),canComment:z.boolean()})).max(species.options.length)})])},
   {name:'comment_garden_harvest',permission:'garden.read',pack:'garden',risk:3,
     description:'Leave one missing character comment after checking the saved harvest journal. Never replace an existing comment or generate an image.',
     input:z.strictObject({species:species.describe('Choose a plant whose journal allows a comment.'),

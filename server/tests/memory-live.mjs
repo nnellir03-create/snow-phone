@@ -1,3 +1,4 @@
+import {probePhone} from '../../tests/phone-fixture.cjs';
 import {oncePhoneDialog} from '../../tests/phone-dialogs.cjs';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -9,6 +10,7 @@ import {test} from 'node:test';
 import {chromium} from 'playwright';
 import snapshot from '../../storage/snapshot.js';
 import {createCore} from '../dist/core/app.js';
+import {memoryPromptsV1} from '../dist/prompts.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {importCandidate} from '../dist/business/migration-audit.js';
@@ -42,7 +44,7 @@ async function setup(t,state,{imported=[],offline=false,unconfigured=false,extra
           sections:[{column:columns[0],text:'Synthetic phase update',sources:[messages[0].id]}],events:[]
         })}}],usage:{prompt_tokens:21,completion_tokens:7,total_tokens:28}});
       }
-      if(body.messages[0].content.startsWith('Read the saved messages')){
+      if(body.messages[0].content.startsWith(memoryPromptsV1.extract)){
         const {messages}=JSON.parse(body.messages[1].content);
         return Response.json({choices:[{message:{content:JSON.stringify([{content:extract(messages),title:'周末计划',
           domain:'event',importance:6,sources:[messages[0].id]}])}}]});
@@ -67,8 +69,8 @@ async function setup(t,state,{imported=[],offline=false,unconfigured=false,extra
     if(new URL(route.request().url()).origin!==origin)return route.abort();
     if(!route.request().isNavigationRequest())return route.continue();
     const res=await route.fetch();
-    const html=(await res.text()).replace('async function save(avatarUpdate){',
-      'globalThis.fixture={state,save,go,get memoryPreview(){return memoryPreview}};async function save(avatarUpdate){');
+    const html=probePhone((await res.text()),
+      'globalThis.fixture={state,save,go,get memoryPreview(){return memoryPreview}};');
     await route.fulfill({response:res,body:html});
   });
   await page.goto(origin);
@@ -121,7 +123,7 @@ test('same-origin SQLite page, per-role bindings, private chat and OB',async t=>
   const accepted=await invoke('Beta',{action:'approve',job:job.job});
   assert.deepEqual(accepted.items.map(i=>i.text),['Beta event']);
   await invoke('Beta',{action:'run'});
-  const extractions=requests.filter(r=>r.messages[0].content.startsWith('Read the saved messages'));
+  const extractions=requests.filter(r=>r.messages[0].content.startsWith(memoryPromptsV1.extract));
   assert.equal(extractions.length,1);
   assert.ok(!JSON.stringify(extractions).includes('xyzzylarch'));
   assert.deepEqual(errors,[]);
@@ -333,7 +335,7 @@ test('three characters, automatic batch, real turn, nested settings and actual U
     assert.deepEqual((await view(role)).logs.find(l=>l.type==='recall').injected,[]);
     assert.ok(!JSON.stringify(requests.at(-1)).includes(plan(words[role])));
   }
-  assert.equal(requests.filter(r=>r.messages[0].content.startsWith('Read the saved messages')).length,3);
+  assert.equal(requests.filter(r=>r.messages[0].content.startsWith(memoryPromptsV1.extract)).length,3);
   assert.deepEqual(errors,[]);
 });
 
@@ -750,7 +752,7 @@ test('Phone model choices route extraction and summaries independently and prese
   await invoke('Alpha',{action:'summarize'});
   await invoke('Alpha',{action:'run'});
   assert.equal(requests.find(r=>r.messages[0].content.startsWith('Summarize a new phase'))?.model,'summary-test');
-  assert.equal(requests.find(r=>r.messages[0].content.startsWith('Read the saved messages'))?.model,'organize-test');
+  assert.equal(requests.find(r=>r.messages[0].content.startsWith(memoryPromptsV1.extract))?.model,'organize-test');
   await page.evaluate(()=>globalThis.fixture.go('textModel'));
   await page.selectOption('[data-memory-model=organize]','default');
   await page.selectOption('[data-memory-model=summary]','default');
@@ -905,7 +907,7 @@ test('History preview makes no call, rules stay in the data field, and a confirm
   await hit('catSaveRules');await hit('rebuild');
   await hit('catPreview');
   await page.locator('[data-mem=catStart]').waitFor();
-  const calls=()=>requests.filter(r=>r.messages[0].content.startsWith('Read the saved messages'));
+  const calls=()=>requests.filter(r=>r.messages[0].content.startsWith(memoryPromptsV1.extract));
   assert.equal(calls().length,0);
   await shot(page,'15D-history');
   await hit('catStart');
@@ -1105,7 +1107,7 @@ for(const history of [undefined,0])test('imported history stays searchable and a
   assert.ok(!JSON.stringify(view.logs).includes('archivedskylark'));
   await invoke('Alpha',{action:'settings',value:{...view.settings,organize:true,review:true}});
   await invoke('Alpha',{action:'run'});
-  const extraction=requests.filter(r=>r.messages[0].content.startsWith('Read the saved messages'));
+  const extraction=requests.filter(r=>r.messages[0].content.startsWith(memoryPromptsV1.extract));
   assert.equal(extraction.length,1);
   assert.ok(JSON.stringify(extraction).includes('new question'));
   assert.ok(!JSON.stringify(extraction).includes('archivedskylark'));
@@ -1178,7 +1180,7 @@ for(const mode of ['bound','retyped','optional','latebind']){
         assert.equal(repo.db.isTransaction,false);
         const messages=JSON.parse(req.body).messages;
         let result;
-        if(messages[0].content.startsWith('Read the saved messages')){
+        if(messages[0].content.startsWith(memoryPromptsV1.extract)){
           const items=JSON.parse(messages[1].content).messages;batch.push(...items);
           result=items.map(m=>({content:m.text,title:'Example',importance:6,domain:'event',sources:[m.id]}));
         }else if(messages[0].content.startsWith('Reply in character.')){

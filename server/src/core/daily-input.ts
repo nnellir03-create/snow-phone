@@ -79,6 +79,18 @@ export function activeSchedule(db:DatabaseSync,role:string,zone:string,now:numbe
   if(life?.day===today)return life.activity;
 }
 
+// Only explicit labels in the current period affect availability. Keep the
+// original activity intact for the schedule and any authorized app reads.
+export function scheduleInfluence(activity?:string){
+  if(!activity)return;
+  const label=activity.normalize('NFKC').trim().replace(/[.。!]$/u,'').toLowerCase();
+  if(/[?？]|\b(?:maybe|might|or|not|if|cancelled|canceled|unsure)\b/u.test(label))return;
+  if(/^(?:sleep(?:ing)?|asleep|nap(?:ping)?|(?:正在)?(?:睡[觉覺]|睡眠|午睡|熟睡|仮眠)中?|就寝中|수면 중|낮잠)$/u.test(label))return .12;
+  if(/^(?:(?:in a )?meeting|in class|(?:正在)?(?:[开開][会會]|上[课課]|[会會]議|会议|授業)中?|회의 중|수업 중)$/u.test(label))return .3;
+  if(/^(?:work(?:ing)?|working on [\p{L} '’-]+|study(?:ing)?|(?:正在)?(?:工作|学[习習]|學習|勉強|仕事)中?|근무 중|공부 중)$/u.test(label))return .65;
+  if(/^(?:break|on a break|relax(?:ing)?|free time|(?:正在)?(?:休息|自由活[动動]|休憩)中?|休み|휴식 중|자유 시간)$/u.test(label))return 1.2;
+}
+
 // Project a saved schedule at one instant. This is safe to run without a page or model.
 export function roleLifeAt(schedule:{day?:unknown;text?:unknown}|undefined,zone:string,now:number,clock?:AccountLifeClock){
   if(!schedule||typeof schedule.text!=='string'||!validSchedule(schedule.text))return;
@@ -131,11 +143,17 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
     personality:char.personality,relation:char.relation,prompt:char.prompt,background:char.bs,
     foodLikes:char.foodLikes,foodDislikes:char.foodDislikes,foodReview:char.foodReview},20000);
   const responseLanguage=languages.get(String(settings.language));
+  const clock=kind==='schedule'&&settings.behavior2===true?localClock(zone):undefined;
+  const hm=({hour,minute}:{hour:number;minute:number})=>
+    String(hour).padStart(2,'0')+':'+String(minute%60).padStart(2,'0');
+  const latest=clock?.(items[0]!.at);
   const input=textInput.parse({current:{text:'Write the character’s '+kind+' for the supplied day.'},persona,
     history:items.reverse().map(i=>({role:i.author==='user'?'user':'assistant',text:i.text})),
-    app:{day,...responseLanguage?{responseLanguage}:{}}});
+    app:{day,...responseLanguage?{responseLanguage}:{},...latest&&{lastMessageAt:latest.day+' '+hm(latest)}}});
   const revision=kind==='schedule'?Number(existing?.revision??0):0;
   const fingerprint=createHash('sha256').update(JSON.stringify([role,row.revision,grant,zone,kind,revision,items,input])).digest('hex');
+  // A minute boundary during generation must not invalidate an otherwise unchanged day.
+  if(clock)input.app!.localTime=hm(clock(now));
   return {input,day,revision,fingerprint};
 }
 

@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail,ServiceError} from '../contracts.ts';
+import {abortable} from '../upstream.ts';
 import {estimateText,memoryRoom} from '../context.ts';
 import {memoryPromptsV1,privateMemoryV1} from '../prompts.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
@@ -9,6 +10,7 @@ import type {TurnReads} from '../core/workflow-reads.ts';
 import {domains} from './jobs.ts';
 import {automaticMemoryBoundary,notePrivacyBoundary} from '../core/tool-selection.ts';
 import {hash,type Bucket,type OBAdapter} from './ob.ts';
+import {currentFiles,qualifierMatch} from './vault-index.ts';
 import {readRoleLetters,writeRoleLetter} from './role-letters.ts';
 import {locked,materialSource} from './catalog.ts';
 import type {MemoryService,memoryTurn} from './service.ts';
@@ -103,21 +105,26 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   let clock:MidtermInput|undefined,usedTime=false;
   const snapshots=new Map<string,Snapshot>();
   const delivered=new Set<string>();
+  // Only an exact readback of this turn's own write may replace its old file
+  // digest. Source permissions and every other piece of evidence stay live.
+  let readback:Bucket|undefined;
   const verify=()=>{
     const current=writer.source(role,message);
     if(service.current(owner,binding)!==role||!current||current.revision!==source.revision||current.text!==source.text||
        current.author!=='user'||!writer.db.prepare('SELECT 1 FROM messages WHERE role_id=? AND id=? AND turn_id=?').get(role,message,turn))
       return fail(403,'memory_source_invalid');
     if(revision!==service.revision(role)||!isDeepStrictEqual(policy,writer.permissions(role))||
-      service.modelRows(role,[...evidence.values()]).length!==evidence.size)return fail(403,'memory_stale');
+      !currentFiles(evidence.values(),readback)||service.modelRows(role,[...evidence.values()]).length!==evidence.size)return fail(403,'memory_stale');
     midterm?.verify();
     if(usedTime&&clock?.timeAllowed?.()===false)return fail(403,'memory_stale');
   };
-  const track=(rows:Bucket[],cost:number,refs:ReadonlyMap<string,string>,prior?:MidtermRead,input?:MidtermInput)=>{
+  let preloadDeadline:AbortSignal|undefined;
+  const track=(rows:Bucket[],cost:number,refs:ReadonlyMap<string,string>,prior?:MidtermRead,input?:MidtermInput,deadline?:AbortSignal)=>{
+    preloadDeadline=deadline;
     clock=input;
     if(prior){midterm=prior;tokens+=prior.tokens;count+=prior.texts.length;}
     for(const row of rows){
-      evidence.set(row.id,row);
+      if(!evidence.has(row.id))evidence.set(row.id,row);
       delivered.add(row.content);
       const ref=refs.get(row.id);
       if(ref)references.set(ref,row);
@@ -156,7 +163,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     const used=items.map(item=>{
       const row=rows[candidates.indexOf(item)];
       if(item.ref)references.set(item.ref,row);
-      evidence.set(row.id,row);
+      if(!evidence.has(row.id))evidence.set(row.id,row);
       delivered.add(row.content);
       return row;
     });
@@ -187,8 +194,8 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       size=bytes;
       used.push(hit.row);
       delivered.add(hit.row.content);
-      if(hit.anchor)evidence.set(hit.anchor.id,hit.anchor);
-      evidence.set(hit.row.id,hit.row);
+      if(hit.anchor&&!evidence.has(hit.anchor.id))evidence.set(hit.anchor.id,hit.anchor);
+      if(!evidence.has(hit.row.id))evidence.set(hit.row.id,hit.row);
     }
     if(!items.length)return {status:'unavailable',items:[]};
     if(filters.startTime||filters.endTime)usedTime=true;
@@ -203,12 +210,16 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       const {items}=select(await readRoleLetters(ob,String(args.query),check),projection);
       return {status:items.length?'found':'unavailable',items};
     }
+    // Quoting a shorter topic must not drop a date or label from the question.
+    const qualifies=projection&&qualifierMatch(statement);
+    const matching=(rows:Bucket[])=>qualifies?rows.filter(row=>qualifies(row)):rows;
     if(name==='recall_character_memory'){
-      const rows=await ob.search(String(args.query),'manual',check);
+      const rows=projection&&writer.manager.indexed?
+        (await ob.indexed(check)).index.search(String(args.query),false):await ob.search(String(args.query),'manual',check);
       check();
-      return memories(service.modelRows(role,[...rows,...service.library(role,String(args.query))]),projection);
+      return memories(matching(service.modelRows(role,[...rows,...service.library(role,String(args.query))])),projection);
     }
-    const rows=service.modelRows(role,await ob.list(check));
+    const rows=matching(service.modelRows(role,await ob.list(check)));
     check();
     const byId=new Map(rows.map(row=>[row.id,row]));
     if(name==='breathe_character_memory'){
@@ -231,7 +242,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     const {items}=select(candidates.map(c=>c.item),projection);
     // A concept also discloses information from its supporting memories.
     for(const {item,shared} of candidates)if(items.includes(item)){
-      for(const id of shared)evidence.set(id,byId.get(id)!);
+      for(const id of shared)if(!evidence.has(id))evidence.set(id,byId.get(id)!);
     }
     return {status:items.length?'found':'unavailable',items};
   }
@@ -239,7 +250,10 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     const loaded:string[]=[];
     if(!canRead)return loaded;
     const check=()=>{signal.throwIfAborted();guard();verify()};
+    const active=preloadDeadline?AbortSignal.any([signal,preloadDeadline]):signal;
+    const permitted=()=>{active.throwIfAborted();check()};
     for(const {name,args} of extraReads(statement)){
+      if(active.aborted){check();break}
       if(!reads.has(name)||!has(name)||!tools[name].safeParse(args).success)continue;
       const render=(items:object[])=>memoryPromptsV1.recall+'\n'+JSON.stringify({tool:name,items});
       const room=Math.min(memoryRoom(context),policy.value.budget-tokens);
@@ -252,7 +266,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       }
       // Optional reads share the same local executor, evidence checks, item
       // limit and memory budget as the recall already in this request.
-      const result=await writer.manager.run(role,attempt,ob=>read(ob,name,args,check,{room,render}))
+      const result=await abortable(writer.manager.run(role,attempt,ob=>read(ob,name,args,permitted,{room,render})),active)
         .catch(error=>{
           if(error instanceof ServiceError&&error.status===403)throw error;
           return undefined;
@@ -288,11 +302,12 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
         await ob.update(row.id,{dont_surface:1},dispatch);
       }
       else await ob.anchor(row.id,anchored,dispatch);
-      check();
       const updated=await ob.get(row.id);
+      const expected=anchored===undefined?{...row,hidden:true}:{...row,anchor:anchored};
+      if(!updated||!isDeepStrictEqual(updated,expected))return unavailable;
+      readback=updated;
       check();
-      if(!updated||updated.archived||writer.clearance(role,updated)!=='native'||
-        (anchored===undefined?!updated.hidden:updated.hidden||updated.anchor!==anchored))return unavailable;
+      if(writer.clearance(role,updated)!=='native')return unavailable;
       pending=false;
       return {status:anchored===undefined?'forgotten':anchored?'anchored':'released'};
     }finally{
@@ -335,7 +350,8 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
         }else if('content' in args){
           const domain=domains.find(d=>d===('domain' in args?args.domain:previous?.domain[0]));
           if(!domain)return unavailable;
-          const result=await writer.rememberFromChat(role,turn,message,{title:args.title,content:args.content,domain},check,previous);
+          const result=await writer.rememberFromChat(role,turn,message,{title:args.title,content:args.content,domain},check,previous,
+            row=>{readback=row});
           value={status:result.status};
         }else if(previous){
           const anchored=name==='anchor_character_memory'?tools.anchor_character_memory.parse(args).anchored:undefined;
@@ -350,7 +366,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     }catch(error){
       if(error instanceof ServiceError&&error.status===403)throw error;
       value=unavailable;
-    }
+    }finally{readback=undefined}
     check();
     return value;
   }

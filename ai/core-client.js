@@ -1,6 +1,6 @@
 (() => {
   let csrf,businessGeneration;
-  let openingSettings;
+  let openingSettings,sessionLease;
   const prefix = '/api/v1/b2';
   const localPage = () => location.protocol === 'http:' && location.hostname === '127.0.0.1';
   function requestError(detail, fallback, requestId) {
@@ -47,15 +47,25 @@
     return response;
   }
   async function openSession(original){
-    openingSettings??=fetch(prefix+'/settings-session',{
-      // WebKit otherwise sends an opaque Origin under the page's no-referrer policy.
-      // Keep the same-origin checks and omit the current page path and query.
-      method:'POST',mode:'same-origin',redirect:'error',referrer:'/',referrerPolicy:'same-origin',
-      headers:{'X-Snow-Phone-Settings':'1'}
-    }).then(async response=>{
+    if(openingSettings)return openingSettings;
+    const negotiate=async()=>{
+      const started=Date.now();
+      const response=await fetch(prefix+'/settings-session',{
+        // WebKit otherwise sends an opaque Origin under the page's no-referrer policy.
+        // Keep the same-origin checks and omit the current page path and query.
+        method:'POST',mode:'same-origin',redirect:'error',referrer:'/',referrerPolicy:'same-origin',
+        headers:{'X-Snow-Phone-Settings':'1'}
+      });
       if(!response.ok)throw original;
-      csrf=(await response.json()).csrf;
-    }).finally(()=>{openingSettings=undefined;});
+      const session=await response.json();
+      csrf=session.csrf;
+      sessionLease=Number.isFinite(session.expiresIn)?{started,until:started+session.expiresIn*1000}:undefined;
+    };
+    // Two new account tabs share one cookie. Let the second resume the first
+    // session instead of issuing a competing cookie with a different CSRF token.
+    const pending=businessGeneration&&globalThis.navigator?.locks?
+      navigator.locks.request('snow-phone-settings-'+businessGeneration,negotiate):negotiate();
+    openingSettings=pending.finally(()=>{openingSettings=undefined;});
     return openingSettings;
   }
   async function request(path,options={}){
@@ -64,6 +74,14 @@
     if(page)options={...options,signal:page};
     const {method='GET',signal,token,autoConnect=!(businessGeneration&&options.base==='/api/v1/business')}=options;
     if(path==='/session'||token)return send(path,options);
+    // A suspended page can miss the end of its session. Check only when a poll is due.
+    if(businessGeneration&&path==='/timed-work'&&method==='POST'&&autoConnect&&sessionLease){
+      const now=Date.now();
+      if(now>=sessionLease.until||now<sessionLease.started){
+        signal?.throwIfAborted();
+        await openSession(Error('session_required'));
+      }
+    }
     if(method!=='GET'&&!csrf){
       try{csrf=(await (await send('/session',{signal})).json()).csrf;}
       catch(error){
@@ -508,6 +526,7 @@
       const key=ackPrefix(body.generation)+id;
       const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(body)));
       const digest=Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+      if(body.gardenVisit)signal?.throwIfAborted();
       const expected={digest,sequence:body.sequence+1};
       const marker=JSON.stringify(expected);
       const old=localStorage.getItem(key);

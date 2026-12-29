@@ -14,6 +14,7 @@ import {backupLibrary} from '../business/library-backup.ts';
 import {hash} from '../memory/ob.ts';
 import {archiveKey,archiveLimit,seal,unseal,validPath} from './archive-format.ts';
 import {clearInteractions} from './clear-interactions.ts';
+import {wakeFile} from './wake-worker.ts';
 
 const request=z.union([
   z.strictObject({action:z.enum(['export','import','reset'])}),
@@ -181,7 +182,7 @@ export function accountArchives(root:string,origin:string,app:FastifyInstance,id
           const pointer=JSON.parse(readFileSync(join(folder,'business','active.json'),'utf8'));
           if(pointer.generation!==t.generation||identity.identify(req)!==owner)throw Error('Account changed');
           if(t.action!=='export'){
-            const allowed=new Set(['business','memory',models,models+'-wal',models+'-shm','replacement']);
+            const allowed=new Set(['business','memory',models,models+'-wal',models+'-shm','replacement',wakeFile]);
             if((await readdir(folder)).some(name=>!allowed.has(name)))throw Error('Unexpected account files');
           }
           if(t.action==='export'||t.action==='clear'){
@@ -197,6 +198,17 @@ export function accountArchives(root:string,origin:string,app:FastifyInstance,id
               await copyFile(path,dest);
             }
             await prepare(work,next);
+            // A same-account role clear keeps other roles' private schedules and
+            // the independent budget. Neither credentials nor grants are exported.
+            if(t.action==='clear'&&existsSync(join(folder,wakeFile))){
+              await copyFile(join(folder,wakeFile),join(next,wakeFile));
+              const wake=openDatabase('accounts',join(next,wakeFile));
+              try{
+                wake.prepare('DELETE FROM wake_roles WHERE role=?').run(t.role);
+                if(present(wake,'wake_turns'))wake.prepare('DELETE FROM wake_turns WHERE role=?').run(t.role);
+                wake.exec('VACUUM');
+              }finally{wake.close();}
+            }
           }else if(t.action==='reset'){
             const dir=join(next,'business');
             mkdirSync(dir,{recursive:true,mode:0o700});

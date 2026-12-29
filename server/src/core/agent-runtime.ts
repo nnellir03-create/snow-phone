@@ -7,8 +7,9 @@ import {calendar,localClock} from './daily-input.ts';
 import type {Control,WakeHost} from '../business/wake-repository.ts';
 import type {WakeEvents} from '../business/wake-events.ts';
 
-export const sendContact=z.strictObject({decision:z.literal('send'),text:z.string().trim().min(1).max(300)
-  .refine(s=>!/[<>\u0000-\u001f\u007f\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s))});
+export const contactText=(limit:number)=>z.string().trim().min(1).max(limit)
+  .refine(s=>!/[<>\u0000-\u001f\u007f\[\]{}`]|:\/\/|www\.|(?:javascript|data|mailto):/iu.test(s));
+export const sendContact=z.strictObject({decision:z.literal('send'),text:contactText(300)});
 export const skipContact=z.strictObject({decision:z.literal('skip')});
 
 const changeTools={

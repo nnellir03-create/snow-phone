@@ -1,5 +1,15 @@
 # API、设置与用量
 
+账号版的主动联系结果可附带 [头像下的心声](WAKE_V2.md#头像下的心声) `heart: {first, third, at}`，与 `message` 同级。发送和沉默均可携带，`at` 为服务端毫秒时间戳。已有 `POST /api/v1/b2/timed-work` 通过 `hearts` 返回获准角色的 `role`、`natural` 和可选的 `heart`，供重新打开页面和后台同步使用。
+
+账号版[自主唤醒接口与版本校验](WAKE_V2.md#接口与存储)使用同源 `POST /api/v1/b2/wake-v2`。自然节律配置和角色授权分别校验版本，关页运行须另行授权。固定间隔单独保存。`POST /api/v1/b2/timed-work` 对走自然节律的 idle 和 sense 任务标记 `autonomous: true`，仅用于前台调度，执行时服务端重新检查角色授权。
+
+[私聊](../server/src/core/private-chat.ts)的 `board` 允许桌面角色在本轮回复附带一条可选的 `desktopNote`，最多 120 字符。[留言板](../frontend/desktop-notes.js)按设备本地日期合计每天最多两条，同一轮不重复写入。私聊中途刷新后，恢复任务按当前桌面角色和剩余额度保存留言，已满时仍恢复聊天。留言板不提供手动生成入口。新留言没有指定发布时间。旧版已经写好的定时草稿保留。已授权的关页后台仅在上次留言后有新对话时才尝试生成，已有当日留言时跳过。
+
+当前轮的 `chatImages` 最多包含 6 张照片或表情包。同一角色保存期间防止重复发送，分段输入的第七张表情会在加入草稿前被拒绝。浏览器将每张转为静态 JPEG，每项 Base64 最多 240000 字符。需要视觉模型才能理解画面。开启「允许发起 App 功能」后，角色可按名称选择已命名表情包随私聊回复发送，目录最多 64 项。
+
+`POST /api/v1/b2/garden-care` 接收 `role`、`zone` 和当前存档 `head`，仅为已授权的梦境盆栽签发一次性照料回执。网页通过 `gardenVisit` 在 40 秒内提交，服务端复核会话、日期、权限、存档版本和本次操作后应有的整条情侣空间记录。详见[每日照料](DREAM_GARDEN.md#每日照料)。
+
 普通私聊先保留必要指令、当前输入、已选人设和应用信息、明确引用，再给能放下的最近完整一轮（含连续回复和引用索引）、手动记忆及已授权召回留空间。世界书按前端既有顺序选择完整条目，跳过超预算项后继续尝试后项，剩余空间从新到旧加入完整历史。旧客户端只发整段世界书时仍按整段处理。新版请求的 `worldbookLayout` 只传标题和条目的 UTF-16 长度，`worldbookLimited` 标记前端预算排除，均不发送给模型。
 
 诊断中 `estimatedInput` 保留含格式开销的 UTF-8 字节估算，`estimatedTokens` 按每项字节数除以 3 向上取整，与供应商实际用量分开。查看 `selection.history`、`includedTurns` 和 `availableTurns` 可区分关闭、无历史、超限、部分或完整带入。轮数只统计进入组装器的历史窗口。世界书的 `selection.worldbook` 区分未命中、预算不足、部分带入和完整带入。这些诊断不包含条目正文或消息内容。
@@ -7,6 +17,18 @@
 网页 [小手机.html](../小手机.html) 的 settings 和 settingsHub 负责设置入口。请求由 [客户端](../ai/core-client.js) 和 [账号页面桥接](../server/src/core/account-page.ts) 进入 [Fastify](../server/src/core/app.ts)。账号和会话见 [accounts.ts](../server/src/core/accounts.ts)。仅在涉及模型时查[模型规则](MODEL_RULES.md)。
 
 账号版原有「设置」页保留左上角返回键、外观与排版、模型与连接、通用与行为。点右上角菜单打开侧栏。侧栏按顺序提供数据管理、插件、Keys 管理、通知、Token 账单、主题。[插件](PLUGINS.md)支持在线接入、ZIP 与 Operit 工具包导入。[通知](NOTIFICATIONS.md)可按设备选择类型并开启后台推送。账号版仅在侧栏提供「主题」，紧接账单且不加分隔线。单机版仍从原设置页进入。设置和侧栏可跟随系统或手动选白色、黑色，保留强调色和透明度。主题导入留待后续。底部「退出当前账号」只退出当前设备，随后返回原登录页。
+
+### 账号定时请求与会话
+
+`POST /api/v1/b2/settings-session` 在签发和复用会话时都返回 `csrf` 和 `expiresIn`。复用时后者是实际剩余秒数，不延长会话。账号页发现有效期已过或时钟回拨时，在下一次 `POST /api/v1/b2/timed-work` 前先通过原同源入口确认会话。原认证、Origin、CSRF 校验和到期策略保留。
+
+### 梦境花园到访
+
+账号页通过 [账号客户端](../server/src/core/account-page.ts) 向 `POST /api/v1/b2/garden-visit` 提交 `{role,page,zone,head}`。`head` 为当前页面读到的 `{generation,sequence,digest}`，服务端在发起模型请求前比对存档版本。角色必须与当前桌面选择相同。`page` 是本次 HTML 文档的一次性标识，`zone` 使用浏览器的 IANA 时区。请求沿用登录、Origin、CSRF、账号模型队列与设备密钥流程。首个合法请求消耗页面标识，不进入可恢复任务队列。
+
+账号页在主动唤醒和感知联系中可传入 `format`。其中 `limit` 是本轮气泡上限，`texting` 表示短讯风格，`media` 列出已启用的语音和图片，可选的 `stickers` 只含编号和名称。首条消息仍在 `message`，后续文字在 `following`。可选的 `media` 指定气泡编号和媒体类型，图片附场景描述。客户端按普通私聊流程先保存文字，再请求和保存媒体。详见[主动消息](WAKE_V2.md#主动消息与私聊设置)。
+
+[到访处理](../server/src/core/dream-garden.ts) 在无资格、角色忙碌、重复请求、回复截断、留言与动作明显不符或结果作废时返回空对象。成功返回 `id`、`role`、`tool`、`day`、`at`、`started`、`actions`、`note`，以及可选的 `task` 和 `seed`。客户端复核角色、对应花盆与存档后用原页面保存通道一次提交。`PUT /api/v1/business/page` 的 `gardenVisit` 携带本次 `id`，只允许对应角色的一条情侣空间变更。事务再次核对会话、权限、日期、配置和存档版本，过期或冲突拒绝写入。断线、模型错误和保存冲突不重发。详见[到访和存档](DREAM_GARDEN.md#角色到访)。
 
 ### 朋友圈、酒吧和花园上下文
 
@@ -88,6 +110,10 @@ OpenAI 官方 `https://api.openai.com/v1` 的 GPT-6 系列在提供工具或续�
 
 `POST /api/v1/business/memory/action` 沿用已绑定的 `ref` 和严格校验的 `operation`。会话、角色和可读范围来自服务器。请求体上限仍为 128 KiB。管理界面、证据和恢复边界见[记忆管理与历史重整](MEMORY.md#记忆管理与历史重整)。
 
+- 整理记录 `logs[].canSplit` 为真时，可提交 `{action:'splitFailed',job}`。要求当前角色有自动整理权限，任务为已停止自动重试的失败自动批次，至少两条映射、无候选和写入记录。按仍然有效且未被其他任务占用的原消息版本分组，最多两组。用原创建时间、尝试次数和重试时间生成失败任务，原任务改为取消。权限关闭返回 403 `memory_write_disabled`，状态不符返回 409 `memory_job_state`，没有剩余有效来源返回 409 `memory_stale` 并回退。只返回更新后快照，不触发提取。另行提交 `retry` 才执行该批。
+- 阶段总结的 `stage.retryStopped` 表示已连续失败至少三次。此时手动 `summarize` 仅尝试当前批次的前半部分，向上取整。详见[每轮上限与失败恢复](MEMORY.md#每轮上限与失败恢复)。
+
+- [账号旧库记忆](MEMORY.md#编辑和重新授权旧库记忆)在主机清单范围内返回 `legacyRevision`。编辑请求在 `operation` 中与 `item` 同级回传该版本。只有 `canReauthorize: true` 的条目可在用户确认后提交 `{action:'reauthorize',id,legacyRevision}`。仅本地条目可用 `archive` 或 `forget` 加 `value:false` 和版本分别恢复，恢复操作不授予读取权。成功后使用响应快照中的新版本。版本过期返回 409 `memory_stale`，超出范围返回 403 `memory_local_only`，保存授权失败返回 503 `memory_review_failed`。失败时重新加载详情，不自动重试。
 - `save` 手动重存失效来源的同文时重新核验新消息。能独立确认原始内容才在一次事务中隔离旧凭证、保存新凭证、停用依赖旧依据的摘要并完成任务。提交时旧请求和引用失效，返回响应中断也不会令旧引用恢复。提交失败时整组回退，失败任务可按原流程 `retry`。受更正、隐藏、锁定等约束而无法重新确认时，返回 409 `memory_change_unconfirmed`。见[记忆证据](MEMORY.md)。
 - `writeNote`、`attachDocument` 需要请求 UUID。文档创建与换版需显式授权。更新手写记忆用 `reviseNote`，文档使用 `readDocument`、`replaceDocument`、`documentAccess` 或 `removeDocument`，均核对 ID 和版本。删除还要求确认。
 - `label` 只更新提交的目录或标签。`archiveBatch` 用 `archived` 区分归档和恢复。`lockProfile` 只接受本角色有有效依据的档案条目。自定义提取偏好放在现有角色设置中。

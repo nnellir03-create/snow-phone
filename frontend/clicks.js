@@ -1,0 +1,36 @@
+function createClicks({go,closeMenus,clickThread,clickCard,clickWidget,clickAfterDrag,clickForum,clickRole,
+    clickIdentity,clickShortcut,clickNote,clickHabit,clickHome,clickPlayer,clickApp,
+    clickTogether,clickCalendar,clickWallpaper,clickMoment,clickCharacter,clickBackOrOpen,
+    clickExtra,clickInstall,clickJob,clickAppearance,clickAnniversary,clickLike}){
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button'),action=b?.dataset.action;
+  if(clickThread(e)!==false)return;
+  if(clickCard(e,b)!==false)return;
+  if(!e.target.closest('.overflow-menu,#extras,[data-menu],[data-action="extras"]'))closeMenus();
+  if(!b)return;
+  if(clickWidget(e,b)!==false)return;
+  if(clickAfterDrag(b)!==false)return;
+  if(clickForum(b)!==false)return;
+  if(clickRole(b)!==false)return;
+  if(clickIdentity(b,action)!==false)return;
+  if(clickShortcut(b,action)!==false)return;
+  if(clickNote(b,action)!==false)return;
+  if(clickHabit(b)!==false)return;
+  if(clickHome(b,action)!==false)return;
+  if(clickPlayer(b,action)!==false)return;
+  if(clickApp(b)!==false)return;
+  if(clickTogether(b,action)!==false)return;
+  if(clickCalendar(e,b,action)!==false)return;
+  if(clickWallpaper(action)!==false)return;
+  if(clickMoment(e,b,action)!==false)return;
+  if(clickCharacter(b,action)!==false)return;
+  if(clickBackOrOpen(b,action)!==false)return;
+  if(clickExtra(b,action)!==false)return;
+  if(clickInstall(action)!==false)return;
+  if(clickJob(action)!==false)return;
+  if(clickAppearance(b)!==false)return;
+  if(clickAnniversary(b)!==false)return;
+  if(b.dataset.go){go(b.dataset.go,b.dataset.role,b);return;}
+  if(clickLike(b)!==false)return;
+});
+}
