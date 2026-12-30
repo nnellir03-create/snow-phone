@@ -1,7 +1,7 @@
 // Stage the actual reply rows once. Keep the original references for rollback and
 // expose them to playback only after the existing save path confirms this attempt.
 function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQuotes,attachListeningChoice,
-    canInviteTrail,attachToysInvitation,logAction,defaultReactions,hasForegroundTools,
+    canInviteTrail,attachToysInvitation,logAction,savedReactions,hasForegroundTools,
     activityReceipt,charMediaEnabled,uuid,withdrawalNotice,save,saveState,accountMode,
     dailyChange,showIncomingMessage,clearMessageAudio,clearWithdrawnMedia}){
   return function stageReply({id,char,job,result,body,lastVisible,reference,media,allowReaction,withdrawing}){
@@ -50,7 +50,7 @@ function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQ
       if(replies.some(r=>r.amberCard?.type==='invite'))logAction(job,'invite_amber','saved');
       if(result.reply.voiceCall===true)logAction(job,'start_voice_call','selected');
       if(result.reply.avatarAction)logAction(job,'change_character_avatar','done');
-      if(allowReaction&&state.settings.behavior8===true&&defaultReactions.includes(result.reply.reaction))logAction(job,'react_to_message','saved');
+      if(allowReaction&&state.settings.behavior8===true&&savedReactions().includes(result.reply.reaction))logAction(job,'react_to_message','saved');
     }
     if(replies.length&&(job.track||hasForegroundTools()&&media.length||body.personal?.mcp&&job.actions?.length))replies[0].agentActivity=activityReceipt(job,result);
     const action=result.reply.media, mediaMessage=replies[action?.bubbleIndex];
@@ -73,7 +73,7 @@ function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQ
       return notice;
     });
     state.messages.splice(index,0,...replies);
-    if(allowReaction&&state.settings.behavior8===true&&defaultReactions.includes(result.reply.reaction))message.aiReaction=result.reply.reaction;
+    if(allowReaction&&state.settings.behavior8===true&&savedReactions().includes(result.reply.reaction))message.aiReaction=result.reply.reaction;
     const undoNote=lastVisible&&body.board&&desktopNotesApi.post(id,turnId,result.reply.desktopNote);
     const stagedInsights=char.chatInsights,stagedReaction=message.aiReaction;
     function rollback(){

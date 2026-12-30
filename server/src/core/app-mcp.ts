@@ -18,7 +18,10 @@ function selection(name:string,description:string,schema:z.ZodType){
 const empty=z.strictObject({});
 export const voiceInvitation=selection('start_voice_call',prompt.phone,empty);
 export const amberInvitation=selection('invite_amber',prompt.bar,empty);
+const quickEmoji=new RegExp('^(?:\\p{RGI_Emoji}|\\p{Extended_Pictographic}[\\uFE0E\\uFE0F]?|[0-9#*]\\u20E3)$','v');
 export function reactionChoices(reactions?:string){
+  const saved=reactions?.split(' ');
+  if(saved?.length===12)return [...new Set(saved.filter(item=>item.length<=32&&quickEmoji.test(item)))];
   return [...new Set(reactions?.split(' ').filter(emoji=>/^(?:❤️|👍|👎|😂|‼️|❓|🥰|😭|😮|🔥|🎉|✨)$/u.test(emoji)))];
 }
 export function chatSelections(reactions?:string,avatar=false,bar=false):Definitions{
