@@ -1,5 +1,9 @@
 # API、设置与用量
 
+### 私聊最终回复参数
+
+账号私聊的 OpenAI 兼容接口在单独调用 `finish_private_reply` 且参数仅有字符串 `reply` 时，将原文作为一条气泡按原规则校验。此兼容处理不增加请求，不修补带操作的参数。校验失败仍返回 `invalid_tool_arguments`。单次决策的 `modelRounds[].replyIssue` 只报告当轮允许的字段名、未知字段 `unknown` 或组合错误 `combination`，不记录参数值或模型生成的未知键名。见[组合回复测试](../server/tests/combined-reply.test.mjs)。
+
 ### 账号记忆中心
 
 沿用绑定角色的同源 POST `/api/v1/business/memory/action`，导入和撤销仍走原有 transfer 通道。操作均使用合成账号完成本地验证，参见[记忆说明](MEMORY.md)。

@@ -19,7 +19,7 @@ const secret='synthetic-private-field';
 test('recovered chat error explains confirmed writes and pending receipts without exposing tool payloads',async t=>{
   const {page,add,show,panel,confirm}=await setup(t);
   await page.addScriptTag({content:readFileSync(new URL('../../frontend/turn-actions.js',import.meta.url),'utf8')});
-  await page.evaluate(()=>{window.snowAgentNotice=createTurnActions({voiceAddressText:cn=>cn}).agentNotice;});
+  await page.evaluate(()=>{globalThis.snowAgentNotice=globalThis.createTurnActions({voiceAddressText:cn=>cn}).agentNotice;});
   const agentState={partial:true,model:'completed',steps:[
     {state:'completed',write:true,tool:secret},{state:'unknown',reason:'receipt_missing',write:true,tool:secret}]};
   await add(chat,null,{type:stream,body:event('error',{code:'tool_failed',agentState})});

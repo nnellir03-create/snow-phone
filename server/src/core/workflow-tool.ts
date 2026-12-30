@@ -143,7 +143,7 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
   const outcome=await executeWorkflow({steps:plan.steps},{
     signal,tools:candidates,available,isRead:lookupStep,beginWrites:context.beginWrites,
     planned:call=>context.turn?.request(call),
-    denied:id=>context.turn?.denied(id),
+    denied:context.turn?id=>context.turn!.denied(id):undefined,
     progress:count=>{summary.verified=count;},
     remaining:()=>budget.remainingTools(),parallel:c=>parallelReads.has(c.name),
     complete,canBind:(source,path,target,parameter)=>linkAllowed(source,path,target,parameter)&&

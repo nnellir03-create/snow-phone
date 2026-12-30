@@ -219,7 +219,7 @@ function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,cha
   const retract=selection.retract??[];
   if(quotes.length||withdraw.length||retract.length)return {quotes,withdraw,retract};
 }
-function replyTool(reactions:string|undefined,formats:readonly {name:string}[],limit:number,suggest:boolean,stickers:Map<number,string>,refs?:Map<string,ChatRef>,wake?:WakeTurn,board=false){
+function replyTool(reactions:string|undefined,formats:readonly {name:string}[],limit:number,suggest:boolean,stickers:Map<number,string>,refs?:Map<string,ChatRef>,wake?:WakeTurn,board=false,trace?:ModelTrace){
   const choices=reactionChoices(reactions);
   const control=wakeSchema(wake);
   if(!choices.length&&!formats.length&&!suggest&&!refs?.size&&!stickers.size&&!control&&!board)return;
@@ -256,14 +256,24 @@ function replyTool(reactions:string|undefined,formats:readonly {name:string}[],l
   return {name:'finish_private_reply',description:available.length?privateChatActionsV1.finish:packagePromptsV1.finish,inputSchema,
     validateArguments(value:unknown){
       const result=schema.safeParse(plainWakeReply(value,wake));
-      if(!result.success)return false;
+      const round=trace?.rounds.at(-1);
+      if(!result.success){
+        // Field names come exclusively from the offered schema, never from
+        // a provider's object keys, nested paths or validation messages.
+        const key=result.error.issues.some(issue=>issue.code==='unrecognized_keys'&&!issue.path.length)
+          ?undefined:result.error.issues[0]?.path[0];
+        if(round)round.replyIssue=typeof key==='string'&&Object.hasOwn(schema.shape,key)?key:'unknown';
+        return false;
+      }
       // Zod infers conditionally offered fields as unknown even after validating them.
       const {reply,quotes=[],withdraw=[],retract=[],media}=result.data as ChatSelection&{reply:string[];media?:unknown};
-      if(!reply.length)return withdraw.length>0&&Object.keys(result.data).every(k=>k==='reply'||k==='withdraw');
       const unavailable=new Set(withdraw);
-      return distinct(quotes.map(item=>item.index))&&
+      const valid=!reply.length?withdraw.length>0&&Object.keys(result.data).every(k=>k==='reply'||k==='withdraw'):
+        distinct(quotes.map(item=>item.index))&&
         quotes.every(item=>item.index<reply.length&&item.refs.every(key=>!unavailable.has(key)))&&
         retract.every(i=>i<reply.length)&&!(media&&retract.includes(0));
+      if(!valid&&round)round.replyIssue='combination';
+      return valid;
     }};
 }
 const builder=new ContextBuilder();
@@ -1293,7 +1303,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const final=(mcp||chatActionsEnabled||board)&&!draftOnly&&!describeCapabilities&&!priceOnly?replyTool(body.input.app?.reactions,formats,
           body.input.app?.singleBubble==='enabled'?1:body.context.maxReplies??3,
           !!memoryTools?.canSuggest()&&!policyInput.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)),
-          stickers,chatActionsEnabled?built.chatRefs:undefined,wake,board):undefined;
+          stickers,chatActionsEnabled?built.chatRefs:undefined,wake,board,singlePass?trace:undefined):undefined;
         // Snapshot selection never grants tools. Keep the live catalog separate from provider actions.
         const catalogTools:PrivateTool[]=priceOnly?[]:[...reads];
         if(canRecall)catalogTools.push(noArgumentTool(recallName,'Recall relevant memories of this character for the current message. No arguments are needed.'));

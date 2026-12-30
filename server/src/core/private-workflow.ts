@@ -219,7 +219,10 @@ function prepare(raw:unknown,host:WorkflowHost){
   for(const [index,node] of steps.entries()){
     const tool=offered.get(node.name)!;
     if(!allowed.has(node.name)){
-      host.denied?.('workflow:'+index);
+      // Legacy plans have no turn ledger. A tool absent at preflight is
+      // an invalid plan there. Later revocations always remain a 403.
+      if(!host.denied)return invalid();
+      host.denied('workflow:'+index);
       throw new DirectFailure('app_tool_permission_denied',403);
     }
     if(!host.isRead(node.name)){

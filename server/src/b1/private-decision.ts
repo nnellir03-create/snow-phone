@@ -107,7 +107,7 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
     const {reply,assistant}=await ask(offered);
     if(!assistant)return reply;
     const protocol=request.protocol??'openai-compatible';
-    const calls=normalize(protocol,assistant,new Map(offered.map(t=>[t.name,t])),ids,0,true);
+    const calls=normalize(protocol,assistant,new Map(offered.map(t=>[t.name,t])),ids,0,true,request.replyTool);
     rejectDuplicateCalls(calls);
     const packages=active&&openPackages(registry,active,resolve,[],false,[],true);
     const dispatch=async(batch:readonly ToolCall[]):Promise<Data[]>=>{

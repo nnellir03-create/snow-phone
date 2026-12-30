@@ -226,6 +226,7 @@ for(const [label,patch] of [
   const current=await turn(t,'openai-compatible',{reply:['好'],...patch},{chat:privateThread(),app:{}});
   assert.equal(current.packets.length,1);
   assert.equal(current.end.code,'invalid_tool_arguments');
+  if(label==='invalid quote bubble')assert.equal(current.end.modelRounds[0].replyIssue,'combination');
   assert.equal(current.end.reply,undefined);
   assert.equal(end.code,'invalid_tool_arguments');
   assert.equal(end.reply,undefined);
@@ -354,4 +355,39 @@ test('a private sticker can accompany a quoted reply and reaction in one model c
   assert.deepEqual(end.reply.sticker,{index:3,name:'Wave'});
   assert.equal(end.reply.reaction,'❤️');
   assert.deepEqual(end.reply.chatActions.quotes,[{index:0,refs:[{id:'msg',preview:'晚上见'}]}]);
+});
+
+test('A compatible provider can send one final bubble as text without a retry or action',async t=>{
+  const {end,packets}=await turn(t,'openai-compatible',{reply:'晚上见'});
+  assert.equal(packets.length,1);
+  assert.equal(end.calls,1);
+  assert.equal(end.code,undefined);
+  assert.deepEqual(end.reply.bubbles,['晚上见']);
+  assert.deepEqual(end.modelRounds[0].selected,[name]);
+});
+for(const [field,args] of [
+  ['reply',{reply:' '}],['reply',{reply:{text:'PRIVATE_BAD_VALUE'}}],
+  ['reaction',{reply:['ok'],reaction:'PRIVATE_BAD_VALUE'}],
+  ['unknown',{reply:'ok',PRIVATE_BAD_VALUE:'text'}],
+  ['media',{reply:['ok'],media:{kind:'image',description:'https://example.test/PRIVATE_BAD_VALUE'}}]
+])test('Final reply failure identifies only the safe field without a retry • '+field,async t=>{
+  const {end,packets}=await turn(t,'openai-compatible',args);
+  assert.equal(packets.length,1);
+  assert.equal(end.code,'invalid_tool_arguments');
+  assert.equal(end.reply,undefined);
+  const round=end.modelRounds[0];
+  assert.deepEqual(round.rejection,{tool:name,reason:'schema'});
+  assert.deepEqual(round.selected,[]);
+  assert.equal(round.receipts,0);
+  assert.equal(round.replyIssue,field);
+  assert.doesNotMatch(JSON.stringify(end),/PRIVATE_BAD_VALUE/);
+});
+
+test('A reserved extra JSON key cannot turn a malformed final call into a plain bubble',async t=>{
+  const {end,packets}=await turn(t,'openai-compatible',{reply:'ok',['__proto__']:'PRIVATE_BAD_VALUE'});
+  assert.equal(packets.length,1);
+  assert.equal(end.code,'invalid_tool_arguments');
+  assert.equal(end.reply,undefined);
+  assert.equal(end.modelRounds[0].receipts,0);
+  assert.doesNotMatch(JSON.stringify(end),/PRIVATE_BAD_VALUE/);
 });

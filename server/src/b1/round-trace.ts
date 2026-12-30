@@ -19,6 +19,7 @@ function resultState(value:Record<string,unknown>|undefined):ResultState{
 export type ModelRound={
   events?:ToolEvent[];
   rejection?:Rejection;
+  replyIssue?:string;
   trigger:'correction'|'initial'|'discovery'|'tools';offered:number;selected:string[];packages:number;receipts:number;
   connectedMs?:number;sentMs?:number;headersMs?:number;status?:number;modelMs?:number;toolMs?:number;
 };

@@ -12,11 +12,11 @@ test('account bridge separates refusal from a role change without sending except
   for(const file of ['ai/core-client','frontend/app-reads'])
     await page.addScriptTag({path:fileURLToPath(new URL('../../'+file+'.js',import.meta.url))});
   const results=await page.evaluate(async()=>{
-    const results=[],client=SnowPhoneModelClient;
+    const results=[],client=globalThis.SnowPhoneModelClient;
     client.accountTools=true;
     const body={turnId:'t',attemptId:'a'},encoder=new TextEncoder();
     let owner,active;
-    window.fetch=async(path,options)=>{
+    globalThis.fetch=async(path,options)=>{
       if(path.endsWith('/private-chat'))return new Response(new ReadableStream({start(controller){
         active=controller;
         const packet={...body,connectionId:'c',permissionRevision:1,toolName:'read_notes',toolCallId:'call',
@@ -32,7 +32,7 @@ test('account bridge separates refusal from a role change without sending except
     };
     for(const outcome of ['decline','switch','fail']){
       owner={};
-      const {approvePrivateAction}=createAppReads({name:()=>'Test',role:()=>owner,hasForegroundTools:()=>true,
+      const {approvePrivateAction}=globalThis.createAppReads({name:()=>'Test',role:()=>owner,hasForegroundTools:()=>true,
         route:{page:'chat',roleId:'a'},phoneDialogs:{confirm(){
           if(outcome==='fail')throw Error('fixture-private-text');
           if(outcome==='switch')owner={};
@@ -58,11 +58,11 @@ test('confirmed recovery restores feedback once and cannot replace a newer turn'
     const source={role:'r',author:'user',turnId:'t',id:'m',text:'synthetic'};
     const state={roles:[{id:'r'}],messages:[source,{role:'r',author:'char',turnId:'t',attemptId:'a',text:'reply'}]};
     const chatResults=new Map();
-    const {agentNotice}=createTurnActions({voiceAddressText:cn=>cn});
-    const {taskTextHash,recoverAccountTask}=createTaskRecovery({
+    const {agentNotice}=globalThis.createTurnActions({voiceAddressText:cn=>cn});
+    const {taskTextHash,recoverAccountTask}=globalThis.createTaskRecovery({
       legacyStore:{withConfirmedPage:run=>run(state)},state,route:{page:'home'},pending:new Set(),
       chatResults,chatResult:key=>chatResults.get(key),rememberChatFailure(){},agentNotice,
-      modelClient:()=>({readTaskResult:SnowPhoneModelClient.readTaskResult}),uuid:()=>crypto.randomUUID()
+      modelClient:()=>({readTaskResult:globalThis.SnowPhoneModelClient.readTaskResult}),uuid:()=>crypto.randomUUID()
     });
     const context={role:'r',turnId:'t',attemptId:'a',sourceId:'m',textHash:await taskTextHash(source.text)};
     const task={path:'/api/v1/b2/private-chat',context,status:200,type:'application/json',
@@ -90,13 +90,13 @@ test('Agent feedback preserves partial writes, separates uncertain delivery and 
       {write:true,state:'unknown',reason:'receipt_missing',tool:'private-content'},
       {write:true,state:'not_sent',reason:'state_changed'}]};
     let failure;
-    try{SnowPhoneModelClient.readTaskResult('event: error\ndata: '+JSON.stringify({agentState:state})+'\n\n','text/event-stream');}
+    try{globalThis.SnowPhoneModelClient.readTaskResult('event: error\ndata: '+JSON.stringify({agentState:state})+'\n\n','text/event-stream');}
     catch(error){failure=error.agentState;}
     return failure;
   });
   assert.equal(output?.partial,true);
   const notices=await page.evaluate(state=>{
-    const {agentNotice}=createTurnActions({voiceAddressText:cn=>cn});
+    const {agentNotice}=globalThis.createTurnActions({voiceAddressText:cn=>cn});
     return [state,...['no_match','page_end','budget_exhausted','permission_revoked','argument_conflict'].map(reason=>({reason,steps:[]})),
       {model:'not_sent',steps:[]},{model:'unknown',steps:[]}].map(agentNotice);
   },output);
@@ -105,7 +105,7 @@ test('Agent feedback preserves partial writes, separates uncertain delivery and 
   assert.equal(new Set(notices).size,8);
   assert.ok(notices.every(Boolean));
   const [blocked,repeated,uncertain]=await page.evaluate(()=>{
-    const {agentNotice}=createTurnActions({voiceAddressText:cn=>cn});
+    const {agentNotice}=globalThis.createTurnActions({voiceAddressText:cn=>cn});
     return [
       {model:'not_sent',modelRounds:['completed','not_sent'],reason:'permission_revoked'},
       {model:'completed',steps:[{state:'completed',tool:'recall_character_memory',write:false,reason:'already_provided'}]},
@@ -118,7 +118,7 @@ test('Agent feedback preserves partial writes, separates uncertain delivery and 
   assert.doesNotMatch(repeated,/未找到/);
   assert.match(uncertain,/第2次.*未确认.*账单/);
   const lookupNotices=await page.evaluate(()=>{
-    const {agentNotice}=createTurnActions({voiceAddressText:cn=>cn});
+    const {agentNotice}=globalThis.createTurnActions({voiceAddressText:cn=>cn});
     return ['recall_character_memory','get_memory_by_title','query_memory_links'].map(tool=>
       agentNotice({steps:[{tool,state:'failed',reason:'budget_exhausted',limit:'memory_count'}]}));
   });
@@ -128,14 +128,14 @@ test('Agent feedback preserves partial writes, separates uncertain delivery and 
     assert.doesNotMatch(lookupNotices[index],/未找到/);
   }
   const limits=await page.evaluate(()=>{
-    const {agentNotice}=createTurnActions({voiceAddressText:cn=>cn});
+    const {agentNotice}=globalThis.createTurnActions({voiceAddressText:cn=>cn});
     return ['memory_count','memory_budget','tool','token','receipt','model'].map(limit=>
       agentNotice({steps:[{state:'completed',write:false,reason:'budget_exhausted',limit}]}));
   });
   assert.equal(new Set(limits).size,6);
   assert.doesNotMatch(limits.join(' '),/已完成/);
   const warnings=await page.evaluate(()=>{
-    const {agentNotice,turnStatus}=createTurnActions({voiceAddressText:cn=>cn,notesEntries:()=>[]});
+    const {agentNotice,turnStatus}=globalThis.createTurnActions({voiceAddressText:cn=>cn,notesEntries:()=>[]});
     return ['create_calendar_event','create_signed_note'].map(tool=>{
       const agentState={steps:[{tool,write:true,state:'unknown',reason:'receipt_missing'}]};
       return turnStatus({agentState,attempted:new Set([tool]),notices:[agentNotice(agentState)],
@@ -147,17 +147,17 @@ test('Agent feedback preserves partial writes, separates uncertain delivery and 
     assert.doesNotMatch(warning,/未写入|未调用/);
   }
   await page.evaluate(()=>{
-    window.snowAccount=new AbortController();
-    window.createPhoneFonts=()=>({});
-    const view=document.body;
-    const prefs=createPreferences({accountMode:true,state:{settings:{}},optionGroups:{replies:[]},
+    globalThis.snowAccount=new AbortController();
+    globalThis.createPhoneFonts=()=>({});
+    const view=globalThis.document.body;
+    const prefs=globalThis.createPreferences({accountMode:true,state:{settings:{}},optionGroups:{replies:[]},
       heading:String,systemLocale:()=>'zh',esc:String,infoBubble:()=>'',systemText:String});
     view.innerHTML=prefs.behavior('replies');
-    createInputEvents({view,changePreference:prefs.changePreference});
-    window.enabled=prefs.adaptiveEnabled;
+    globalThis.createInputEvents({view,changePreference:prefs.changePreference});
+    globalThis.enabled=prefs.adaptiveEnabled;
   });
-  assert.equal(await page.evaluate(()=>enabled()),false);
+  assert.equal(await page.evaluate(()=>globalThis.enabled()),false);
   await page.locator('[data-adaptive]').check({timeout:3000});
-  assert.equal(await page.evaluate(()=>enabled()),true);
-  assert.equal(await page.evaluate(()=>{snowAccount.abort();window.snowAccount=new AbortController();return enabled();}),false);
+  assert.equal(await page.evaluate(()=>globalThis.enabled()),true);
+  assert.equal(await page.evaluate(()=>{globalThis.snowAccount.abort();globalThis.snowAccount=new AbortController();return globalThis.enabled();}),false);
 });
