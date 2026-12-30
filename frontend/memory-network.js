@@ -1,4 +1,4 @@
-function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnabled}){
+function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnabled,relationNames}){
   // Lay out the visible nodes in a disk. Keep text upright as the map rotates.
   function layoutConcepts(points,links){
     points.forEach((a,i)=>{
@@ -90,6 +90,14 @@ function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnable
             '<circle fill="transparent" r="18"/><text>'+esc(label.length>7?label.slice(0,6).join('')+'…':data.label)+'</text></g>';
         }).join('');
       layer.querySelectorAll('[data-edge]').forEach((el,i)=>links[i].el=el);
+      if(space&&map.closest('#snow-space'))for(const e of links){
+        const arrow=document.createElementNS('http://www.w3.org/2000/svg','path');
+        arrow.setAttribute('d','M-6 -3L0 0L-6 3');
+        arrow.setAttribute('fill','none');
+        arrow.setAttribute('stroke','currentColor');
+        arrow.setAttribute('pointer-events','none');
+        e.arrow=layer.insertBefore(arrow,layer.querySelector('[data-node]'));
+      }
       layer.querySelectorAll('[data-node]').forEach((el,i)=>{
         const a=points[i];
         a.el=el;a.orbit=el.querySelector('.orbit');
@@ -121,11 +129,20 @@ function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnable
           m.material?.space===p.data.space&&m.material.version===node.version)/* standalone */:(p.data.items??active(s)).filter(m=>ids.has(m.id)&&!m.hidden)/* end standalone */;
         const directed=space||p.data.mode==='space'?edges.filter(e=>e.source===node.id||e.target===node.id).map(e=>{
           const neighbor=nodes.find(n=>n.id===(e.source===node.id?e.target:e.source));
-          return neighbor?'<small data-keep-language>'+esc([e.source===node.id?'→':'←',neighbor.label,e.type,e.weight,e.description].join(' '))+'</small>':'';
+          return neighbor?'<small data-keep-language>'+esc([e.source===node.id?'→':'←',neighbor.label,Object.hasOwn(relationNames(),e.type)?relationNames()[e.type]:e.type,e.weight,e.description].join(' '))+'</small>':'';
         }).join(''):'';
         const documentMatch=space&&node.kind==='document'&&s.documents?.some(d=>
           d.id===node.id&&d.version===node.version&&d.authorized&&(!d.space||d.space===p.data.space));
-        matches.innerHTML='<header><strong data-keep-language>'+esc(node.label)+'</strong><button type="button" data-graph-action="close" aria-label="'+tr('关闭','Close')+'">×</button></header>'+directed+
+        const glass=space&&map.closest('#snow-space');
+        const item=items[0];
+        matches.innerHTML=glass&&(item||documentMatch)?'<div class="peek"><div class="flow"><b data-keep-language>'+esc(node.label)+'</b>'+
+          '<button type="button" data-graph-action="close" aria-label="'+tr('关闭','Close')+'">×</button></div>'+
+          '<span class="desc" data-keep-language>'+esc(item?.text?.slice(0,85)||tr('参考资料','Document'))+'</span><div class="actions">'+
+          btn('linksView',edges.filter(e=>e.source===node.id||e.target===node.id).length+tr(' 条关联',' links'),'plain')+
+          (item?.chatQuote?'':btn('linkFrom:'+esc(node.id),tr('关联','Link'),'soft'))+
+          btn((item?'detail:':'catRead:')+esc(node.id),item?tr('查看详情','View details'):tr('查看资料','View document'),'primary')+'</div></div>':
+          '<header><strong data-keep-language>'+esc(node.label)+'</strong><button type="button" data-graph-action="close" aria-label="'+tr('关闭','Close')+'">×</button></header>'+directed+
+          (space&&(documentMatch||items.some(m=>!m.chatQuote))?btn('linkFrom:'+esc(node.id),tr('关联','Link'),'soft'):'')+
           (documentMatch?btn('catRead:'+esc(node.id),tr('查看资料原文','Open document')+' · v'+node.version,'mem-row'):
             items.map(m=>btn('detail:'+esc(m.id),'<span data-keep-language>'+esc(m.title)+'</span>'+(space?'':'<span>›</span>'),'mem-row')).join('')||status(tr('暂无可查看的记忆','No memories available')));
         matches.scrollTop=0;
@@ -158,8 +175,9 @@ function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnable
         a.el.firstElementChild.setAttribute('r',a.r*(1+.12*pulse));
         a.orbit.setAttribute('r',a.r+6+1.6*pulse);
       }
-      for(const {a,b,el} of links){
+      for(const {a,b,el,arrow} of links){
         const dx=b.px-a.px,dy=b.py-a.py,d=Math.hypot(dx,dy)||1;
+        if(arrow)arrow.setAttribute('transform','matrix('+[dx/d,dy/d,-dy/d,dx/d,b.px-14*dx/d,b.py-14*dy/d].join(' ')+')');
         el.setAttribute('transform','matrix('+[dx,dy,-dy/d,dx/d,a.px,a.py].join(' ')+')');
       }
       placeLabels();
@@ -248,7 +266,7 @@ function createMemoryNetwork({view,session,esc,active,tr,btn,status,motionEnable
     }
     const observer=new ResizeObserver(resize);
     width=svg.clientWidth;height=svg.clientHeight;
-    focusNode(p.focus);
+    focusNode(space&&map.closest('#snow-space')&&!Object.hasOwn(p,'focus')?overview[0]?.i:p.focus);
     observer.observe(svg);
     function animate(now){
       if(!svg.isConnected)return;

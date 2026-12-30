@@ -168,7 +168,7 @@ export async function groupHistory(w:MemoryWriter,role:string,op:Preview|Start|z
   };
   const progress=()=>{
     check();
-    const groups=new Map<string,{id:string;total:number;completed:number;review:number;cancelled:boolean;
+    const groups=new Map<string,{id:string;range:Range;total:number;completed:number;review:number;cancelled:boolean;
       sessions:{role:string;batch:string;steps:{job:string;state:string}[];next?:string;undone:boolean}[]}>();
     const views=new Map<string,Map<string,ReturnType<typeof rebuildView>[number]>>();
     const rows=w.db.prepare(`SELECT role_id,id,plan FROM memory_rebuilds WHERE json_extract(plan,'$.initiator')=?
@@ -179,7 +179,7 @@ export async function groupHistory(w:MemoryWriter,role:string,op:Preview|Start|z
       if(!views.has(member))views.set(member,new Map(rebuildView(w,member).map(b=>[b.id,b])));
       const batch=String(row.id),view=views.get(member)!.get(batch);
       if(!view)continue;
-      if(!groups.has(id))groups.set(id,{id,total:0,completed:0,review:0,cancelled:false,sessions:[]});
+      if(!groups.has(id))groups.set(id,{id,range:plan.range,total:0,completed:0,review:0,cancelled:false,sessions:[]});
       const g=groups.get(id)!;
       g.sessions.push({role:member,batch,steps:view.steps,next:view.next,undone:view.undone});
       g.total+=view.steps.length;
@@ -187,7 +187,7 @@ export async function groupHistory(w:MemoryWriter,role:string,op:Preview|Start|z
       g.review+=view.steps.filter(s=>s.state==='review').length;
       g.cancelled||=!!plan.cancelled;
     }
-    return {groups:[...groups.values()]};
+    return {groups:[...groups.values()],modelReady:w.modelReady('memory-organize',true)};
   };
   if(op.action==='historyProgress')return progress();
   const running=ongoing.get(w)??new Map<string,AbortController>();
@@ -199,10 +199,10 @@ export async function groupHistory(w:MemoryWriter,role:string,op:Preview|Start|z
     const drafts=selected.map(id=>{authorize(id);return {id,...draft(w,id,op.range)}});
     const preview=hash(JSON.stringify([role,space,drafts.map(d=>[d.id,d.summary.preview])]));
     const sum=(k:'eligible'|'calls'|'total'|'estimatedInput'|'maxOutput')=>drafts.reduce((n,d)=>n+d.summary[k],0);
-    if(op.action==='previewHistory')return {preview,range:op.range,total:sum('total'),eligible:sum('eligible'),
+    if(op.action==='previewHistory')return {preview,modelReady:w.modelReady('memory-organize',true),range:op.range,total:sum('total'),eligible:sum('eligible'),
       calls:sum('calls'),estimatedInput:sum('estimatedInput'),maxOutput:sum('maxOutput'),sessions:drafts.map(d=>({
         role:d.id,eligible:d.summary.eligible,steps:d.summary.calls,excluded:d.summary.excluded}))};
-    if(!op.confirm||op.preview!==preview||!sum('eligible')||!w.modelReady('memory-organize'))return fail(409,'memory_stale');
+    if(!op.confirm||op.preview!==preview||!sum('eligible')||!w.modelReady('memory-organize',true))return fail(409,'memory_stale');
     group=randomUUID();
     const created=Date.now();
     step=drafts.flatMap(d=>d.plan.steps)[0].job;
@@ -247,7 +247,7 @@ export async function groupHistory(w:MemoryWriter,role:string,op:Preview|Start|z
     step=op.step;
   }
   const session=progress().groups.find(g=>g.id===group&&!g.cancelled)?.sessions.find(s=>s.next===step);
-  if(!session||running.has(group)||!w.modelReady('memory-organize'))return fail(409,'memory_stale');
+  if(!session||running.has(group)||!w.modelReady('memory-organize',true))return fail(409,'memory_stale');
   const controller=new AbortController(),member=session.role;
   const guard=()=>{
     controller.signal.throwIfAborted();

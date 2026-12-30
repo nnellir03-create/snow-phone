@@ -398,6 +398,17 @@ export class Stages{
     return {running:this.running.has(role),available:this.available(role),failed:!!state.failed,retryStopped:(state.failed??0)>=3,rebuild:!!state.rebuild,
       active:read&&state.active?show(state.active):undefined,pending:state.pending?show(state.pending):undefined};
   }
+  originals(role:string,id:string){
+    const {read,value}=this.w.permissions(role);
+    if(!this.w.account||!read||!value.retrieve||!value.stage?.enabled)return fail(403,'memory_forbidden');
+    const state=this.checked(role,false);
+    const phase=[state.active,state.pending].find(x=>x?.id===id);
+    if(!phase)return fail(409,'memory_stale');
+    const refs=phase.basis.messages;
+    const rows=sourceWindow(this.w,role,{ids:refs.map(m=>m.id),stage:true});
+    if(rows.length!==new Set(refs.map(m=>m.id)).size||rows.some(m=>m.reason))return fail(409,'memory_stale');
+    return {stage:id,originals:rows.map(({id,revision,author,text,createdAt})=>({id,revision,author,text,createdAt}))};
+  }
   decide(role:string,id:string,approve:boolean){
     const state=this.checked(role),pending=state.pending;
     if(!this.available(role)||!pending||id!==pending.id||this.running.has(role))return fail(409,'memory_job_state');

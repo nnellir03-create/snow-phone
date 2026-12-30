@@ -1,5 +1,17 @@
 # API、设置与用量
 
+### 账号记忆中心
+
+沿用绑定角色的同源 POST `/api/v1/business/memory/action`，导入和撤销仍走原有 transfer 通道。操作均使用合成账号完成本地验证，参见[记忆说明](MEMORY.md)。
+
+- `settings.value.recallRole` 和 `writeRole` 为可选布尔值。视图的 `roleBehavior` 给出本角色的开关值，`effective` 表示组合权限。首次读取不落库。
+- `mergeNotes` 接收当前 space、request UUID、手写字段和 2 至 100 个互异的 `sources[{id,stamp}]`。stamp 取自条目 editStamp。撤销使用 `undoMerge` 携带 space、id、stamp。版本冲突返回 memory_stale。
+- 账号版 `save` 在落库事务里核对角色、空间、来源消息、修订和仍有效的原话回执。重复请求仍可成功，避免重复创建材料。条目可带 `chatQuote`、`fromHistory` 和授权范围内的 `topics`。可读资料提供标签、目录和标题用于筛选，资料正文仍经 `readDocument` 请求。
+- 账号版 `view` 携带当前角色的 `toolAllowed`。最近读取的 `logs` 逐项复核引用，进程内保留的 `diagnostics` 或 `toolOnly` 可选。持久回执不新增查询、正文或诊断。关闭读取或扩展检索后不返回读取记录。
+- `spaceLink` 反向保存传 `reverse: true`、原起点和终点、`remove: false`、完整的 type、weight、description 和 spaces.stamp 对应的 expected。缺少版本、原关系消失或目标方向已有关系会拒绝操作。校验、删除旧方向和写入新方向在同一事务中完成。
+- `label` 携带 space 和与 ids 对齐的 stamps。reviseNote 使用 expected，describe、connect、changeEdge、disconnect、split 使用 facts.stamp 作为 expected，spaceLink 使用 spaces.stamp。旧客户端兼容字段可选，新界面传入版本。旧调用不带预期值时无法检测所有并发编辑。
+- `readDocument` 默认按引用核验授权和版本，档案管理视图显式传 manage 为 true。访问仍受原有账号与空间控制。`stageOriginals` 通过当前 stage UUID 重新检查消息及授权。`checkEvidence` 用于复核已打开的来源、阶段摘要依据和资料引用，只返回 valid。
+
 账号 `writeNote` 使用创建请求识别手写笔记。同一请求重试仍核对类型、标题和内容，冲突返回 `memory_stale`。历史回执不能单凭条目编号提供 `sourceIds`。`undoHistory` 仅归档能确认属于该批次且仍满足版本、锁和关联条件的产出。请求格式不变。
 
 账号记忆条目不再返回 `localOnly`。整理页召回记录中的 `injected` 只提供当前空间材料的标识、版本和片段位置，标题和正文留空。召回页按时间倒序核对权限、空间、实体版本及分段位置，跳过失效引用和空记录后最多返回 100 条。同轮追加拒绝跨空间或不完整的来源引用。历史记录不能替代本次读取授权。
@@ -136,13 +148,17 @@ OpenAI 官方 `https://api.openai.com/v1` 的 GPT-6 系列在提供工具或续�
 - [账号后端与工具审核](MEMORY.md#账号后端与工具审核)新增以下 action，均使用原来的 ref 和会话校验。旧 pin、anchor、forget、breath、network、信件、edit、reauthorize、backup、archiveRole、run 不再受理。旧页面摘要兼容字段 anchors 恒为 0。
 - `spaceRename` 提交 id、revision、name，`spaceRetire` 和 `spaceRestore` 提交 id、revision、confirm=true。当前列表在 choices，退役列表在 retired。管理版本独立于档案版本。旧请求或受保护目标返回 409。
 - `spaceGraph` 返回 space、nodes 和 edges。节点有 id、title、kind、version。边有 source、target、type、weight、description。
-- `previewHistory` 和 `startHistory` 可按相同顺序传 roles，含当前角色，逐角色授权。historyProgress 返回 groups，每组含 id、total、completed、review、cancelled、sessions。continueHistory 提交 group、step，cancelHistory 提交 group、confirm=true。取消无撤销效果。
-- `toolPanel` 不带消息时列出合格消息，选定 message 后返回 session 和工具参数定义。toolRun 带 session、name、args，写入另须 confirm=true。返回 result。toolReviews 列出本角色当前空间提案。toolReview 带 id、approve 和 confirm=true。失效项不展示详情，只可拒绝。
+- `previewHistory` 和 `startHistory` 可按相同顺序传 roles，含当前角色，逐角色授权。按角色预览和 `historyProgress` 返回 `modelReady`，反映当前整理模型配置和上游授权是否可用，不发起模型请求。启动及继续时重新校验。`historyProgress` 返回 groups，每组含 id、range、total、completed、review、cancelled、sessions。continueHistory 提交 group、step，cancelHistory 提交 group、confirm=true。取消无撤销效果。
+- `toolPanel` 不带消息时列出合格消息，选定 message 后返回 session 和工具参数定义。toolRun 带 session、name、args，写入另须 confirm=true。返回 result。选定消息的 `toolPanel` 和成功的 `toolRun` 另返回 `usage`。其中 count、spent 是会话累计返回条数和已用的检索预算字节数，limit、budget 是对应上限。该字段仅供工具面板显示，不写入模型工具结果。toolReviews 列出本角色当前空间提案。toolReview 带 id、approve 和 confirm=true。失效项不展示详情，只可拒绝。
 - 账号开发版在 `view` 的 `manage` 区返回 `spaces`。创建用 `spaceCreate(name)`，选择当前空间用 `spaceSelect(id)`，绑定用 `spaceBind(target)`，目标为 private、follow 或共享空间 UUID。新建空间不会自动改变角色绑定。角色卡的 `spaceOptions` 和管理页的 `spaces` 共用已解析的 `space`、绑定值 `target`、可见空间 `choices` 和绑定选项 `bindings`。私有项只包含本角色的空间，绑定时传 `private`，不能将私有 ID 传给绑定或账号切换。`spaceOptions` 不含档案正文或成员。管理页的 `members` 仅列出当前空间内未归档的角色。`spaceBind` 可带 `expected` 比对旧绑定，带 `card: true` 时只返回最新选项。`spaceSelect` 和 `spaceBind` 可带 `expectedActive` 比对原当前共享空间 UUID，不匹配返回 `409 memory_stale`。
 - 账号整理沿用原入口，私有和共享批次使用同一[实体分析协议](MEMORY.md#账号版开发分支的实体分析)。整理页返回 `organizerSpace`。待审核记录保留 `review` 数组，可另有 `reviewLinks` 和 `profileEntries`。仅关系提案的 `review` 为空，仍须按审核设置确认。`reviewLinks` 只返回可核验的方向、类型、权重和描述。空间或任一直接、间接依赖核验失败时，受影响的 `review` 条目和 `reviewLinks` 关系只返回 `{unavailable:true}`，保留数组位置并从 `profileEntries` 移除失效下标。客户端应禁用整批确认。整理页 `items` 排除不可读、隐藏和归档的空间节点。仅语义模式缺少可用索引或查询失败时，记录可带 `semanticUnavailable`。批准和重试继续按角色、空间、来源及目标版本复核。
 - `spaceClassify(space)` 通过记忆管理入口请求一次未分类提取实体整理。每次至多 10 条，使用 memory-organize 模型。需绑定当前空间，允许读取、检索、结构化、自动整理及写入，并关闭逐条审核。提交前再次检查权限和批次版本。空间关系返回类型、描述及权重，手工关联继续用 `spaceLink`。
 - `spaceProfile(space,revision,markdown,automatic,locked)` 按空间和版本比较后保存。用 `spaceLink(space,source,target,remove)` 维护同一空间内两节点的关联。表单提交记忆或文档时携带加载时的 `space`，过期请求返回 `memory_stale`。详见[空间库](MEMORY.md#账号版开发分支的记忆空间)。
-- 共享空间的管理视图增加 `spaces.members`、`policy`、本角色的 `due`（毫秒时间戳）及可用服务 `provider`。提交 `spacePolicy` 必须携带当前共享空间 UUID 和策略版本 `revision`，与档案版本独立。按需提交 `interval`（1–1440 分钟）、`rules`（最多 800 字符）、`weights` 或 `embedding`（model、dimensions 1–4096、provider 标识，null 关闭）。未提交的字段保留，过期返回 `memory_stale`。预览和重建可提交视图的 `libraryPolicy` 作为 `library`，服务端重新校验空间和策略版本。客户端不传入向量服务地址或密钥。
+- 共享空间的管理视图增加 `spaces.members`、`policy`、本角色的 `due`（毫秒时间戳）及可用服务 `provider`。提交 `spacePolicy` 必须携带当前共享空间 UUID 和策略版本 `revision`，与档案版本独立。按需提交 `interval`（1–1440 分钟）、`rules`（最多 800 字符）、`weights` 或 `embedding`（model、dimensions 1–4096、provider 标识，null 关闭）。未提交的字段保留，过期返回 `memory_stale`。预览和重建可提交视图的 `libraryPolicy` 作为 `library`，服务端重新校验空间和策略版本。`spacePolicy` 不接受地址或密钥。独立配置传 `embedding.independent: true`，其余沿用事实提取配置。私有空间同样使用当前 `spaces.space` 和 `spaces.schedule.revision`。
+- 账号管理视图的 `spaces` 返回 `provider`、`independent`、`configRevision` 与 `embeddingSlot`。独立配置的作用域由 `{ref, slot: embeddingSlot, revision: schedule.revision}` 组成。服务端在地址校验前后核对当前会话、绑定、空间和策略版本。设备按账号、空间、配置 ID、地址和协议匹配凭据。
+- `POST /api/v1/b2/embedding/settings` 接收 `{revision, scope, base, key?, approveUpstream: true}`，这里的外层版本为模型配置版本。仅在设备密钥模式下保存独立连接元数据，返回非密钥配置与授权标识。地址变更必须提供新密钥。保存后仍需提交空间授权。更换地址不会让旧授权自动转向新地址。
+- `POST /api/v1/b2/draft-models` 沿用现有列表接口。独立模式附加 `embedding` 作用域，复用模式指定事实提取配置 ID。返回去重且过滤凭据的模型 ID。出站仍由 HTTPS 地址、DNS、现有批准机制和 15 秒请求时限约束。错误不转发上游正文。
+- `index.distribution` 与 `index.historical` 分别为当前与历史留存，均含 `memories`、`documents` 两个以实测维度为键的计数表。只含当前可检索且仍有合法存储向量的条目。配置维度单列在 `index.dimensions`。
 - `writeNote`、`attachDocument` 需要请求 UUID。文档创建与换版需显式授权。更新手写记忆用 `reviseNote`，文档使用 `readDocument`、`replaceDocument`、`documentAccess` 或 `removeDocument`，均核对 ID 和版本。删除还要求确认。
 - `label` 只更新提交的目录或标签。`archiveBatch` 用 `archived` 区分归档和恢复。`lockProfile` 只接受本角色有有效依据的档案条目。自定义提取偏好放在现有角色设置中。
 - `previewHistory` 接受起止本地日期和两个零时偏移，返回预览指纹。`startHistory` 携带原范围、指纹和确认值。`resumeHistory` 按当前任务及下一步 ID 执行。`undoHistory` 只撤销该任务的独立派生项。审批沿用原有记忆审核操作。

@@ -48,7 +48,12 @@ async function pair(t){
 }
 test('selected history separates sources and cancels unfinished steps without undo',async t=>{
   const f=await pair(t),roles=['A','B'];
-  const {preview,sessions}=await f.action({action:'previewHistory',range,roles});
+  const ready=f.writer.modelReady;
+  f.writer.modelReady=()=>false;
+  assert.equal((await f.action({action:'previewHistory',range,roles})).modelReady,false);
+  f.writer.modelReady=ready;
+  const {preview,sessions,modelReady}=await f.action({action:'previewHistory',range,roles});
+  assert.equal(modelReady,true);
   assert.deepEqual(sessions.map(s=>s.eligible),[1,1]);
   const seen=[];
   f.writer.extractor.extract=async ms=>{seen.push(ms.map(m=>m.text));return []};

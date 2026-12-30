@@ -81,8 +81,8 @@ function recentCare(db:DatabaseSync,role:string,now:number){
     WHERE c.role_id=? AND c.asked BETWEEN ? AND ?
     AND json_type(m.value,'$.read')='true' AND json_type(m.value,'$.retrieve')='true'
     AND json_type(m.value,'$.stage.enabled')='true' AND json_type(m.value,'$.stage.care')='true'
-    AND EXISTS (SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings'
-      AND deleted=0 AND json_type(payload,'$.behavior0')='true')
+    AND coalesce(json_extract(m.value,'$.recallRole'),EXISTS (SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings'
+      AND deleted=0 AND json_type(payload,'$.behavior0')='true'))=1
     AND EXISTS (SELECT 1 FROM messages WHERE role_id=c.role_id AND turn_id=c.turn AND attempt_id=c.attempt
       AND author IN ('char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL AND source_ordinal IS NULL
       AND NOT COALESCE(payload->>'$.revoked',0))

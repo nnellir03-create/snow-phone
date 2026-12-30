@@ -28,6 +28,19 @@ const undo=(f,batch)=>f.action({action:'undoTransfer',batch,confirm:true});
 const report=f=>f.action({action:'exportMemories'});
 const sort=file=>file.memories.slice().sort((a,b)=>a.uuid.localeCompare(b.uuid));
 
+for(const mutation of ['label','folder','link'])test('Account import undo refuses a later '+mutation+' for the whole batch',async t=>{
+  const f=memoryFixture(t,{account:true}),file=data();
+  const batch=(await load(f,file)).transfers[0].id;
+  const view=await approve(f,batch);
+  const [source,target]=view.items.map(i=>i.id);
+  await f.action(mutation==='link'?{action:'spaceLink',space:'private:A',source,target,remove:false,type:'related',description:'Later',weight:0.5}:
+    {action:'label',ids:[source],...mutation==='label'?{tags:['later']}:{folder:'Later'}});
+  await assert.rejects(undo(f,batch),/memory_stale/);
+  const after=await f.action({action:'view'});
+  assert.equal(after.transfers[0].state,'active');
+  assert.equal(after.items.filter(i=>!i.archived).length,2);
+});
+
 test('Shared import, review, export and undo follow the card space without exporting private facts',async t=>{
   const f=memoryFixture(t,{account:true,legacyStore:true}),file=data();
   f.configure({read:true,retrieve:true});

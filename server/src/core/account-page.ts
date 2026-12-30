@@ -194,7 +194,7 @@ export const accountClient=`(()=>{
       if(!result.ok)throw Error(result.status===409?'busy':'archive_failed');
       if(action==='export')return result.blob();
       if(!(await result.json()).ok)throw Error('archive_failed');
-      if(action!=='clear')for(const kind of ['text','voice','image']){
+      if(action!=='clear')for(const kind of ['text','voice','image','embedding']){
         try{localStorage.removeItem(prefix+kind);}catch{/* A disabled storage area cannot supply device keys. */}
       }
       if(action==='clear')await window.SnowPhoneModelClient.releaseRoleMedia?.(role);
@@ -288,6 +288,7 @@ export const accountClient=`(()=>{
     const data=await result.json();
     return openedAt===undefined||data.openedAt===openedAt?data.tasks:[];
   };
+  const embeddingSlots=new Map();
   window.fetch=async(resource,init={})=>{
     if(typeof resource!=='string')return send(resource,init);
     const url=new URL(resource,location.href);
@@ -301,32 +302,63 @@ export const accountClient=`(()=>{
     }
     const signal=init.method==='POST'&&modelSignal(path,init.signal);
     if(signal)init={...init,signal};
-    const kind=path.includes('/b2/voice/')?'voice':path.includes('/b2/image/')?'image':'text';
+    const listing=path==='/api/v1/b2/draft-models'&&typeof init.body==='string'?JSON.parse(init.body):null;
+    const kind=path==='/api/v1/b2/embedding/settings'||listing?.embedding?'embedding':path.includes('/b2/voice/')?'voice':path.includes('/b2/image/')?'image':'text';
     const settings=path.match(/^\\/api\\/v1\\/b2\\/(?:voice\\/|image\\/)?settings(?:\\/([a-f0-9-]+))?$/);
     let draft;
-    if(settings&&['POST','PATCH'].includes(init.method)&&typeof init.body==='string'){
+    if((settings||path==='/api/v1/b2/embedding/settings')&&['POST','PATCH'].includes(init.method)&&typeof init.body==='string'){
       draft=JSON.parse(init.body);
     }
     if(init.method&&init.method!=='GET'&&needsDevice(path,init)&&
        !path.startsWith('/api/v1/b2/token-bill')&&!path.startsWith('/api/v1/b2/music/')&&
        (path.startsWith('/api/v1/b2/')||path.startsWith('/api/v1/business/memory/'))){
       const vault=load(kind);
-      const id=settings?.[1]||draft?.id;
+      const id=settings?.[1]||draft?.id||listing?.id;
+      let vectorRequest=false;
       let ids=id?[id]:vault.active||[];
       if(path==='/api/v1/b2/account-organize')ids=memoryIds(vault,
         typeof init.body==='string'&&JSON.parse(init.body)?.dispatch?['organize']:['organize','summary']);
       else if(path==='/api/v1/business/memory/action'){
         const action=typeof init.body==='string'?JSON.parse(init.body)?.operation?.action:'';
+        vectorRequest=['spaceCheck','spaceClassify','startHistory','continueHistory','resumeHistory','retry','indexBatch','rankPreview','search'].includes(action);
         ids=action==='summarize'?memoryIds(vault,['summary']):
-          ['spaceCheck','spaceClassify','startHistory','continueHistory','resumeHistory','retry','indexBatch','rankPreview','search'].includes(action)?memoryIds(vault,['organize']):[];
+          vectorRequest?memoryIds(vault,['organize']):[];
       }else if(path.startsWith('/api/v1/business/memory/')||path==='/api/v1/b2/settings-memory')ids=[];
-      const keys=ids.map(i=>vault[i]).filter(Boolean);
+      const keys=kind==='embedding'?[]:ids.map(i=>vault[i]).filter(Boolean);
+      if(kind==='embedding'||vectorRequest||['/api/v1/b2/private-chat','/api/v1/b2/account-wake','/api/v1/b2/sense-contact'].includes(path)){
+        const body=typeof init.body==='string'?JSON.parse(init.body):{};
+        const binding=body.ref?.binding||body.memory?.binding;
+        const slot=kind==='embedding'?(draft?.scope||listing?.embedding)?.slot:embeddingSlots.get(binding);
+        if(slot==='reuse'&&kind==='text'){
+          for(const i of memoryIds(vault,['organize']))if(vault[i]&&!ids.includes(i))keys.push(vault[i]);
+        }else if(slot&&/^[a-f0-9]{64}$/.test(slot)&&!draft?.key&&!listing?.key){
+          const credential=load('embedding')[slot];
+          if(credential)keys.push(credential);
+        }
+      }
       if(keys.length)headers.set('X-SP-Device',btoa(JSON.stringify(keys)));
     }
     const managed=modelPath.test(path)||diagnostics.test(path)||path==='/api/v1/business/memory/transfer';
     // A visit belongs to the document that opened it. Never resume it in a later one.
     const dispatch=continueTask&&init.method==='POST'&&managed&&path!=='/api/v1/b2/garden-visit'?continueTask:send;
     const result=await dispatch(resource,{...init,headers,redirect:'error'});
+    if(result.ok&&path.startsWith('/api/v1/business/memory/')){
+      const slot=result.headers?.get('X-SP-Embedding-Slot');
+      if(slot){
+        const binding=path.endsWith('/bind')?(await result.clone().json()).binding:JSON.parse(init.body).ref.binding;
+        if(embeddingSlots.size>=2048)embeddingSlots.delete(embeddingSlots.keys().next().value);
+        embeddingSlots.set(binding,slot);
+      }
+    }
+    if(result.ok&&kind==='embedding'&&draft){
+      const {configs:[row]}=await result.clone().json();
+      if(draft.key&&new URL(row.base).origin===new URL(draft.base).origin){
+        const vault=load(kind);
+        vault[draft.scope.slot]={...row,key:draft.key};
+        save(kind,vault);
+      }
+      return result;
+    }
     if(result.ok&&path.includes('/settings')&&!path.includes('settings-session')&&path.startsWith('/api/v1/b2/')){
       const data=await result.clone().json();
       if(Array.isArray(data.configs)){

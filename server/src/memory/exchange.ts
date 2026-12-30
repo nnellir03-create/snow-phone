@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {sharedSpace,spaceId,spaceLinks,spaceOwner} from './spaces.ts';
 import {factRows,factView} from './facts.ts';
-import {catalog,materials,materialRows,saveMaterial,setLabel,type Material} from './catalog.ts';
+import {catalog,editStamps,materials,materialRows,saveMaterial,setLabel,type Material} from './catalog.ts';
 import {contentFingerprint as fingerprint,hash,type Bucket} from './ob.ts';
 import type {MemoryWriter} from './jobs.ts';
 
@@ -35,7 +35,7 @@ type File=z.infer<typeof operitFile>;
 type Entry=z.infer<typeof entry>;
 type Link=z.infer<typeof link>;
 type Update={before:Material;folder:string;tags:string[];entry:Entry;after?:string};
-type Manifest={dependencies?:string;updates?:Update[];copies?:string[];state:'review'|'active'|'undone';stale?:boolean;entries:{uuid:string;fingerprint:string}[];links:Link[]};
+type Manifest={undoStamps?:[string,string][];dependencies?:string;updates?:Update[];copies?:string[];state:'review'|'active'|'undone';stale?:boolean;entries:{uuid:string;fingerprint:string}[];links:Link[]};
 const materialId=(uuid:string,space?:string)=>'material-external-'+(space?portableId(space,uuid):uuid);
 function transferStore(w:MemoryWriter,role:string){
   const space=w.account?spaceId(w,role):sharedSpace(w,role);
@@ -341,10 +341,14 @@ export function transfer(w:MemoryWriter,role:string,raw:Bucket[],op:Transfer){
       }
       for(const m of changes)saveMaterial(w,role,{...m,version:m.version+1,authorized:true});
       w.db.prepare(`UPDATE ${table} SET manifest=? WHERE ${column}=? AND id=?`)
-        .run(JSON.stringify({...manifest,state:'active'}),key,op.batch);
+        .run(JSON.stringify({...manifest,state:'active',...w.account&&{undoStamps:[...editStamps(w,role,materials(w,role))].filter(([id])=>changes.some(m=>m.id===id)||manifest.updates?.some(u=>u.before.id===id))}}),key,op.batch);
     });
   }else{
     w.repo.transaction(()=>{
+      if(w.account&&manifest.state==='active'&&manifest.undoStamps){
+        const current=editStamps(w,role,materials(w,role));
+        if(manifest.undoStamps.some(([id,stamp])=>current.get(id)!==stamp))return fail(409,'memory_stale');
+      }
       const labels=manifest.updates?.length?catalog(w,role):undefined;
       if(manifest.state==='active')for(const u of manifest.updates??[]){
         const m=all.find(x=>x.id===u.before.id);

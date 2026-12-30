@@ -131,6 +131,31 @@ export class ConfigRepository {
       ...(routes.length?{memoryModels:Object.fromEntries(routes.map(r=>[String(r.scene),r.config_id as string|null]))}:{}),
       approved:this.db.prepare('SELECT canonical_base_url AS base FROM approved_llm_upstreams WHERE revoked_at IS NULL ORDER BY canonical_base_url').all().map(row=>row.base)};
   }
+  embeddingProfile(slot:string){
+    if(!this.device||!this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='embedding_connection'").get())return;
+    const row=this.db.prepare('SELECT id,base FROM embedding_connection WHERE slot=?').get(slot);
+    if(row)return {id:String(row.id),base:String(row.base),protocol:'openai-compatible' as const};
+  }
+  embeddingKey(slot:string,base:string,id?:string){
+    const row=this.embeddingProfile(slot);
+    if(!row||row.id!==id||row.base!==base||!this.isApproved(base))return fail(422,'new_key_required');
+    return this.device!.key(row.id,base,row.protocol);
+  }
+  saveEmbedding(base:string,key:string|undefined,revision:number,validated:boolean,slot:string){
+    if(!this.device)return fail(403,'device_required');
+    return this.change(revision,()=>{
+      if(!validated&&!this.isApproved(base))return fail(422,'upstream_approval_required');
+      const old=this.embeddingProfile(slot);
+      if(!key)this.embeddingKey(slot,base,old?.id);
+      if(key&&base.includes(key))return fail(422,'credential_in_metadata');
+      if(validated)this.db.prepare(`INSERT INTO approved_llm_upstreams VALUES(?,?,NULL)
+        ON CONFLICT(canonical_base_url) DO UPDATE SET approved_at=excluded.approved_at,revoked_at=NULL`).run(base,new Date().toISOString());
+      const id=old?.base===base?old.id:randomUUID();
+      this.db.exec('CREATE TABLE IF NOT EXISTS embedding_connection(slot TEXT PRIMARY KEY,id TEXT NOT NULL,base TEXT NOT NULL) STRICT');
+      this.db.prepare('INSERT OR REPLACE INTO embedding_connection VALUES(?,?,?)').run(slot,id,base);
+      return id;
+    });
+  }
   hasMemoryRoutes(){return !!this.db.prepare('SELECT 1 FROM memory_model_routes LIMIT 1').get()}
   selectMemoryModels(revision:number,choices:z.infer<typeof memoryRoutes>){
     this.change(revision,()=>{

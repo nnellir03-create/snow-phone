@@ -8,8 +8,12 @@ test('Account stale proposals hide previous detail and only allow rejection',asy
   const {f,page,click,accept}=await accountScreen(t);
   await f.action({action:'writeNote',request:crypto.randomUUID(),title:'Cedar',content:'Cedar station',category:4,tags:[],folder:'Travel'});
   const message=f.add('Please search my memories');
-  const {session}=await f.action({action:'toolPanel',message});
-  const {result}=await f.action({action:'toolRun',name:'recall_character_memory',session,args:{query:'*',limit:1}});
+  const {session,usage}=await f.action({action:'toolPanel',message});
+  const {count,budget}=f.writer.permissions('A').value;
+  assert.deepEqual(usage,{count:0,spent:0,limit:count,budget});
+  const {result,usage:used}=await f.action({action:'toolRun',name:'recall_character_memory',session,args:{query:'*',limit:1}});
+  assert.equal(used.count,1);assert.ok(used.spent>0&&used.spent<=budget);
+  assert.deepEqual((await f.action({action:'toolPanel',message})).usage,usage);
   const args={entity_ref:result.items[0].entity_ref,target_folder_path:'SensitiveFolder'};
   await f.action({action:'toolRun',session,name:'move_memory',args,confirm:true});
   f.db.prepare("UPDATE memory_entities SET value=json_set(value,'$.locked',json('true')) WHERE json_extract(value,'$.title')='Cedar'").run();
@@ -130,6 +134,7 @@ test('Round4 browser undo isolates the approved history output from identical in
   assert.deepEqual([group.completed,group.review],[0,1]);
   const job=group.sessions[0].steps[0].job;
   await f.action({action:'approve',job});
+  assert.equal((await f.action({action:'view',section:'library'})).items.find(i=>i.title==='History output').fromHistory,true);
   f.add(text,{id:'shared'});
   await f.action({action:'save',message:'shared'});
   await f.action({action:'writeNote',request:crypto.randomUUID(),content:text,title:'Separate note',category:1,tags:[],folder:''});
@@ -151,6 +156,9 @@ test('Round4 legacy receipts cannot crowd out an eligible turn or show stale ref
   const message=f.add('Read Cedar');
   await f.action({action:'writeNote',request:crypto.randomUUID(),title:'Cedar',content:'Cedar walk',category:1,folder:'Trail',tags:[]});
   f.service.recordToolRead('A','turn','current',message,materialRows(materials(f.writer,'A')),4);
+  const recent=(await f.action({action:'view',section:'organizer'})).logs.find(log=>log.type==='recall');
+  assert.equal(recent.toolOnly,true);
+  assert.doesNotMatch(f.db.prepare("SELECT injected FROM memory_recall_logs WHERE attempt='current'").get().injected,/Cedar|toolOnly/);
   const insert=f.db.prepare("INSERT INTO memory_recall_logs VALUES('A',?,'turn',?,?,?,1)");
   for(let n=0;n<120;n++)insert.run(crypto.randomUUID(),message,Date.now()+10000+n,JSON.stringify([{id:'prior',text:'OB old receipt'}]));
   await click('dock:organizer');
@@ -242,11 +250,29 @@ test('saved messages use the local conversation without loading management data'
   assert.deepEqual(await page.evaluate(()=>globalThis.views),[{action:'view',summary:true}]);
 });
 
-async function accountScreen(t){
+for(const change of ['revision','revoked','private','auth','replace','text'])test('Account open evidence expires without a click on '+change,async t=>{
+  const {f,page,click}=await accountScreen(t,true);
+  f.add('Expected',{id:'shared'});
+  await f.action({action:'save',message:'shared'});
+  await click('library');
+  await page.locator('[data-mem^="detail:"]').first().click();
+  await page.locator('[data-mem^="source:"]').waitFor();
+  await page.evaluate(change=>{
+    const rows=globalThis.getSyntheticMessages();
+    const i=rows.findIndex(m=>m.role==='synthetic-char'&&m.id==='shared');
+    if(change==='replace')rows[i]={...rows[i]};
+    else rows[i][change]=change==='revision'?9:change==='auth'?false:change==='text'?'Changed':true;
+  },change);
+  await page.locator('[data-mem^="source:"]').waitFor({state:'detached',timeout:1500});
+  assert.equal(await page.locator('[data-mem=archive],[data-mem^="noteForm:"]').count(),0);
+  assert.doesNotMatch(await page.locator('.memory-ui').innerText(),/Expected/);
+});
+
+async function accountScreen(t,expose=false){
   const {memoryFixture}=await import('./memory-15-fixture.mjs');
   const f=memoryFixture(t,{account:true});
   f.configure({organize:true,read:true,retrieve:true,structure:true,write:true,review:false,advancedQueries:true,budget:6000,count:8});
-  const page=await openPhone(t,[],true);
+  const page=await openPhone(t,[],true,fixture,expose);
   const ops=[],errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.exposeFunction('accountAction',async op=>{ops.push(op);return f.action(op);});
@@ -295,6 +321,10 @@ test('Account panel pages within one session, confirms, reviews and persists a r
   const folder=async()=>(await f.action({action:'view',section:'manage'})).items.find(i=>i.title===second.items[0].title).folder;
   assert.equal(await folder(),'Travel');
   await click('toolReviews');
+  await page.locator('[data-mem="acctApprove:0"]').waitFor();
+  const review=await page.locator('.memory-ui').innerText();
+  assert.ok(review.includes('Travel')&&review.includes('Road/North')&&review.includes(second.items[0].title));
+  assert.doesNotMatch(review,/move_memory|entity_ref|target_folder_path/);
   await click('acctApprove:0');await accept();
   await page.locator('[data-mem^="acctApprove:"]').waitFor({state:'detached'});
   assert.equal(await folder(),'Road/North');
@@ -337,7 +367,7 @@ test('Account controls rename, retire and restore shared spaces and cancel unfin
   f.writer.extractor.extract=async()=>[];
   await click('dock:catalog');
   async function expand(){
-    await page.locator('details:has([data-rename])>summary').click();
+    await page.locator('[data-rename]').first().waitFor();
     assert.ok(await page.locator('[data-mem="acctRetire:0"]').isDisabled());
   }
   await expand();await page.fill('[data-rename="1"]','North');await click('acctRename:1');
@@ -381,6 +411,20 @@ test('Account refresh and cancellation remain available during an outstanding hi
   }finally{hold.resolve();}
 });
 
+test('Replacing an import file immediately invalidates the previous preview and pending submit',async t=>{
+  const {f,page,click}=await accountScreen(t);
+  await f.action({action:'writeNote',request:crypto.randomUUID(),title:'Sea',content:'Open sea',category:1,tags:[],folder:''});
+  const file=await f.action({action:'exportMemories'});
+  await click('dock:catalog');await click('transfer');await click('fileStrategy:create_new');
+  const select=name=>page.locator('[data-memory-import]').setInputFiles({name,mimeType:'application/json',buffer:Buffer.from(JSON.stringify(file))});
+  await select('first.json');await click('filePreview');
+  await page.locator('[data-mem=fileImport]').waitFor();
+  await select('next.json');
+  assert.equal(await page.locator('[data-transfer-preview],[data-mem=fileImport]').count(),0);
+  await click('fileStrategy:update');
+  assert.equal(await page.locator('[data-transfer-preview]').count(),0);
+});
+
 test('Account import re-previews every strategy, keeps existing content until approval and handles update-only files',async t=>{
   const {f,page,ops,click,accept}=await accountScreen(t);
   await f.action({action:'writeNote',request:crypto.randomUUID(),title:'Sky',content:'Blue sky',category:1,tags:[],folder:''});
@@ -393,7 +437,7 @@ test('Account import re-previews every strategy, keeps existing content until ap
   await page.locator('[data-transfer-preview]').waitFor();
   assert.equal(await page.locator('[data-mem=fileImport]').count(),0);
   for(const strategy of ['create_new','update']){
-    await page.selectOption('[data-fact=strategy]',strategy);
+    await click('fileStrategy:'+strategy);
     await page.locator('[data-mem=fileImport]').waitFor();
     assert.equal(ops.at(-1).strategy,strategy);
   }

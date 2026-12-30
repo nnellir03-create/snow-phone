@@ -152,13 +152,27 @@ export class LocalIndex{
   status(role:string,rows:Bucket[]){
     const encoder=this.encoder;
     let index=this.roles.get(role);
-    if(encoder&&this.store&&!this.closed&&rows.some(r=>r.material?.space)){
-      const keys=rows.map(r=>this.key(encoder,r));
-      index??=this.prepare(role,keys);
-      this.restore(role,rows,keys,index);
+    const groups=()=>({memories:{} as Record<number,number>,documents:{} as Record<number,number>});
+    const distribution=groups(),historical=groups();
+    if(this.store&&!this.closed&&rows.some(r=>r.material?.space)){
+      const keys=encoder?rows.map(r=>this.key(encoder,r)):[];
+      if(encoder)index??=this.prepare(role,keys);
+      for(const [i,row] of rows.entries()){
+        if(!row.material?.space)continue;
+        const saved:ReturnType<typeof this.store.stored>=this.store.stored(role,row);
+        const current=encoder&&saved&&saved.key===keys[i]&&saved.vector.length===encoder.dimensions;
+        if(current)index!.set(keys[i],saved.vector);
+        else if(encoder)index!.delete(keys[i]);
+        if(!saved)continue;
+        const sizes=current?distribution:historical;
+        const group=row.material.origin==='document'?sizes.documents:sizes.memories;
+        const size=saved.vector.length;
+        group[size]=(group[size]??0)+1;
+      }
     }
     const ready=encoder&&index?rows.filter(r=>index!.has(this.key(encoder,r))).length:0;
-    return {configured:!!encoder,version:encoder?.version,dimensions:encoder?.dimensions,total:rows.length,ready,missing:rows.length-ready};
+    return {configured:!!encoder,version:encoder?.version,dimensions:encoder?.dimensions,total:rows.length,ready,missing:rows.length-ready,
+      ...this.store&&{distribution,historical}};
   }
   private prepare(role:string,keys:string[]){
     if(this.closed)throw Error('Index closed');

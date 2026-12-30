@@ -446,5 +446,6 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     verify();
     if(canSuggest())writer.suggestForReview(role,source,domain,verify);
   };
-  return {definitions:offered,available,has,isWrite,verify,track,preload,use,canCorrect,canSuggest,suggest};
+  const usage=()=>({count,spent:tokens,limit:policy.value.count,budget:policy.value.budget});
+  return {definitions:offered,available,has,isWrite,verify,track,preload,use,canCorrect,canSuggest,suggest,usage};
 }

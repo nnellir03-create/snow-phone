@@ -26,7 +26,7 @@ export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),inte
   idle:z.int().min(1).max(60),count:z.int().min(1).max(10),retrieve:z.boolean(),write:z.boolean(),
   budget:z.int().min(1).max(8000),review:z.boolean(),retry:z.boolean(),hybrid:weightsSchema.optional(),structure:z.boolean().optional(),
   stage:stageOptions.optional(),selectionPreferences:z.string().max(800).optional(),advancedQueries:z.boolean().optional()});
-export const spaceSettings=settings.extend({hybrid:spaceWeightsSchema.optional()});
+export const spaceSettings=settings.extend({recallRole:z.boolean().optional(),writeRole:z.boolean().optional(),hybrid:spaceWeightsSchema.optional()});
 export const accountSettings=spaceSettings.omit({idle:true,interval:true});
 export const accountPolicy=(value:z.infer<typeof spaceSettings>)=>accountSettings.parse(
   Object.fromEntries(Object.entries(value).filter(([key])=>key!=='idle'&&key!=='interval')));
@@ -78,8 +78,8 @@ export class MemoryExtractor {
   constructor(private repository:ConfigRepository,private transport?:Transport,private managed?:ManagedBudget|false){}
   mayAutoWrite(role:string){return !this.managed||!this.managed.owner||this.allowed(role)}
   allowed(role:string){return this.managed===undefined||!!(this.managed&&this.managed.grant(role,'memory'))}
-  ready(scene:'memory-organize'|'memory-summary'){
-    if(!this.repository.hasMemoryRoutes?.())return true;
+  ready(scene:'memory-organize'|'memory-summary',requireSnapshot=false){
+    if(!requireSnapshot&&!this.repository.hasMemoryRoutes?.())return true;
     try{
       const snapshot=this.repository.snapshot(undefined,scene);
       // Existing managed grants are bound to the exact active configuration.
@@ -262,8 +262,8 @@ export class MemoryWriter{
           JOIN messages m ON m.role_id=g.role_id AND m.turn_id=NEW.turn_id
           WHERE g.role_id=NEW.role_id AND m.author='user' AND m.deleted=0
             AND m.source_ordinal IS NULL AND m.replaced_by_attempt IS NULL
-            AND json_extract(s.value,'$.organize')=1 AND EXISTS(SELECT 1 FROM app_records
-              WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_extract(payload,'$.behavior1')=1)
+            AND json_extract(s.value,'$.organize')=1 AND coalesce(json_extract(s.value,'$.writeRole'),EXISTS(SELECT 1 FROM app_records
+              WHERE domain='remaining-app' AND id='settings' AND deleted=0 AND json_extract(payload,'$.behavior1')=1))=1
           ON CONFLICT(space,role_id,message) DO UPDATE SET revision=excluded.revision,selected=0,stamp=excluded.stamp
             WHERE revision!=excluded.revision;
         END`);
@@ -356,8 +356,8 @@ export class MemoryWriter{
   mayExtract(role:string){
     return !(this.extractor instanceof MemoryExtractor)||this.extractor.allowed(role);
   }
-  modelReady(scene:'memory-organize'|'memory-summary'){
-    return !(this.extractor instanceof MemoryExtractor)||this.extractor.ready(scene);
+  modelReady(scene:'memory-organize'|'memory-summary',requireSnapshot=false){
+    return !(this.extractor instanceof MemoryExtractor)||this.extractor.ready(scene,requireSnapshot);
   }
   active(role:string){
     return !!this.db.prepare(this.account?"SELECT 1 FROM memory_runtime_registry r JOIN profiles p ON p.kind='char' AND p.id=r.role_id WHERE role_id=?":"SELECT 1 FROM memory_runtime_registry WHERE role_id=? AND archived=0").get(role);
@@ -393,7 +393,9 @@ export class MemoryWriter{
       value.hybrid=policy.weights;
       value.selectionPreferences=policy.rules;
     }
-    return {value,read:value.read&&flags.behavior0===true,auto:value.organize&&flags.behavior1===true};
+    const {recallRole,writeRole}=value as z.infer<typeof spaceSettings>;
+    return {value,roleBehavior:{recallRole:recallRole??(flags.behavior0===true),writeRole:writeRole??(flags.behavior1===true)},
+      read:value.read&&(recallRole??(flags.behavior0===true)),auto:value.organize&&(writeRole??(flags.behavior1===true))};
   }
   // Scope approvals to this database, the current space and the exact reviewed record.
   activeSpace(role:string){
@@ -1512,6 +1514,17 @@ export class MemoryWriter{
         if(writeSpace)this.repo.transaction(()=>{
           checkWrite();
           if(spaceProfile(this,role).space!==writeSpace.space)return fail(409,'memory_stale');
+          // Serialize the evidence check with insertion, including concurrent device retries.
+          if(row.mode==='manual'&&this.db.prepare(`SELECT 1 FROM memory_live_receipts r
+            JOIN memory_current_jobs j ON j.role_id=r.role_id AND j.id=r.job
+            JOIN memory_source_map s ON s.role_id=r.role_id AND s.job=r.job
+            JOIN memory_entities e ON e.id=r.bucket AND e.space=j.destination AND e.role_id=r.role_id
+            WHERE r.role_id=? AND j.destination=? AND j.mode='manual' AND j.state='done'
+              AND s.message=? AND s.revision=? AND json_extract(e.value,'$.quote')=1
+              AND json_extract(e.value,'$.quoteJob')=j.id`).get(role,writeSpace.space,first.id,first.revision)){
+            state('done');
+            return;
+          }
           // The space library owns the entity. Only the originating role
           // retains the private receipt and message IDs.
           const ids=organize?writeGraph(this,role,writeSpace.space,items,extras):items.map(item=>{

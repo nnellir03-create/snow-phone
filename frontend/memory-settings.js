@@ -1,4 +1,4 @@
-function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,select,live,link,entryInfo,
+function createMemorySettings({glass,tr,group,row,esc,toggle,btn,status,nativeStatus,select,live,link,entryInfo,
     categories,label,messages,route,visibleInChat,conversation,original,sourceKey,
     organizedByCharacter,title,name,role,connection,session,originName,relationNames,
     organizeButton}){
@@ -9,6 +9,9 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
     const disabled=p.loading||empty?'disabled':'';
     const input=Object.entries(labels).map(([key,text])=>'<label class="mem-row"><span>'+text+'</span><input type="range" min="0" max="'+(s.replyQueue?10:3)+'" step="0.05" value="'+d[key]+'" '+(/* standalone */!s.replyQueue?'data-ob':/* end standalone */'data-ranking-weight')+'="'+key+'"><output>'+d[key].toFixed(2)+'</output></label>').join('');
     const debug=p.data?.debug;
+    // Mirror spaceThreshold for pre-Operit weights until the server returns the exact value.
+    const scale=Math.max(d.lexical,d.tags??0,d.semantic);
+    const threshold=debug?.threshold??(p.toolThreshold?0:d.enabled&&!d.scale&&scale<=3?0.025*scale/10:0.025);
     const summary=debug?group('<div data-space-debug>'+
       row(tr('查询词','Search terms'),esc(debug.keywords.join(' | ')))+
       row(tr('片段','Fragments'),esc(debug.tokens.join(' · ')))+
@@ -30,22 +33,52 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
         (debug?row(tr('总分 / 命中片段','Score / Matched fragments'),h.score.toFixed(5)+' / '+h.matched):'')+
         '<small>'+Object.entries(h.parts).map(([key,x])=>labels[key]+' '+x.toFixed(debug?5:3)).join(' · ')+'</small>');
     });
-    const mode=s.replyQueue?select('mode',tr('排序模式','Ranking mode'),d.mode??'balanced',[
-      ['balanced',tr('均衡','Balanced')],['keyword',tr('关键词优先','Keyword first')],['semantic',tr('语义优先','Semantic first')]]):'';
+    const modes=[
+      ['balanced',tr('均衡','Balanced')],['keyword',tr('关键词优先','Keyword first')],['semantic',tr('语义优先','Semantic first')]];
+    const mode=s.replyQueue?select('mode',tr('排序模式','Ranking mode'),d.mode??'balanced',modes):'';
+    const sizes=(data,caption)=>data?group('<strong>'+caption+'</strong>'+['memories','documents'].map(key=>
+      row(key==='memories'?tr('记忆实测维度','Memory vector sizes'):tr('资料分块实测维度','Passage vector sizes'),
+        Object.entries(data[key]).sort((a,b)=>b[1]-a[1]||Number(a[0])-Number(b[0])).map(([size,n])=>size+'D × '+n).join(' · ')||'—')).join('')):'';
+    const measured=sizes(index.distribution,tr('当前配置','Current configuration'))+
+      sizes(index.historical,tr('历史留存','Previously stored'))+
+      (index.historical?status(tr('仅统计本空间仍可读取的已存向量。已覆盖或删除的向量无法追溯。','Only readable vectors still stored in this space are counted. Overwritten or deleted vectors are unavailable.')):'');
     const indexPanel='<div data-panel="indexer">'+group(index.configured?row(tr('长期索引','Long-term index'),index.ready+' / '+index.total)+
         '<progress class="mem-meter" value="'+index.ready+'" max="'+Math.max(1,index.total)+'"></progress>'+
-        '<small>'+esc(index.version.split(':')[0])+' · '+index.dimensions+'D · '+tr('待计算 ','Missing ')+index.missing+'</small>'+
+        '<small>'+esc(index.version.split(':')[0])+' · '+tr('配置 ','Configured ')+index.dimensions+'D · '+tr('待计算 ','Missing ')+index.missing+'</small>'+
         '<p class="mem-hint">'+(s.replyQueue?tr('空间向量按模型和内容版本保存在账号库。','Space vectors are stored by model and content version.'):
           tr('长期索引保存在运行内存，重启后可重建。','The in-memory index can be rebuilt after restart.'))+'</p>'+
         btn('reindex',tr('重建索引','Rebuild'),'soft',disabled)+
         (index.missing?btn('indexMore',tr('补齐下一批','Index next batch'),'soft',disabled):''):
         status(tr('语义检索暂不可用，已保留权重。其他通道按现有设置检索。','Semantic search is unavailable. Saved weights still apply to the other channels.')))+'</div>';
-    if(p.key==='indexer')return indexPanel+nativeStatus(p);
-    return group(toggle('enabled',tr('混合检索','Hybrid recall'),d.enabled)+mode+input+
+    if(glass&&p.key==='indexer'&&!index.configured)return '<div data-panel="indexer">'+group('<div class="empty">'+glass.ic('stack')+'<h3>'+tr('向量索引未启用','Index disabled')+'</h3>'+
+      glass.sub(tr('请先在记忆中心的 Embedding 中授权当前空间。','Enable embeddings in the memory center first.'))+'</div>')+'</div>'+measured+status(tr('现有关键词和关联检索仍按有效权重运行。','Keyword and link retrieval remain available.'));
+    if(glass&&p.key==='indexer')return glass.cap(tr('当前空间 · ','Current space · ')+glass.space(s))+
+      '<div data-panel="indexer">'+group('<div class="flow"><b data-keep-language>'+esc(s.indexModel||tr('向量索引','Vector index'))+'</b><span class="badge">'+tr('配置 ','Configured ')+index.dimensions+'D</span></div>'+
+      '<div class="index-num">'+index.ready+' <small>/ '+index.total+tr(' 条',' entries')+'</small></div><progress value="'+index.ready+'" max="'+Math.max(1,index.total)+'"></progress>'+
+      glass.sub(tr('待计算 ','Pending ')+index.missing+tr(' 条',' entries'))+'<div class="pair">'+btn('reindex',tr('重建索引','Rebuild'),'soft',index.total?disabled:'disabled')+
+      (index.missing?btn('indexMore',tr('补齐下一批','Index next batch'),'primary',disabled):'')+'</div>')+'</div>'+measured+nativeStatus(p);
+    if(p.key==='indexer')return indexPanel+measured+nativeStatus(p);
+    if(glass&&p.key==='rankTest')return empty?status(tr('请先开启读取与扩展检索。','Enable reading and extended search.')):
+      group('<label class="field"><span>'+tr('查询词','Query')+'</span><input type="search" data-mem-preview maxlength="256" required value="'+esc(p.query)+'"></label>'+
+        glass.sub(tr('用 | 分隔备选短语，用 * 匹配中间文字。仅试算当前范围，不发送聊天消息。','Separate alternatives with | and match gaps with *. No chat message is sent.'))+
+        glass.field('toolThreshold',tr('使用主动查询阈值 0','Use query threshold 0'),!!p.toolThreshold,tr('只改变试算阈值，不消耗对话额度。','Only changes the preview threshold.'))+
+        '<div class="flow"><small>'+(modes.find(([key])=>key===d.mode)||modes[0])[1]+' · '+
+          (Object.keys(d).some(k=>d[k]!==s.weights?.[k])?tr('草稿','Draft'):tr('已保存','Saved'))+
+          '</small><span class="badge">'+tr('阈值 ','Threshold ')+Number(threshold.toFixed(5))+'</span></div>'+
+        btn('rankPreview',tr('试算排名','Preview ranking'),'primary',disabled))+
+      glass.box('<details><summary>'+tr('本次权重','Effective weights')+'</summary>'+Object.entries(labels).map(([k,label])=>row(label,Number(d[k]||0).toFixed(2))).join('')+'</details>',true)+
+      '<div data-rank-results>'+nativeStatus(p)+summary+(p.data?.unavailable?status(tr('语义检索暂不可用。','Semantic search unavailable.')):'')+
+      (p.data?counts+(hits.join('')||status(tr('没有匹配的记忆','No matches'))):glass.sub(tr('试算后可查看命中片段、排名、分项与未选入原因。','Preview matches, rankings, scores and exclusions.')))+'</div>';
+    if(glass&&p.key==='ranking')return glass.cap(tr('排序与权重 · ','Ranking and weights · ')+glass.space(s))+
+      group(glass.field('enabled',tr('混合检索','Hybrid recall'),d.enabled,'')+mode+input+
+      glass.sub(s.libraryPolicy?tr('权重由当前空间共用，读取权限按角色分别判断。','Shared weights, per-character read permissions.'):tr('权重仅应用到当前角色的私有空间。','Weights apply to this private space.'))+
+      '<div class="pair">'+btn('resetWeights',tr('恢复默认','Reset weights'))+btn('saveWeights',tr('保存权重','Save weights'),'primary')+'</div>')+
+      glass.box(glass.next('rankTest',tr('模拟长期记忆检索','Preview long-term recall'),'',tr('只看排序和命中原因，不向角色发送消息。','Inspect rankings and matches without sending messages.')))+nativeStatus(p);
+    return (glass?'':group(toggle('enabled',tr('混合检索','Hybrid recall'),d.enabled)+mode+input+
       '<p class="mem-hint">'+(s.libraryPolicy?tr('权重对同一空间的角色生效，读取权限仍由各角色决定。','Weights apply across this space. Access stays per character.'):
         tr('按各路排名合并。保存后对当前角色生效。','Combine rankings. Save to apply to this character.'))+'</p>'+
       btn('resetWeights',tr('恢复默认','Reset weights'))+btn('saveWeights',tr('保存','Save'),'primary',p.loading?'disabled':''))+
-      (s.replyQueue?'':indexPanel)+
+      (s.replyQueue?'':indexPanel))+
       (empty?status(tr('模拟和重建需要记忆读取与扩展检索权限。','Enable memory reading and extended search to preview or rebuild.')):
         group('<label class="line">'+tr('模拟长期记忆检索','Preview long-term recall')+'<input data-mem-preview maxlength="256" value="'+esc(p.query)+'"></label>'+
           '<p class="mem-hint">'+(s.replyQueue?tr('按草稿权重与管理阈值试算，角色主动查询默认阈值为 0。关闭混合后仅用关键词。空格分词，用 | 分隔短语，用 * 匹配中间文字。语义检索仅查询已建索引。','Draft weights and the management threshold apply. Role queries default to zero. Hybrid off uses keywords only. Use spaces for words, | for phrases and * between fragments. Semantic search uses indexed entries only.'):tr('按草稿权重和可用纠正工具试算，不发送消息。实际入选还受本轮对话、工具影响。','Preview draft weights with eligible correction tools. No message is sent. Actual results depend on the dialogue and tools.'))+'</p>'+
@@ -56,13 +89,21 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
       (p.data&&!hits.length?status(tr('没有匹配的记忆','No matches')):counts+hits.join(''))+'</div>';
   }
   function settingsPage(s){
-    const p=s.screen,d=p.draft??={...s.settings};
+    const p=s.screen,d=p.draft??={...s.settings,...s.roleBehavior};
     const option=(key,text,presets)=>{
       const current=d[key];
       const values=presets.includes(current)?presets:[...presets,current].sort((a,b)=>a-b);
       return select(key,text,current,values.map(v=>[v,v]));
     };
     const saveButton=btn('apply',tr('保存','Save'),'primary');
+    if(glass&&p.key==='advanced')return glass.cap(tr('查询','Read'))+
+      glass.box(glass.field('retrieve',tr('扩展记忆检索','Extended search'),d.retrieve,'')+
+      glass.field('advancedQueries',tr('高级只读查询','Advanced read-only queries'),d.advancedQueries,tr('按标题、目录、时间、关系或资料段落查找。','Find by title, folder, date, link or passage.')))+
+      glass.cap(tr('写入与整理','Writing and organization'))+glass.box(glass.field('write',tr('允许写入','Allow writes'),d.write,'')+
+      glass.field('review',tr('写入前审核','Review before saving'),d.review,tr('关闭后可直接保存整理结果。手选、历史重整、合并和工具变更仍需批准。','Turn off to save automatic extractions directly. Selections, history, merges and tool changes still require approval.'))+
+      glass.field('retry',tr('失败重试','Retry failures'),d.retry,''))+
+      group('<label class="field"><span>'+tr('记忆预算（字节，含格式）','Memory budget in bytes, including formatting')+'</span><input type="number" min="1" max="8000" required data-mem-field="budget" value="'+d.budget+'"></label>'+
+      glass.sub(tr('可设为 1–8000 字节。放不下的整条记忆会跳过。','Use 1–8,000 bytes. Entries that do not fit are skipped.')))+btn('apply',tr('保存设置','Save settings'),'primary');
     if(p.key==='advanced')return group(toggle('retrieve',tr('扩展记忆检索','Extended memory search'),d.retrieve)+
       (/* standalone */s.replyQueue?/* end standalone */toggle('write',tr('允许写入','Allow writes'),d.write)+toggle('review',tr('写入前审核','Review before saving'),d.review)/* standalone */:toggle('write',tr('整理后直接入库','Save organized memories directly'),d.write&&!d.review)/* end standalone */)+
       (live&&(s.sections||s.transfers)?toggle('advancedQueries',tr('高级只读查询','Advanced read-only queries'),d.advancedQueries,
@@ -74,7 +115,9 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
       toggle('organize',tr('自动整理','Auto organize'),d.organize,
         /* standalone */s.replyQueue?/* end standalone */tr('按空间计划整理。是否直接入库由高级设置单独控制。','Runs on the space schedule. Direct saving is controlled separately in Advanced settings.')/* standalone */:
         s.settings.organize&&(!s.settings.write||s.settings.review)?tr('原有审核设置已保留，可在高级设置中开启直接入库。','Review is still on. Enable direct saving in Advanced settings.'):
-          tr('开启后，角色整理的记忆将直接存入记忆库。','When enabled, memories go straight to this character’s library.')/* end standalone */))+
+          tr('开启后，角色整理的记忆将直接存入记忆库。','When enabled, memories go straight to this character’s library.')/* end standalone */)+
+      (s.replyQueue?toggle('recallRole',tr('唤起回忆','Recall memories'),d.recallRole,tr('仅此角色，需同时允许读取。','This character only. Reading must also be enabled.'))+
+        toggle('writeRole',tr('主动写入回忆','Proactive writing'),d.writeRole,tr('仅此角色，自动整理和写入审批单独控制。','This character only. Organization and approval are separate.')):''))+
       group((/* standalone */s.replyQueue?/* end standalone */row(tr('回复后入队','Queue after reply'),tr('每 '+(s.checkInterval??5)+' 分钟检查，空间满 5 条后每个会话最多取 20 条','Every '+(s.checkInterval??5)+' min. At five per space, take up to 20 per chat'))/* standalone */:option('interval',tr('整理间隔（消息）','Interval (messages)'),[10,20,40])+option('idle',tr('空闲整理（分钟）','Idle time (min)'),[5,10,20])/* end standalone */)+
         option('count',tr('每轮召回上限','Maximum per turn'),[1,2,3,4,5,6,7,8,9,10])+
         '<p class="mem-hint">'+tr('长期记忆、参考资料、阶段摘要和主动读取共用条数与字节预算。可在高级设置调整当前预算（'+s.settings.budget+' 字节）。',
@@ -105,11 +148,31 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
         if(!m||m.id!==id||m.role!==route.roleId||m.revoked||m.text!==prior.text||!visibleInChat(m))return;
         if(conversation()[prior.index]===m||(shifted??=new Set(conversation())).has(m))return m;
       }).filter(Boolean);
-      if(originals.length)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong>'+originals.map(original).join(''));
+      if(originals.length)source=group((glass?'':'<strong>'+tr('来源聊天','Source chat')+'</strong>')+originals.map(original).join(''));
     }else if(message)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(message.text)+'</p>'+link(sourceKey(message),tr('查看原文','View original')));
     else if(item.quote||item.source)source=group('<strong>'+tr('来源聊天','Source chat')+'</strong><p data-keep-language>'+esc(item.quote||'')+'</p><small>'+tr('原消息不可定位','Original unavailable')+'</small>');
+    if(glass&&item.material){
+      const canEdit=item.origin==='written'&&!item.archived&&!item.chatQuote&&!item.fromHistory&&!item.material.extracted&&!item.sourceIds?.length,canLink=s.effective.read&&s.settings.retrieve&&s.settings.structure!==false&&item.readable;
+      const facts=s.factIds?.includes(item.id)||s.facts?.records.some(r=>r.bucket===item.id);
+      const links=canLink&&glass.nodes(s).has(item.id)?glass.relations(s,item.id):null;
+      p.originalMarkup=source;
+      return group('<div class="summaryRow"><div class="grow"><strong data-keep-language>'+esc(item.title)+'</strong>'+
+        glass.sub(esc([item.chatQuote?tr('聊天原话','Chat quote'):item.fromHistory?tr('历史重整','History'):item.material.extracted?tr('整理提取','Extracted'):originName(item.origin),item.date].filter(Boolean).join(' · ')))+'</div></div>'+
+        '<p class="prose" data-keep-language>'+esc(item.text)+'</p><div class="flow"><small>'+esc(item.folder||tr('未分类','Unfiled'))+'</small><small>v'+item.material.version+'</small></div>'+
+        (item.tags?.length?'<div class="chips">'+item.tags.map(t=>'<span class="badge" data-keep-language>'+esc(t)+'</span>').join('')+'</div>':''))+
+        glass.box(row(esc(name(role()))+tr('可读取',' can read'),item.readable?tr('是','Yes'):item.archived?tr('否 · 已归档','No · Archived'):tr('否','No'))+
+          (facts&&!item.archived?glass.next('facts:'+esc(item.id),tr('人物与事件标注','People and events')):'')+
+          (!item.archived&&item.editStamp?glass.next('glassMove',tr('目录和标签','Folder and tags'),esc(item.folder||tr('未分类','Unfiled'))):'')+
+          (source?glass.next('glassSource',tr('来源聊天','Source chat'),tr('查看原话','View original')):'')+
+          (item.locked||s.profile?.some(m=>m.id===item.id)?glass.next('catLock:'+esc(item.id),item.locked?tr('已锁定自动改写','Locked'):tr('允许自动改写','Automatic updates'),item.locked?tr('解锁','Unlock'):tr('锁定','Lock')):''))+
+        (links?glass.cap(tr('有向关系 · ','Directed links · ')+links.count,btn('linkFrom:'+esc(item.id),glass.ic('plus')+tr('关联','Link'),'plain'))+links.html:'')+
+        (item.canUndoMerge?btn('catUndo:'+esc(item.id),tr('撤销合并','Undo merge')):'')+
+        '<div class="'+(canEdit?'pair':'flow')+'">'+btn('archive',item.archived?tr('恢复到记忆库','Restore to library'):tr('归档','Archive'),item.archived?'primary':'soft')+
+        (canEdit?btn('noteForm:'+esc(item.id),tr('编辑内容','Edit content'),'primary'):'')+'</div>';
+    }
     if(item.material)return '<section class="glass mem-card"><strong data-keep-language>'+esc(item.title)+
       '</strong><span data-keep-language>'+esc(item.text)+'</span></section>'+evidence+source+
+      (item.canUndoMerge?btn('catUndo:'+esc(item.id),tr('撤销合并','Undo merge')):'')+
       (item.material.space&&(s.factIds?.includes(item.id)||s.facts?.records.some(r=>r.bucket===item.id))?
         group(link('facts:'+esc(item.id),title('facts'))):'')+
 /* standalone */      (!s.replyQueue&&item.canFlag?group('<span data-material-version="'+item.material.version+'"></span>'+
@@ -173,7 +236,27 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
     }
   }
   function recallPage(s){
-    const {injected,tokens}=s.turn;
+    const {injected,tokens,diagnostics:d}=s.turn;
+    if(glass){
+      s.screen.docs=injected;
+      const origin=s.turn.toolOnly?tr('工具查询','Tool query'):d?tr('对话召回','Conversation recall'):tr('读取回执','Read receipt');
+      const summary=d?tr('检索候选 ','Candidates ')+d.raw+tr(' 条 · 关键词命中 ',' · Keyword matches ')+d.lexical+tr(' 条 · 语义命中 ',' · Semantic matches ')+d.semanticHits:
+        origin+tr(' · 读取 ',' · Read ')+injected.length+tr(' 条',' entries');
+      return glass.cap(origin,s.turn.time?esc(new Date(s.turn.time).toLocaleString()):'')+
+        group('<b>'+summary+'</b>'+glass.sub(esc(name(role()))+' · '+glass.space(s))+
+          glass.sub(tr('回执未保留查询原文。','The original query was not retained.')))+
+        glass.cap(tr('已选入','Included'),injected.length+' · ≈ '+Math.ceil(tokens/3)+' Token')+
+        glass.box(injected.map(({material:m,id},i)=>{
+          const doc=s.documents?.find(x=>x.id===m?.id&&x.authorized&&x.version===m.version);
+          const item=s.byId.get(id);
+          return doc||item?glass.next(doc?'catHit:'+i:'detail:'+esc(id),esc((doc||item).title),'v'+m.version,
+            doc?tr('参考资料 · 查看原文','Source · View passage'):esc(item.text.slice(0,90))):status(tr('此引用当前无法打开','Reference unavailable'));
+        }).join(''))+
+        glass.cap(tr('命中说明','Matches'))+(d?glass.box(row(tr('关键词','Keywords'),d.lexical)+row(tr('语义匹配','Semantic'),d.semanticHits)+row(tr('工具补充','Tools'),d.tools)):
+          s.turn.toolOnly?glass.box(row(tr('工具查询读取','Tool read'),injected.length)):status(tr('这次读取只保留了来源，没有记录命中过程。','Only references remain for this read.')))+
+        glass.cap(tr('未选入原因','Exclusions'))+(d?glass.box(row(tr('已过滤','Filtered'),d.filtered)+row(tr('重复内容','Duplicates'),d.duplicate)+row(tr('对话中已有','Already present'),d.present)+row(tr('超出预算','Over budget'),d.budget)+row(tr('超过条数','Count limit'),d.count)):
+          status(tr('没有可用的排除记录。','No exclusion details available.')));
+    }
     return group(row(tr('本轮读取','Read this turn'),injected.length)+row(live?tr('Token 估算','Estimated tokens'):tr('Token 消耗','Tokens used'),live?Math.ceil(tokens/3):tokens??'—'))+
       (live&&!injected.length?status(memoryReason(s.turn.reason)):'')+
       injected.map(i=>'<article class="glass mem-card" data-keep-language><strong>'+esc(i.title||originName(i.material?.origin))+'</strong>'+
@@ -187,7 +270,15 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
 /* standalone */      if(s.replyQueue&&log.type==='legacyUnavailable')return '';
       if(log.type==='legacyUnavailable')return group(row(tr('旧提案已保留','Legacy proposal preserved'),log.time)+
         status(tr('原库已停用，不能查看内容、重试或批准。','The old library is offline. Content, retries and approvals are unavailable.')));/* end standalone */
+      if(glass&&s.screen.key==='proposal'&&s.screen.job!==log.job)return '';
       if(log.type==='review'){
+        if(glass&&s.screen.key==='organizer'){
+          const first=log.review?.[0],count=log.review?.length||0;
+          return btn('proposal:'+esc(log.job),'<span class="orange">'+(log.history?tr('历史重整','History'):log.selected?tr('手选提取','Selected messages'):tr('自动提取','Automatic extraction'))+'</span>'+
+            '<div class="summaryRow"><div class="grow"><strong data-keep-language>'+esc(first?.unavailable?tr('依据不可用','Evidence unavailable'):first?.title||tr('待审核记忆','Review memory'))+'</strong>'+
+            glass.sub(count+tr(' 条记忆',' memories')+(log.reviewLinks?.length?' · '+log.reviewLinks.length+tr(' 条关系',' links'):'')+
+              (first?.merge?' · '+first.merge.length+tr(' 条合并为 1 条',' into 1'):''))+'</div></div>','box reviewcard');
+        }
         const mergeRecord=id=>s.items.find(i=>i.id===id&&(
           i.material?.space&&i.material.space===(s.organizerSpace||s.libraryPolicy?.space||s.spaces?.space)&&i.readable&&!i.archived||
           s.facts?.records.some(r=>r.bucket===id)));
@@ -215,6 +306,28 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
           btn('approve:'+i,tr('确认整批写入','Approve batch'),'soft','disabled')+btn('reject:'+i,tr('忽略','Dismiss'),'soft',disabled));
         const locked=relations.some(r=>!r)||log.review.some(m=>m.unavailable||m.graph?.refs.some(r=>!mergeRecord(r.id))||
           m.merge?.some(id=>!mergeRecord(id)||mergeRecord(id).locked)||m.link&&['corrects','conflict','duplicate'].includes(m.link.type)&&s.items.some(i=>i.id===m.link.target&&i.locked));
+        const plan=glass&&log.review.length===1&&log.review[0].merge?.length?log.review[0]:null;
+        const footer=glass?'<div class="shortActions"><div class="pair">'+btn('reject:'+i,tr('忽略整批','Dismiss batch'),'soft',disabled)+
+          btn('approve:'+i,tr('确认写入','Approve batch'),'primary',locked?'disabled':disabled)+'</div></div>':'';
+        if(plan&&!locked&&!log.reviewLinks?.length&&!log.profileEntries?.length&&!log.profileSkipped){
+          const originals=plan.merge.map(mergeRecord);
+          const edges=(s.facts?.edges||[]).filter(e=>plan.merge.includes(e.source)||plan.merge.includes(e.target));
+          return glass.cap((log.history?tr('历史重整','History'):log.selected?tr('手选提取','Selected'):tr('自动提取','Auto'))+tr(' · 整批审核',' · Batch review'),
+            '<span class="badge">'+plan.merge.length+tr(' 条合并为 1 条',' into one')+'</span>')+
+            (log.semanticUnavailable?status(tr('本批未使用语义检索','Semantic search unavailable')):'')+
+            glass.cap(tr('合并与冲突','Merge and conflicts'),tr('归档原记忆','Archive originals'))+
+            group((plan.reason?'<p data-keep-language>'+esc(plan.reason)+'</p>':'')+
+              glass.sub(tr('批准后原记忆归档，依据保留。提交时会重新核对版本与锁定状态。','Approval archives the originals and preserves evidence. Versions and locks are checked again.')))+
+            originals.map(m=>group('<div class="flow"><b data-keep-language>'+esc(m.title)+'</b><span class="badge">v'+m.material.version+tr(' · 未锁定',' · Unlocked')+'</span></div>'+
+              '<p class="prose" data-keep-language>'+esc(m.text)+'</p>'+
+              (m.sourceIds||[]).map(id=>{
+                const prior=s.sources.get(id),message=prior?.message;
+                if(!message||message.role!==route.roleId||message.revoked||message.private||message.auth===false||message.v!==prior.v||message.revision!==prior.revision||message.text!==prior.text||!visibleInChat(message)||!conversation().includes(message))return '';
+                return '<div class="ancestry">'+original(message)+'</div>';
+              }).join(''))).join('')+
+            (edges.length?glass.cap(tr('关系重定向','Redirected links'))+group(edges.map(e=>row(esc(mergeRecord(e.source)?.title||'—')+' → '+esc(mergeRecord(e.target)?.title||'—'),esc(relationNames()[e.type]||e.type))).join('')):'')+
+            glass.cap(tr('合并结果','Merged memory'),glass.space(s))+group('<b data-keep-language>'+esc(plan.title)+'</b><p class="prose" data-keep-language>'+esc(plan.content)+'</p>')+footer;
+        }
         return group('<strong>'+(log.history?tr('历史重整 · 待审核','Historical memory · Review'):tr('待审核记忆','Review memory'))+'</strong>'+
         (s.replyQueue?row(tr('整批审核','Batch review'),log.review.length+tr(' 条 · ',' entries · ')+(log.reviewLinks?.length??0)+tr(' 条关系',' links')):'')+
         (log.semanticUnavailable?status(tr('本批未使用语义检索','Semantic search unavailable for this batch')):'')+
@@ -231,7 +344,16 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
               '<p data-keep-language>'+esc(item.content)+'</p>';
           }
           if(item.merge)return aliases+status(tr('合并后将用以下新记忆替代原记录，原记录保留在历史中。','Approval replaces these records with the proposed memory and preserves their history.'))+
-            '<ul>'+item.merge.map(id=>'<li data-keep-language>'+esc(mergeRecord(id)?.text||tr('旧记录不可用','Prior record unavailable'))+'</li>').join('')+'</ul>'+
+            '<details open><summary>'+tr('查看原文','View originals')+' · '+item.merge.length+'</summary><ul>'+item.merge.map(id=>'<li data-keep-language>'+esc(mergeRecord(id)?.text||tr('旧记录不可用','Prior record unavailable'))+'</li>').join('')+'</ul></details>'+
+            item.merge.map(id=>{
+              const source=mergeRecord(id);
+              if(!s.replyQueue||!source?.material)return '';
+              const links=s.facts?.edges?.filter(e=>e.source===id||e.target===id)??[];
+              return '<small data-keep-language>'+esc(source.title||'')+' · v'+source.material.version+
+                ' · '+tr('当前私聊依据 ','Sources in this chat ')+(source.sourceIds?.length||0)+(source.locked?' · '+tr('已锁定','Locked'):'')+'</small>'+
+                links.map(e=>'<small>'+tr('关系将转向合并结果','Link will redirect to result')+' · '+esc(e.type)+' · '+
+                  esc(mergeRecord(e.source===id?e.target:e.source)?.title||tr('关联条目','Linked entry'))+'</small>').join('');
+            }).join('')+
             '<strong>'+tr('合并结果','Merged memory')+'</strong><p data-keep-language>'+esc(item.content)+'</p>';
           const prior=item.link&&(item.link.target.startsWith('new')&&item.graph?
             {text:log.review[Number(item.link.target.slice(3))-1]?.content}:mergeRecord(item.link.target));
@@ -243,7 +365,7 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
         (log.profileSkipped?status(tr('档案授权、锁或版本已变化，本批不会追加档案。','Profile access, lock or revision changed. This batch will not append to the profile.')):'')+
         (log.profileEntries||[]).map(j=>status(tr('追加到档案','Append to profile')+' · '+esc(log.review[j].content))).join('')+
         (locked?status(tr('关联的档案已锁定或不可用。请核对原记录。','A related record is locked or unavailable. Check the original records.')):'')+
-        btn('approve:'+i,s.replyQueue?tr('确认整批写入','Approve batch'):tr('确认写入','Approve'),'soft',locked?'disabled':disabled)+btn('reject:'+i,tr('忽略','Dismiss'),'soft',disabled));
+        (glass?'':btn('approve:'+i,s.replyQueue?tr('确认整批写入','Approve batch'):tr('确认写入','Approve'),'soft',locked?'disabled':disabled)+btn('reject:'+i,tr('忽略','Dismiss'),'soft',disabled)))+footer;
       }
       if(log.type==='failed')return group(row(tr('整理失败','Failed to organize'),log.time)+
         (Number.isInteger(log.attempts)?row(tr('已尝试','Attempts'),log.attempts)+
@@ -265,9 +387,17 @@ function createMemorySettings({tr,group,row,esc,toggle,btn,status,nativeStatus,s
       '<p class="mem-hint">'+tr('最近 100 条可选消息中最多选 20 条。与自动候选合计满 5 条后分组提取，选中消息的结果先审核。','Select up to 20 of the latest 100 eligible messages. Queued with automatic candidates. Extraction starts at five. Review selected results before saving.')+'</p>'+
       s.selectable.map((m,i)=>'<label style="display:block;padding:8px;overflow-wrap:anywhere"><input type="checkbox" data-memory-source="'+i+'" '+disabled+'> '+esc(m.preview)+'</label>').join('')+
       btn('runSelected',tr('选中消息入队','Queue selection'),'primary',disabled)+'</details>'):'';
+    if(glass&&s.screen.key==='proposal')return actions||status(tr('提案已变化，请返回重新核对。','Proposal changed. Go back and check again.'));
+    if(glass){
+      if(s.screen.key==='queueView')return glass.cap(tr('当前私聊','Current chat'),tr('最多 20 条','Up to 20'))+
+        group(glass.sub(tr('从最近 100 条可选消息中选择。手选消息优先入队，整理结果先送审。','Choose from the last 100 eligible messages. Selected messages are queued for review.'))+
+          (s.selectable||[]).map((m,i)=>'<label class="row"><input type="checkbox" class="pickmark" data-memory-source="'+i+'"><span class="grow" data-keep-language>'+esc(m.preview)+'</span></label>').join(''))+
+        '<div class="shortActions">'+btn('runSelected',tr('选中消息入队','Queue selection'),'primary',disabled)+'</div>';
+      return glass.organizer(s,actions,select,queued);
+    }
     const degraded=s.logs.find(l=>l.type!=='recall')?.semanticUnavailable;
     return (degraded?status(tr('上次整理未能使用语义检索。请检查向量配置和索引。','Semantic search was unavailable during the last run. Check the embedding settings and index.')):'')+
-      (s.replyQueue?group(link('toolReviews')):'')+actions+select+group('<p class="mem-hint">'+hint+'</p>'+organizeButton(s))+
+      (s.replyQueue?group(link('toolReviews')+link('phase')+link('rebuild')+link('transfer')):'')+actions+select+group('<p class="mem-hint">'+hint+'</p>'+organizeButton(s))+
       (recall<0?'':group(link(live?'turn:'+recall:'recalled',tr('最近一次读取记录','Latest read receipt'))))+
       (!live&&s.result?status(s.result):'');
   }
