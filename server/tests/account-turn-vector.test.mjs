@@ -1,0 +1,237 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {memoryFixture} from './memory-15-fixture.mjs';
+import {CloudEmbeddings} from '../dist/memory/cloud.js';
+
+const weights={enabled:true,lexical:10,tags:0,links:.4,semantic:1,scale:'operit'};
+const original='An amber vehicle rests in bay seven.';
+const paraphrase='Where did I park the orange car?';
+const literal='Where is the Cedar lantern?';
+const main='The Cedar lantern hangs in the loft.';
+async function fixture(t,{index=true,policy,hybrid=weights}={}){
+  let approved=true,revision=1;
+  const calls=[];
+  const cloud=new CloudEmbeddings({
+    snapshot:()=>({id:'demo',revision,protocol:'openai-compatible',key:'synthetic',base:'https://example.test/v1/'}),
+    read:()=>({revision}),isApproved:()=>approved
+  },async(_url,req)=>{
+    assert.ok(req.beforeSend());
+    const {input}=JSON.parse(req.body);
+    calls.push(input);
+    if(input[0].startsWith('query: '))await f.before?.(req);
+    assert.ok(req.beforeSend());
+    return Response.json({data:input.map((text,index)=>({index,embedding:
+      text.includes('vehicle')||text.includes('orange')?[1,0,0]:
+      text.includes('lantern')?[0,1,0]:[0,0,1]}))});
+  });
+  const f=memoryFixture(t,{account:true,cloud});
+  f.configure({read:true,retrieve:true,automaticRecall:true,...hybrid&&{hybrid},...policy&&{vectorPolicy:policy}});
+  const add=async(content,title='Trip')=>{
+    const request=randomUUID();
+    await f.action({action:'writeNote',request,title,content,category:3,folder:'',tags:[]});
+    return 'material-'+request;
+  };
+  const id=await add(original,'Vehicle'),second=await add(main,'Cedar lantern');
+  const {spaces:{space,schedule,provider}}=await f.action({action:'view'});
+  await f.action({action:'spacePolicy',space,revision:schedule.revision,embedding:{model:'demo',dimensions:3,provider:provider.provider}});
+  if(index)await f.action({action:'indexBatch'});
+  calls.length=0;
+  const search=async(query,signal=AbortSignal.timeout(5000))=>{
+    let trace;
+    const rows=await f.service.searchSpace('A',query,()=>{},'automatic',undefined,undefined,{signal,trace:result=>trace=result});
+    return {rows:rows.map(r=>r.content),trace};
+  };
+  return Object.assign(f,{id,second,add,calls,search,revoke:()=>{approved=false;revision++}});
+}
+
+test('Smart automatic search sends one whole query only for informative weak or empty local results',async t=>{
+  const f=await fixture(t);
+  assert.deepEqual((await f.search(literal)).rows,[main]);
+  assert.deepEqual((await f.search('Hello there!')).rows,[]);
+  assert.deepEqual((await f.search('Keep this private. '+paraphrase)).rows,[]);
+  assert.deepEqual((await f.search('Do not search my memories. '+paraphrase)).rows,[]);
+  assert.deepEqual(f.calls,[]);
+  const found=await f.search(paraphrase);
+  assert.deepEqual(found.rows,[original]);
+  assert.deepEqual(f.calls,[['query: '+paraphrase]]);
+  assert.equal(found.trace.semantic,'ready');
+  assert.equal(found.trace.vectorReady,2);
+  assert.ok(found.trace.contributions.get(f.id).semantic>0);
+  assert.equal(found.trace.hits.semantic,1);
+  f.revoke();
+  assert.throws(found.trace.verify);
+});
+
+for(const [query,answer,rival] of [
+  ['Where is the yellow ski helmet?','The yellow ski helmet is in locker 4.','The red ski helmet is under the porch.'],
+  ['紫色的帆布手提袋放在哪里？','紫色的帆布手提袋放在柜子里。','红色的帆布手提袋放在窗台上。']
+]){
+  test('A relationship cannot override a distinguishing qualifier • '+query,async t=>{
+    const f=await fixture(t,{policy:'always'});
+    const source=await f.add(answer),target=await f.add(rival);
+    assert.deepEqual((await f.search(query)).rows,[answer]);
+    await f.action({action:'spaceLink',space:'private:A',source,target,remove:false,type:'related',weight:1});
+    assert.deepEqual((await f.search(query)).rows,[answer]);
+  });
+}
+
+test('Automatic graph expansion uses one authorized hop without lexical overlap',async t=>{
+  const f=await fixture(t);
+  const third=await f.add('A brass key opens the east gate.');
+  const link=(source,target)=>f.action({action:'spaceLink',space:'private:A',source,target,remove:false,type:'related',weight:1});
+  await link(f.second,f.id);await link(f.id,third);
+  const result=await f.search(literal);
+  assert.deepEqual(result.rows,[main,original]);
+  assert.ok(result.trace.contributions.get(f.id).links>0);
+  assert.equal(result.trace.hits.links,1);
+  assert.deepEqual(f.calls,[]);
+  f.configure({structure:false});
+  assert.throws(result.trace.verify);
+  assert.deepEqual((await f.search(literal)).rows,[main]);
+});
+
+test('A missing automatic index never rebuilds or uploads a passage',async t=>{
+  const f=await fixture(t,{index:false});
+  const result=await f.search(paraphrase);
+  assert.deepEqual(f.calls,[]);
+  assert.deepEqual(result.rows,[]);
+  assert.equal(result.trace.reason,'unindexed');
+});
+
+for(const [label,settings,query,expected,requests,reason] of [
+  ['off',{policy:'off'},paraphrase,[],0,'off'],
+  ['forced',{policy:'always'},literal,[main],1,'always'],
+  ['zero semantic',{policy:'always',hybrid:{...weights,semantic:0}},literal,[main],0,'disabled'],
+  ['hybrid off',{policy:'always',hybrid:{...weights,enabled:false}},literal,[main],0,'disabled'],
+  ['implicit semantic weight',{hybrid:null},paraphrase,[original],1,'no_match'],
+  ['weak local match',{},'Where is the orange vehicle parked?',[original],1,'weak'],
+  ['relevant negative preference',{},'I do not like the orange car.',[original],1,'no_match'],
+  ['greeting',{policy:'always'},'Good morning!',[],0,'no_topic'],
+  ['no semantic support',{},'Where is the invoice?',[],1,'no_match']
+]){
+  test('Automatic vector policy • '+label,async t=>{
+    const f=await fixture(t,settings);
+    const result=await f.search(query);
+    assert.deepEqual(result.rows,expected);
+    assert.equal(f.calls.length,requests);
+    assert.equal(result.trace.reason,reason);
+  });
+}
+
+test('A near tie triggers an extra check and the winner is not padded with weak lexical rows',async t=>{
+  const f=await fixture(t);
+  await f.add('A duplicate color orange scarf rests on the table.');
+  await f.add('Another orange outfit is in the trunk.');
+  const found=await f.search('Where is the orange car?');
+  assert.deepEqual(f.calls,[['query: Where is the orange car?']]);
+  assert.equal(found.trace.reason,'ambiguous');
+  assert.deepEqual(found.rows,[original]);
+  assert.equal(found.trace.semantic,'partial');
+  assert.equal(found.trace.hits.lexical,2);
+  assert.equal(found.trace.filtered,2);
+  assert.deepEqual([...found.trace.contributions.keys()],[f.id]);
+});
+
+test('A temporal particle following the noun does not veto an exact Chinese match',async t=>{
+  const f=await fixture(t);
+  const content='我的猫大麦一听见吸尘器就钻进床底。';
+  await f.add(content);
+  assert.deepEqual((await f.search('我的猫大麦听见吸尘器时有什么反应？')).rows,[content]);
+  assert.equal(f.calls.length,0);
+});
+
+for(const mode of ['failed','timeout','cancel','changed','revoked']){
+  test('Semantic query safety • '+mode,async t=>{
+    const f=await fixture(t,{policy:'always'});
+    const controller=new AbortController();
+    let allowed;
+    f.before=async req=>{
+      if(mode==='timeout')await new Promise(resolve=>req.signal.addEventListener('abort',resolve,{once:true}));
+      if(mode==='failed')throw Error('synthetic provider failure');
+      if(mode==='cancel')controller.abort();
+      if(mode==='changed')f.db.prepare("UPDATE memory_entities SET value=json_set(value,'$.version',2) WHERE id=?").run(f.second);
+      if(mode==='revoked')f.configure({automaticRecall:false});
+      allowed=req.beforeSend();
+    };
+    if(mode==='failed'||mode==='timeout'){
+      const result=await f.search(literal,controller.signal);
+      assert.deepEqual(result.rows,[main]);
+      assert.equal(result.trace.reason,mode);
+    }else{
+      await assert.rejects(f.search(literal,controller.signal));
+      assert.equal(allowed,false);
+    }
+    assert.equal(f.calls.length,1);
+  });
+}
+
+test('A graph neighbor is excluded for a different speaker and trace rechecks its edge',async t=>{
+  const f=await fixture(t);
+  const third=await f.add('Alice always keeps the spare key under the door.');
+  const edge=(target,remove=false)=>f.action({action:'spaceLink',space:'private:A',source:f.second,target,remove,type:'related',weight:1});
+  await edge(f.id);await edge(third);
+  const result=await f.search('Can I bring the Cedar lantern?');
+  assert.deepEqual(result.rows,[main,original]);
+  await edge(f.id,true);
+  assert.throws(result.trace.verify);
+});
+
+test('Do not fill an underspecified request with unrelated owners or weekly slots',async t=>{
+  const f=await fixture(t,{policy:'off'});
+  const records=['妈妈的读书会地点是西厅。','爸爸的读书会地点是东厅。','周二小提琴排练在南门。','周三小提琴排练在北门。'];
+  for(const r of records)await f.add(r);
+  for(const [question,expected] of [['读书会地点在哪儿？',[]],['妈妈的读书会地点在哪儿？',[records[0]]],
+    ['小提琴排练在哪儿？',[]],['星期三小提琴排练在哪儿？',[records[3]]],['星期四小提琴排练在哪儿？',[]]]){
+    assert.deepEqual((await f.search(question)).rows,expected,question);
+  }
+});
+
+test('A classifier followed by a noun does not force an unrelated person constraint',async t=>{
+  const f=await fixture(t);
+  await f.search('晚上来杯乌龙会不会影响入睡？');
+  assert.equal(f.calls.length,1);
+});
+
+test('Generic overlap alone is not a positive match',async t=>{
+  const f=await fixture(t);
+  await f.add('睡前喝浓茶会让我整晚失眠。');
+  await f.add('I unwind by playing the cello after work.');
+  for(const query of ['公路旅行坐客运会让我反胃吗？','How do I usually get to work?']){
+    assert.deepEqual((await f.search(query)).rows,[]);
+  }
+});
+
+for(const [name,first,second,query,qualified] of [
+  ['year','The 2024 festival starts in May.','The 2025 festival starts in July near the lantern display.',
+    'When does the festival start?','When does the 2024 festival start?'],
+  ['compound noun','The leather travel pass is in the desk.','The cotton travel pass is under the lantern.',
+    'Where is the travel pass?','Where is the leather travel pass?'],
+  ['Chinese compound','蓝色的瑜伽训练背包放在卧室。','白色的瑜伽训练背包放在客厅的 lantern 旁。',
+    '瑜伽训练背包放在哪儿？','蓝色的瑜伽训练背包放在哪儿？']
+]){
+  test('Unspecified competing records need a qualifier even when only one vector wins • '+name,async t=>{
+    const f=await fixture(t,{index:false});
+    await f.add(first,'A');await f.add(second,'B');
+    await f.action({action:'indexBatch'});
+    f.calls.length=0;
+    const result=await f.search(query);
+    assert.deepEqual(result.rows,[]);
+    assert.equal(result.trace.reason,'ambiguous');
+    assert.equal(result.trace.hits.lexical,2);
+    assert.equal(result.trace.filtered,2);
+    assert.deepEqual((await f.search(qualified)).rows,[first]);
+  });
+}
+
+test('An excluded term cannot re-enter through an exact title, link or forced vector query',async t=>{
+  const f=await fixture(t,{policy:'always'});
+  const hidden='The Cedar lantern was inspected beside the bridge.';
+  const id=await f.add(hidden,'Cedar lantern');
+  await f.action({action:'spaceLink',space:'private:A',source:f.second,target:id,remove:false,type:'related',weight:1});
+  const {rows,trace}=await f.search('Where is the Cedar lantern? Exclude the bridge.');
+  assert.deepEqual(rows,[main]);
+  assert.equal(trace.hits.links,0);
+  assert.equal(trace.hits.semantic,0);
+  assert.deepEqual(f.calls,[]);
+});

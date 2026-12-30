@@ -28,7 +28,7 @@ import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact} from '../b1/client.ts';
 import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenTask,
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
-import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,
+import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,scopedObject,
   directAppPackages,discoveryReads,domain,firstReads,gardenLook,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,profilePrivacyBoundary,
   priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,orderMandate,paymentTarget,selectPrivateTools,spendsFunds} from './tool-selection.ts';
 import {dreamSpecies,seedNames} from './couple-reading-tools.ts';
@@ -508,7 +508,7 @@ function sceneQuery(input:ChatInput,name:string,scope:string){
 }
 
 export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repository:ConfigRepository,
-  transport:Transport|undefined,headers:Record<string,string>,deadlines?:{first:number;idle:number;total:number},bridge?:BrowserToolBridge,memory?:Pick<MemoryService,'prepare'|'current'|'recall'>&Partial<Pick<MemoryService,'openTools'|'observePressure'|'userProfile'|'conversationSummary'|'recallBudget'|'bindScene'>>,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
+  transport:Transport|undefined,headers:Record<string,string>,deadlines?:{first:number;idle:number;total:number},bridge?:BrowserToolBridge,memory?:Pick<MemoryService,'prepare'|'current'|'recall'>&Partial<Pick<MemoryService,'openTools'|'recordSkippedRecall'|'observePressure'|'userProfile'|'conversationSummary'|'recallBudget'|'bindScene'>>,syntheticCalendarPilot:boolean|'get_upcoming_events'=false,agentLimits?:AgentLimits,strict=false,syntheticSchedulePilot=false,
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport,
   conversations?:Pick<import('../business/conversation-repository.ts').ConversationRepository,'canInviteToToys'>,sense?:SenseAccess,
   timeAllowed?:(req:FastifyRequest)=>boolean,amber?:AmberModel,accountActive?:(req:FastifyRequest)=>boolean,plugins?:PluginSource,
@@ -804,6 +804,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const provider=foreground&&chat?chat:origin?defaultTransport:transport;
     // A live bridge checks the turn as part of validating its snapshot.
     let verifyRequest:()=>void=verifyTurn;
+    let firstProviderReply=true;
     const scoped:Transport|undefined=provider&& (async(url,request)=>{
       verifyRequest();
       if(waitForReply)request={...request,waitForReply:true};
@@ -816,6 +817,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           return (timed??dailyEvent)?.dispatch()??true;
         }catch{return false;}
       }}:request);
+      if(response.ok){
+        if(firstProviderReply&&accountRepo&&contextEligible&&origin&&memoryRole&&reference&&!accountRecall)
+          memory?.recordSkippedRecall?.(memoryRole,body.turnId,body.attemptId,origin.id,
+            skipRecall||memoryPrivacyBoundary(policyInput.current.text)?'privacy':'disabled');
+        firstProviderReply=false;
+        memoryTools?.sent();
+      }
       const grant=authorizedBodies.get(response);
       if(grant)grants.add(grant.check);
       return response;
@@ -887,10 +895,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       (mcp?'':musicChoicesV1(listening??[]))+
       (!mcp&&game?starTrailV1:'')+(bar?amberGuidance(bar,!mcp&&canOfferAmber):'')+(barText?' '+noToolsV1:'')+
       (!mcp&&options?.question?coupleActionsV1.question:'');
-    // Account chat reads long-term memory only through a model-selected tool.
-    // This also covers older clients that omit chatSource.
+    // Only verified account turns may use the separate per-role opt-in.
+    const accountRecall=accountRepo&&origin&&chatContext&&contextEligible&&!describeCapabilities&&!priceOnly&&
+      !skipRecall&&memoryTools?.automatic&&canReadAppSnapshot({...policyInput,current:{
+        text:scopedObject(policyInput.current.text)??policyInput.current.text.replace(/不要包含/gu,'排除')}},['memory']);
     const automaticRecall=!accountRepo&&!skipRecall&&!amberEvent&&!recall&&isChat;
-    let memoryReserve=sceneRead?.budget??(automaticRecall&&memoryRole&&reference?memory?.recallBudget?.(memoryRole):0);
+    let memoryReserve=sceneRead?.budget??((automaticRecall||accountRecall)&&memoryRole&&reference?memory?.recallBudget?.(memoryRole):0);
     const extra=plainAIS?estimateText(plainChatInstructionV1):0;
     const barCost=bar?estimateText(amberData)+(eventLabel?estimateText(eventLabel):0):0;
     const ruleCost=extraRules?estimateText(extraRules):0;
@@ -1135,6 +1145,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         memoryTools.track([],0,new Map(),undefined,{recent:built.recent,utcOffsetMinutes:body.context.time?.utcOffsetMinutes,
           timeAllowed:timeAllowed?()=>timeAllowed(req):undefined});
       }
+      if(accountRecall)await memoryTools!.recallAccount(built,controller.signal,validateMemory);
       if(automaticRecall&&memory&&body.memory){
         const midterm=contextEligible&&!describeCapabilities?{recent:built.recent,
           utcOffsetMinutes:timeBlock?body.context.time?.utcOffsetMinutes:undefined,

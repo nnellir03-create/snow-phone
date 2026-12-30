@@ -27,10 +27,13 @@ test('authorized library includes real titles, document facets and empty folders
   const result=await f.action({action:'view',section:'library'});
   assert.ok(result.items[0].topics.includes('Train'));
   assert.deepEqual(result.documents[0].tags,['sea']);
+  assert.ok(result.documents[0].updated>0);
   assert.ok(result.libraryFolders.includes('Empty'));
   assert.ok(!JSON.stringify(result).includes('Private document body'));
   f.configure({retrieve:false});
-  assert.equal((await f.action({action:'view',section:'library'})).documents[0].tags,undefined);
+  const restricted=(await f.action({action:'view',section:'library'})).documents[0];
+  assert.equal(restricted.tags,undefined);
+  assert.equal(restricted.updated,undefined);
 });
 
 test('space link reversal is atomic, revision guarded and preserves a conflicting reverse link',async t=>{
@@ -79,7 +82,8 @@ test('reviewed menu, inline selection, archive, filter and permissions use the l
   await tap('addMenu');await page.locator('.sheet [data-mem=noteForm]').waitFor();
   await tap('noteForm');await page.fill('[data-fact=title]','列车座位');await page.fill('[data-fact=content]','靠窗');
   await page.fill('[data-fact=tags]','旅行, 靠窗');await tap('catWrite');
-  await tap('filters');await page.fill('[name=tagSearch]','旅行');await page.check('[data-tag-filter=旅行]');
+  await tap('filters');assert.equal(await page.locator('[name=tagSearch],[data-tag-filter]').count(),0);
+  await page.selectOption('[data-facet=topic]','列车座位');
   await page.locator('[data-mem=glassDone]').filter({hasText:'1'}).waitFor();await tap('glassDone');
   const checkActions=async(n,archive=false)=>{
     for(const k of ['catMove','catTags','catArchive',...archive?[]:['catMerge']])
@@ -135,7 +139,7 @@ test('account graph link list and creation honor both filtered endpoints',async 
   await tap('detail:');await tap('facts:');await tap('edgeEdit');await tap('factTarget:');
   await page.fill('[data-fact=description]','一起旅行');await tap('saveEdge');
   await page.locator('[data-mem^="edgeEdit:"]').first().waitFor();
-  await enter();await tap('filters');await page.check('[data-tag-filter=靠窗]');await tap('glassDone');await tap('spaceGraph');
+  await enter();await tap('filters');await page.selectOption('[data-facet=topic]','列车座位');await tap('glassDone');await tap('spaceGraph');
   const sheet=page.locator('.sp-layer'),manage=page.locator('.graph-foot [data-mem=linksView]');
   await tap('linksView');assert.doesNotMatch(await sheet.innerText(),/海边旅行/);
   assert.match(await manage.innerText(),/0/);assert.match(await sheet.innerText(),/当前范围内的关系/);

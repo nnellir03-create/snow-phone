@@ -7,7 +7,7 @@ import type {LocalAccess} from '../security.ts';
 import {abortable} from '../upstream.ts';
 import {barText,sceneMatch,recentForScene,projectedContext,sceneBooks,type Scope} from './scene-context.ts';
 import {validOriginals} from './source-window.ts';
-import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {localMemoryOnly,memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import {fallbackTopicKeys,hasActionQuestion,questionEvidence,recalledPhrase} from './midterm-match.ts';
 import {ContextBuilder} from '../context.ts';
 import type {LocalMemoryRef} from '../business/chat-context.ts';
@@ -18,9 +18,12 @@ import {reviewGraph} from './space-graph.ts';
 import {MemoryWriter,MemoryScheduler,spaceSettings,settings,domains} from './jobs.ts';
 import {groupActions,groupHistory,rebuild,rebuildActions,rebuildView,undoRebuild} from './rebuild.ts';
 import {externalLinks,invalidateReviews,transfer,transferActions,transferRequest,transfers} from './exchange.ts';
+import {maintenanceLog} from './maintenance.ts';
+import {turnTrace,traceTurn,type TurnTrace,type ToolTrace} from './turn-trace.ts';
 import {reviewActions,reviewTools} from './proposals.ts';
 import {panelActions,ToolPanel} from './tool-panel.ts';
 import {openMemoryTools} from './role-tools.ts';
+import {automaticSearch,currentMemories,type SearchOptions} from './automatic.ts';
 import {privateDocumentRows} from './query.ts';
 import {inspectDialogue,readMidterm,type DialogueRef,type MidtermInput,type MidtermRead} from './midterm.ts';
 import {hash,type Bucket,type OBAdapter} from './ob.ts';
@@ -29,7 +32,7 @@ import {currentFiles,qualifierMatch} from './vault-index.ts';
 import {fuse,LocalIndex,standardWeights,topical,spaceWeightsSchema,weightsSchema} from './hybrid.ts';
 import {factStamp,editFacts,evidenceGuard,factActions,factQuery,factRows,factView,groupSources,hasFacts,rankFacts,saveVersion,
   snapshotEvidence,type SnapshotEvidence} from './facts.ts';
-import {applySpace,members,resolveBinding,sharedSpace,spaceActions,spaceId,spaceLinks,spaceOptions,spacePolicy,spaceProfile,spaceView,vectorStore} from './spaces.ts';
+import {automaticWeights,applySpace,members,resolveBinding,sharedSpace,spaceActions,spaceId,spaceLinks,spaceOptions,spacePolicy,spaceProfile,spaceView,vectorStore} from './spaces.ts';
 import {applyCatalog,editStamps,catalog,catalogActions,checkMaterials,documentInfo,materialMatches,materialRows,
   materials,materialSource,profile,receiptScope,saveMaterial,tagged} from './catalog.ts';
 
@@ -490,7 +493,7 @@ export class MemoryService{
     return {rows,originals,pool,observed,failure,current:()=>version===this.revision(role)};
   }
   private async spaceResult(role:string,query:string,check:()=>unknown,weights:z.infer<typeof spaceWeightsSchema>,
-      threshold:number,pool:Bucket[],signal:AbortSignal,requested?:Bucket[]){
+      threshold:number,pool:Bucket[],signal:AbortSignal,requested?:Bucket[],localOnly=false){
     const w=this.writer,space=spaceId(w,role),policy=w.permissions(role),revision=this.revision(role);
     if(!policy.read||!policy.value.retrieve)return fail(403,'memory_search_disabled');
     const phrase=recalledPhrase(query);
@@ -517,7 +520,7 @@ export class MemoryService{
       }
     };
     verify();
-    const matches=await spaceSemantic(this.forRole(role),role,pool,query,weights,signal,verify,branches);
+    const matches=localOnly?[]:await spaceSemantic(this.forRole(role),role,pool,query,weights,signal,verify,branches);
     verify();
     const edges=policy.value.structure===false?[]:[...spaceLinks(w,space),...externalLinks(w,role,pool)];
     const baseline=requested??(branches?branches.flatMap(b=>b.text.includes('*')?[]:
@@ -526,12 +529,19 @@ export class MemoryService{
     const result=rankSpace(tagged(pool,catalog(w,role)),query,weights,matches??[],edges,baseline,threshold,branches);
     return {...result,unavailable:matches===undefined,rows:result.rows.map(r=>original.get(r.id)!)};
   }
-  async searchSpace(role:string,query:string,check:()=>unknown,mode:'manual'|'owner'='owner',scope?:Bucket[],threshold?:number){
+  async searchSpace(role:string,query:string,check:()=>unknown,mode:'manual'|'owner'|'automatic'='owner',scope?:Bucket[],threshold?:number,options?:SearchOptions){
+    if(mode!=='owner'&&localMemoryOnly(query))options={...options,localOnly:true};
+    if(mode==='automatic')return automaticSearch(this,role,query,check,()=>{
+      const index=this.forRole(role),revision=this.cloud?.revision();
+      return {index,verify:()=>{
+        if(index!==this.forRole(role)||revision!==this.cloud?.revision())fail(403,'memory_stale');
+      }};
+    },options);
     const w=this.writer,weights=w.permissions(role).value.hybrid??spaceDefaults;
     const pool=scope??this.modelRows(role,materialRows(materials(w,role)));
     const requested=privateDocumentRows(query,pool);
     return (await this.spaceResult(role,query,check,weights,threshold??(mode==='manual'?0:spaceThreshold(weights)),
-      requested??pool,AbortSignal.timeout(20000),requested)).rows;
+      requested??pool,AbortSignal.timeout(20000),requested,options?.localOnly)).rows;
   }
   library(role:string,query:string){
     const w=this.writer,p=w.permissions(role);
@@ -849,26 +859,54 @@ export class MemoryService{
   modelRows(role:string,originals:Bucket[],checks?:SnapshotEvidence){
     return this.confirmed(role,originals,true,true,checks).filter(row=>!this.writer.filteredDomain(row));
   }
-  recordToolRead(role:string,turn:string,attempt:string,message:string,rows:Bucket[],tokens:number){
+  private readTrace(role:string,attempt:string){
+    const w=this.writer;
+    if(!w.account)return;
+    const row=w.db.prepare('SELECT data FROM memory_recall_diagnostics WHERE role_id=? AND attempt=? AND space=?')
+      .get(role,attempt,spaceId(w,role));
+    if(row)return turnTrace.safeParse(JSON.parse(String(row.data))).data;
+  }
+  recordSkippedRecall(role:string,turn:string,attempt:string,message:string,reason:'privacy'|'disabled'){
+    const w=this.writer;
+    if(!w.account)return;
+    const {read,value}=w.permissions(role);
+    if(!read||!value.retrieve||!('automaticRecall' in value&&value.automaticRecall))return;
+    this.recordToolRead(role,turn,attempt,message,[],0,traceTurn(value.vectorPolicy??'smart',reason));
+  }
+  recordToolRead(role:string,turn:string,attempt:string,message:string,rows:Bucket[],tokens:number,trace?:TurnTrace,tools?:ToolTrace){
     const w=this.writer;
     w.repo.transaction(()=>{
       const log=w.db.prepare('SELECT injected FROM memory_recall_logs WHERE role_id=? AND turn=? AND attempt=? AND message=?')
         .get(role,turn,attempt,message);
-      // Account chat has no automatic read to seed the receipt.
       if(!log){
-        if(w.account&&rows.length){
+        if(w.account&&(rows.length||trace)){
           w.db.prepare('INSERT INTO memory_recall_logs VALUES(?,?,?,?,?,?,?)')
             .run(role,attempt,turn,message,Date.now(),JSON.stringify(this.logItems(role,rows)),tokens);
-          this.recallRefs.set(JSON.stringify([role,turn,attempt]),{toolOnly:true});
+          if(trace)w.db.prepare('INSERT INTO memory_recall_diagnostics VALUES(?,?,?,?)')
+            .run(role,attempt,spaceId(w,role),JSON.stringify(trace));
+          else this.recallRefs.set(JSON.stringify([role,turn,attempt]),{toolOnly:true});
           if(this.recallRefs.size>512)this.recallRefs.delete(this.recallRefs.keys().next().value!);
         }
         return;
       }
       const existing=JSON.parse(String(log.injected)) as {id:string}[];
       const prior=w.account?accountReferences(existing,spaceId(w,role)):existing;
-      if(w.account&&(!prior.length||prior.length!==existing.length))
+      if(w.account&&prior.length!==existing.length)
         return fail(409,'memory_stale');
       const combined=new Map([...prior,...this.logItems(role,rows)].map(item=>[item.id,item]));
+      const detail=this.readTrace(role,attempt);
+      if(detail&&(tools||combined.size>prior.length)){
+        if(tools){
+          detail.diagnostics.toolCalls+=tools.toolCalls;
+          detail.diagnostics.toolElapsedMs+=tools.toolElapsedMs;
+          detail.diagnostics.toolLimited+=tools.toolLimited;
+        }
+        const added=combined.size-prior.length;
+        detail.diagnostics.tools+=added;
+        for(let i=0;i<added;i++)detail.contributions.push({tool:true});
+        w.db.prepare('UPDATE memory_recall_diagnostics SET data=? WHERE role_id=? AND attempt=?')
+          .run(JSON.stringify(detail),role,attempt);
+      }
       const diagnostics=this.recallRefs.get(JSON.stringify([role,turn,attempt]))?.diagnostics;
       if(diagnostics)diagnostics.tools+=combined.size-prior.length;
       w.db.prepare('UPDATE memory_recall_logs SET injected=?, tokens=tokens+? WHERE role_id=? AND turn=? AND attempt=?')
@@ -1116,7 +1154,7 @@ export class MemoryService{
     });
     if(part==='settings'){
       const indexed=showIndex?this.modelRows(role,[...rows,...materialRows(all,true,false)]):[];
-      return {...common,...indexInfo(indexed)};
+      return {...common,...indexInfo(indexed),...w.account&&{automaticWeights:automaticWeights(w,role)}};
     }
     const approval=w.importApproval(role,rows),meta=catalog(w,role);
     const pendingImports=new Set(all.filter(m=>m.kind==='imported'&&!m.authorized).map(m=>m.id));
@@ -1145,7 +1183,7 @@ export class MemoryService{
     });
     const documents=all.filter(m=>m.kind==='document').map(m=>part&&part!=='manage'?
       {id:m.id,version:m.version,authorized:m.authorized,...w.account&&read&&value.retrieve&&part==='library'&&m.authorized&&!m.hidden&&!m.archived&&
-        {title:m.title,space:m.space,...meta.get(m.id)}}:documentInfo(m,meta));
+        {title:m.title,space:m.space,updated:m.updated,...meta.get(m.id)}}:documentInfo(m,meta));
     const library={...common,items,documents,...w.account&&{currentSpace:spaceId(w,role),
       ...part==='library'&&{libraryFolders:spaceView(w,role,all).folders}}};
     const management=()=>({...w.account&&{spaces:{...spaceView(w,role,all),stamp:factStamp(w,role,stamps),provider:this.cloud?.available()??null,embeddingSlot:hash(spaceId(w,role)),independent:this.cloud?.available(true,hash(spaceId(w,role)))??null,configRevision:this.cloud?.revision?.()}},profile:profile(w,role,ownerRows,meta,checks),rebuilds:rebuildView(w,role),transfers:transfers(w,role,all)});
@@ -1162,13 +1200,14 @@ export class MemoryService{
     const reviewSources=w.db.prepare('SELECT message,revision FROM memory_source_map WHERE role_id=? AND job=?');
     const jobs=w.db.prepare(`SELECT j.*, (SELECT space FROM memory_space_jobs b WHERE b.role_id=j.role_id AND b.job=j.id) AS reviewSpace,
       json_extract(j.candidates,'$.extras.semanticUnavailable') AS semanticUnavailable,
+      json_extract(j.candidates,'$.extras.batch') AS batch,
       (SELECT count(*) FROM memory_source_map s WHERE s.role_id=j.role_id AND s.job=j.id) n,
       EXISTS(SELECT 1 FROM memory_write_records r WHERE r.role_id=j.role_id AND r.job=j.id) written
       FROM memory_jobs j WHERE role_id=? AND state!='ready'
         ${w.account?'AND j.id IN (SELECT id FROM memory_current_jobs WHERE role_id=j.role_id AND destination=?)':''}
       ORDER BY state='review' DESC,state='failed' DESC,created DESC,j.rowid DESC LIMIT 100`).all(role,...w.account?[spaceId(w,role)]:[]);
     const last=this.latest.get(role);
-    const logs=[...jobs.map(j=>{
+    const logs=[...w.account?maintenanceLog(w,role):[],...jobs.map(j=>{
       const state=w.jobState(j);
 
       const draft=state==='review'?JSON.parse(String(j.candidates)):undefined;
@@ -1189,6 +1228,7 @@ export class MemoryService{
         reason:state==='failed'?w.failureReason(role,String(j.id)):undefined,
         ...(w.canSplit(j)&&{canSplit:true}),
         ...(j.semanticUnavailable&&{semanticUnavailable:true}),
+        ...w.account&&j.batch&&{batch:JSON.parse(String(j.batch))},
         ...profileSkipped&&{profileSkipped},...projection};
     }),
       ...recalls.map(r=>({time:Number(r.created),type:'recall',tokens:r.tokens,...(r.toolOnly?{toolOnly:true}:{}),...(r.diagnostics?{diagnostics:r.diagnostics}:{}),reason:last&&last.attempt===r.attempt?last.reason:undefined,injected:w.account?r.injected:JSON.parse(String(r.injected))}))].sort((a,b)=>b.time-a.time);
@@ -1327,10 +1367,21 @@ export class MemoryService{
       // Logs keep only material identities. Resolve the exact delivered version
       // and passage, never the latest content under an old receipt.
       const ids=saved.flatMap(item=>item.material?[item.material.id]:[]);
-      const passages=ids.length&&value.retrieve?materialRows(materials(w,role,ids)):[];
-      const items=saved.flatMap(item=>{
+      let passages=ids.length&&value.retrieve?materialRows(materials(w,role,ids)):[];
+      const trace=w.account&&value.retrieve?this.readTrace(role,String(log.attempt)):undefined;
+      if(w.account&&(trace||'automaticRecall' in value&&value.automaticRecall))
+        passages=currentMemories(w,role,passages);
+      const sources:{origin:string;version:number;extracted?:boolean}[]=[];
+
+      const contributions:TurnTrace['contributions']=[];
+      const items=saved.flatMap((item,index)=>{
         const row=item.material?passages.find(r=>r.id===item.id&&isDeepStrictEqual(r.material,item.material)&&!w.filteredDomain(r)):
           visible.find(r=>r.id===item.id&&r.title===item.title&&r.content===item.text);
+        if(w.account&&row?.material){
+          const {origin,version,extracted}=row.material;
+          sources.push({origin,version,...extracted&&{extracted}});
+          if(trace)contributions.push(trace.contributions[index]??{});
+        }
         return row?[{title:row.title,text:row.content}]:[];
       });
       if(refs?.local?.length)items.push(...inspectLocal(w,role,refs.local));
@@ -1344,8 +1395,12 @@ export class MemoryService{
       if(refs?.dialogue)items.push(...inspectDialogue(w,role,String(log.message),refs.dialogue));
       if(refs?.phase)items.push(...w.stages.inspect(role,String(log.turn),refs.phase));
       const stale=saved.length||refs?.local?.length||refs?.history?.length||refs?.dialogue?.length||refs?.phase;
-      return {recorded:true,items,...(refs?.diagnostics&&{diagnostics:{...refs.diagnostics}}),
-        ...(!items.length&&{reason:stale?'changed':refs?.reason??'untraceable'})};
+      // Suppress aggregate counts after an entity becomes inaccessible. Never
+      // expose stats for another space or advance a superseded version.
+      const complete=trace&&trace.contributions.length===saved.length&&items.length===saved.length;
+      return {recorded:true,items,...sources.length&&{sources},...(refs?.diagnostics&&{diagnostics:{...refs.diagnostics}}),
+        ...complete&&{diagnostics:trace.diagnostics,contributions},
+        ...(!items.length&&{reason:stale?'changed':trace?.reason??refs?.reason??'untraceable'})};
     }
     if(op.action==='save'){
       const source=w.source(role,op.message);
@@ -1405,7 +1460,9 @@ export class MemoryService{
       const saved={...op.value};
       if(w.account){
         const previous=w.permissions(role).value;
-        for(const key of ['recallRole','writeRole'] as const)if(saved[key]===undefined&&key in previous)
+        if(saved.hybrid===undefined&&previous.hybrid)saved.hybrid=previous.hybrid;
+        if(saved.vectorPolicy===undefined&&'vectorPolicy' in previous)saved.vectorPolicy=previous.vectorPolicy;
+        for(const key of ['recallRole','writeRole','automaticRecall','organizerAgent'] as const)if(saved[key]===undefined&&key in previous)
           saved[key]=(previous as typeof saved)[key];
       }
       if(sharedSpace(w,role)){

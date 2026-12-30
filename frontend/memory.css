@@ -238,6 +238,9 @@
 #view #snow-space .toolbar{display:flex;align-items:center;gap:6px;justify-content:space-between;padding:0 var(--pad) 7px;min-height:46px}
 #view #snow-space .toolbar .dir{flex:1;justify-content:flex-start;min-height:40px;gap:7px;font-size:.95em;font-weight:550;padding-left:4px}
 #view #snow-space .toolbar .dir span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#view #snow-space .toolbar .dir{min-width:0}
+#view #snow-space .toolbar .sort-time{flex:none;width:40px;height:40px;padding:0;border-radius:12px;color:var(--ink)}
+#view #snow-space .toolbar .sort-time .ic{width:21px;height:21px}
 #view #snow-space .dir .ic:last-child{width:14px;color:var(--muted)}
 #view #snow-space .segments{display:grid;grid-template-columns:1fr 1fr;align-items:center;background:light-dark(#e8e9ef,#25252b);border-radius:23px;padding:3px;gap:1px}
 #view #snow-space .segments button{padding:4px 10px;line-height:20px;font-size:12px;gap:4px;background:none;color:var(--muted);border-radius:22px;min-height:30px}
@@ -514,15 +517,12 @@
 #view #snow-space .facet-scroll{overflow:auto;min-height:0;scrollbar-width:none;overscroll-behavior:contain}
 #view #snow-space .facet-caption{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;line-height:1.5}
 #view #snow-space .facet-caption b{font-weight:520}
-#view #snow-space .facet-caption [data-tag-count],#view #snow-space .facet-n,#view #snow-space .facet-context{color:var(--muted);font-size:.91em}
-#view #snow-space .facet-n{margin-left:5px;font-variant-numeric:tabular-nums}
+#view #snow-space .facet-context{color:var(--muted);font-size:.91em}
 #view #snow-space .facet-chips button{max-width:100%;overflow-wrap:anywhere;min-height:36px}
-#view #snow-space .facet-chips button[aria-pressed=true] .facet-n{color:inherit}
 #view #snow-space .facet-footer{display:grid;gap:10px;padding-top:10px;border-top:1px solid var(--hair)}
 #view #snow-space .facet-context{display:flex;align-items:center;gap:6px;min-width:0}
 #view #snow-space .facet-context svg{width:14px;height:14px;flex:none}
 #view #snow-space .facet-context span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#view #snow-space .facet-search{border:none;background:var(--soft);border-radius:13px;padding:10px 12px;margin-top:8px;width:100%;min-height:44px}
 #view #snow-space .facet-current{flex:none;display:flex;align-items:center;max-width:100%;min-width:0;overflow:hidden}
 #view #snow-space .scope>.facet-current{padding:0 var(--pad) 4px}
 #view #snow-space .facet-current .plain{display:flex;gap:8px;align-items:center;border-radius:14px;min-height:33px;background:var(--soft);padding:5px 10px;font-size:.93em;max-width:100%;overflow:hidden}
@@ -606,10 +606,6 @@
 #view #snow-space .sp-body .mem-grid button{padding:12px;border-radius:18px;background:var(--soft)}
 #view #snow-space .sp-body .mem-stack{display:grid;gap:10px}
 #view #snow-space :is(.row,.record,.tile,.identity-line){box-sizing:border-box}
-#view #snow-space .facet-tag{display:flex;align-items:center;gap:5px;padding:7px 12px;border-radius:22px;min-height:36px;background:var(--soft);cursor:pointer;overflow-wrap:anywhere}
-#view #snow-space .facet-tag input{appearance:none;position:absolute;width:20px;height:20px;opacity:0}
-#view #snow-space .facet-tag:has(:checked){background:var(--ink);color:var(--paper)}
-#view #snow-space .facet-tag:focus-within{outline:2px solid currentColor}
 #view #snow-space [hidden]{display:none!important}
 #view #snow-space .record.mem-catalog-entry{display:flex;align-items:center;gap:12px;cursor:pointer}
 #view #snow-space .record .pickmark,#view #snow-space [data-memory-source]{flex:0 0 22px;width:22px;height:22px;accent-color:var(--ink)}

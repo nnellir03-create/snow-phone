@@ -179,7 +179,7 @@ export function materials(w:MemoryWriter,role:string,ids?:string[]):Material[]{
 // Both foreground and queued writes call this inside the receipt transaction.
 // A title alone is never evidence that two people or events are identical.
 export function storeSharedExtraction(w:MemoryWriter,role:string,space:string,
-    item:Pick<Material,'credibility'|'title'|'content'|'domain'|'importance'>,labels:string[]=[],identity?:Material['identity'],fresh=false,foreground?:string){
+    item:Pick<Material,'credibility'|'title'|'content'|'domain'|'importance'|'details'>,labels:string[]=[],identity?:Material['identity'],fresh=false,foreground?:string){
   if(!w.account||spaceId(w,role)!==space)return fail(409,'memory_stale');
   const {read,value}=w.permissions(role);
   const {title,content,domain,importance}=item;
@@ -194,7 +194,7 @@ export function storeSharedExtraction(w:MemoryWriter,role:string,space:string,
     if(matches.length===1)return {id:String(matches[0].id),status:'unchanged' as const};
   }
   const id='material-'+randomUUID(),now=Date.now();
-  saveMaterial(w,role,{id,space,kind:'written',extracted:true,title,content,domain,importance,credibility:item.credibility,identity,
+  saveMaterial(w,role,{id,space,kind:'written',extracted:true,title,content,domain,importance,credibility:item.credibility,identity,details:item.details,
     created:now,updated:now,version:1,authorized:true,archived:false},foreground);
   if(tags.length)setLabel(w,role,id,{tags});
   return {id,status:'saved' as const};

@@ -3,12 +3,14 @@ import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail,ServiceError} from '../contracts.ts';
 import {abortable} from '../upstream.ts';
-import {estimateText,memoryRoom} from '../context.ts';
+import {ContextBuilder,estimateText,memoryRoom} from '../context.ts';
+import {currentMemories,exclusionFilter,type SearchTrace} from './automatic.ts';
+import {traceTurn,type TurnTrace,type ToolTrace} from './turn-trace.ts';
 import {memoryPromptsV1,privateMemoryV1} from '../prompts.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
 import type {TurnReads} from '../core/workflow-reads.ts';
 import {domains} from './jobs.ts';
-import {automaticMemoryBoundary,notePrivacyBoundary} from '../core/tool-selection.ts';
+import {automaticMemoryBoundary,declinesLookup,localMemoryOnly,profilePrivacyBoundary,notePrivacyBoundary,scopedObject} from '../core/tool-selection.ts';
 import {hash,type Bucket,type OBAdapter} from './ob.ts';
 import {currentFiles,qualifierMatch} from './vault-index.ts';
 import {readRoleLetters,writeRoleLetter} from './role-letters.ts';
@@ -92,7 +94,15 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   const source=writer.source(role,message);
   if(!source||source.author!=='user')return;
   const policy=writer.permissions(role);
-  const canRead=allowLookup&&policy.read&&policy.value.retrieve;
+  const accountTurn=writer.account&&!panel;
+  const privateTurn=accountTurn&&(profilePrivacyBoundary(source.text)||declinesLookup({current:{text:source.text},history:[]},['memory']));
+  const canRead=allowLookup&&!privateTurn&&policy.read&&policy.value.retrieve;
+  const localOnly=accountTurn&&localMemoryOnly(source.text);
+  const localTools=localOnly||accountTurn&&'vectorPolicy' in policy.value&&policy.value.vectorPolicy==='off';
+  const allowedTopic=accountTurn?exclusionFilter(source.text):()=>true;
+  const object=accountTurn&&scopedObject(source.text);
+  const automatic=accountTurn&&allowLookup&&policy.read&&policy.value.retrieve&&(canRead||!!object)&&
+    'automaticRecall' in policy.value&&policy.value.automaticRecall===true&&sourceAllowed(writer,role,message,true,object?'scoped-read':undefined);
   const canWrite=policy.auto&&policy.value.write&&!policy.value.review;
   const declined=automaticMemoryBoundary(source.text);
   const proposeHere=writer.account&&canRead&&!declined&&policy.auto&&policy.value.write&&sourceAllowed(writer,role,message);
@@ -104,7 +114,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     return reads.has(name)?canRead:canWrite&&(canRead||creates.has(name))&&(!declined||name==='forget_character_memory');
   }).map(tool=>
       policy.value.advancedQueries&&tool.name==='recall_character_memory'?(writer.account?accountDefinition:advancedDefinition):tool);
-  if(!offered.length)return;
+  if(!offered.length&&!automatic)return;
   let revision=service.revision(role);
   const evidence=new Map<string,Bucket>(),references=new Map<string,Bucket>();
   const entityRefs=new Map<string,Bucket>();
@@ -117,6 +127,30 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   const currentEdges=(pool:Bucket[])=>[...spaceLinks(writer,spaceId(writer,role)),...externalLinks(writer,role,pool)];
   const snapshots=new Map<string,Snapshot>();
   const delivered=new Set<string>();
+  let pending:{rows:Bucket[];cost:number;trace?:TurnTrace;tools?:ToolTrace}|undefined;
+  let verifySearch:(()=>void)|undefined;
+  let defer=false;
+  function receipt(rows:Bucket[],cost:number){
+    if(panel||!rows.length)return;
+    if(!defer)return service.recordToolRead(role,turn,attempt,message,rows,cost);
+    pending??={rows:[],cost:0};
+    pending.rows.push(...rows);
+    pending.cost+=cost;
+  }
+  function toolTiming(start:number,limited=false){
+    if(!defer)return;
+    pending??={rows:[],cost:0};
+    const stats=pending.tools??={toolCalls:0,toolElapsedMs:0,toolLimited:0};
+    stats.toolCalls++;
+    stats.toolElapsedMs+=Math.round(performance.now()-start);
+    if(limited)stats.toolLimited++;
+  }
+  function sent(){
+    if(!pending)return;
+    verify();
+    service.recordToolRead(role,turn,attempt,message,pending.rows,pending.cost,pending.trace,pending.tools);
+    pending=undefined;
+  }
   // Only an exact readback of this turn's own write may replace its old file
   // digest. Source permissions and every other piece of evidence stay live.
   let readback:Bucket|undefined;
@@ -132,6 +166,8 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       if(relations.some(r=>!live.some(e=>e.source===r.source&&e.target===r.target&&e.type===r.type&&
         e.weight===r.weight&&e.description===r.description)))return fail(403,'memory_stale');
     }
+    if(defer&&currentMemories(writer,role,[...evidence.values()]).length!==evidence.size)return fail(403,'memory_stale');
+    verifySearch?.();
     midterm?.verify();
     if(usedTime&&clock?.timeAllowed?.()===false)return fail(403,'memory_stale');
   };
@@ -168,6 +204,8 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     return {items,cost};
   }
   function memories(rows:Bucket[],projection?:Projection){
+    if(accountTurn)rows=rows.filter(allowedTopic);
+    if(defer)rows=currentMemories(writer,role,rows);
     if(midterm)rows=rows.filter(row=>!midterm?.texts.includes(row.content));
     if(writer.account||policy.value.advancedQueries||projection)rows=rows.filter(row=>!delivered.has(row.content));
     const editable=canWrite?writer.editableCandidates(role,rows):undefined;
@@ -186,7 +224,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       delivered.add(row.content);
       return row;
     });
-    if(!panel&&used.length)service.recordToolRead(role,turn,attempt,message,used,cost);
+    receipt(used,cost);
     return {status:items.length?'found':'unavailable',items,...writer.account&&!rows.length&&{reason:'no_results'}};
   }
   async function advanced(ob:OBAdapter|undefined,args:ReadQuery,check:()=>void,target?:string){
@@ -197,15 +235,22 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     const filters=previous?.filters??args;
     const raw=ob?await ob.list(check):[];
     check();
-    let hits=advancedHits(service,role,raw,filters,clock);
-    if(target)hits=hits.filter(h=>h.row.title===target);
+    const scopedHits=()=>{
+      let found=advancedHits(service,role,raw,filters,clock);
+      if(accountTurn)found=found.filter(h=>allowedTopic(h.row)&&(!h.anchor||allowedTopic(h.anchor)));
+      if(target)found=found.filter(h=>h.row.title===target);
+      if(!defer)return found;
+      const eligible=new Set(currentMemories(writer,role,found.flatMap(h=>h.anchor?[h.row,h.anchor]:[h.row])));
+      return found.filter(h=>eligible.has(h.row)&&(!h.anchor||eligible.has(h.anchor)));
+    };
+    let hits=scopedHits();
     if(!ob&&!previous&&filters.query&&filters.query!=='*'){
       const verifyScope=()=>{
         check();
-        const current=advancedHits(service,role,raw,filters,clock);
+        const current=scopedHits();
         if(!isDeepStrictEqual(current.map(h=>h.digest),hits.map(h=>h.digest)))fail(409,'memory_stale');
       };
-      const ranked=await service.searchSpace(role,filters.query,verifyScope,'manual',hits.map(h=>h.row),filters.threshold);
+      const ranked=await service.searchSpace(role,filters.query,verifyScope,'manual',hits.map(h=>h.row),filters.threshold,{localOnly:localTools});
       const order=new Map(ranked.map((r,i)=>[r.id,i]));
       hits=hits.filter(h=>order.has(h.row.id)).sort((a,b)=>order.get(a.row.id)!-order.get(b.row.id)!);
     }
@@ -238,7 +283,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     if(filters.startTime||filters.endTime)usedTime=true;
     check();
     count+=items.length;tokens+=size;
-    if(!panel)service.recordToolRead(role,turn,attempt,message,used,size);
+    receipt(used,size);
     return result;
   }
   async function read(ob:OBAdapter|undefined,name:Name,args:Record<string,unknown>,check:()=>void,projection?:Projection){
@@ -254,7 +299,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       }
       if(name!=='recall_character_memory')return fail(403,'memory_forbidden');
       const query=String(args.query??'');
-      const rows=await service.searchSpace(role,query,check,'manual');
+      const rows=await service.searchSpace(role,query,check,'manual',undefined,undefined,{localOnly:localTools});
       return memories(rows,projection);
     }
     if(name==='read_character_letters'){
@@ -296,6 +341,52 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       for(const id of shared)if(!evidence.has(id))evidence.set(id,byId.get(id)!);
     }
     return {status:items.length?'found':'unavailable',items};
+  }
+  async function recallAccount(context:Context,signal:AbortSignal,guard:()=>void){
+    if(!automatic)return;
+    defer=true;
+    const start=performance.now();
+    const mode='vectorPolicy' in policy.value&&policy.value.vectorPolicy||'smart';
+    // Every account entry has a source. Even an empty entry must fit the
+    // instruction and source warning before a vector query can be justified.
+    const room=Math.min(memoryRoom(context),policy.value.budget-tokens);
+    const header=Buffer.byteLength(memoryPromptsV1.recall+'\n'+memoryPromptsV1.materials);
+    if(count>=policy.value.count||room<=header){
+      const reason=count>=policy.value.count?'count':'budget';
+      context.selection={...context.selection,memory:reason};
+      pending={rows:[],cost:0,trace:traceTurn(mode,reason,performance.now()-start)};
+      return;
+    }
+    let result:SearchTrace|undefined;
+    const stop=AbortSignal.any([signal,AbortSignal.timeout(1800)]);
+    const until=performance.now()+1800;
+    const check=()=>{stop.throwIfAborted();if(performance.now()>=until)throw Error('timeout');guard();verify()};
+    const omitted=new Map<string,'count'|'present'|'budget'|'duplicate'>();
+    let rows:Bucket[]=[];
+    let reason='no_match';
+    try{
+      rows=await abortable(service.searchSpace(role,statement,check,'automatic',undefined,undefined,
+        {signal:stop,localOnly,trace:value=>{result=value}}),stop);
+      verifySearch=result?.verify;
+      check();
+    }catch(error){
+      signal.throwIfAborted();
+      guard();verify();
+      if(error instanceof ServiceError&&error.status===403)throw error;
+      rows=[];
+      result=undefined;verifySearch=undefined;
+      reason=stop.aborted||performance.now()>=until?'timeout':'unavailable';
+    }
+    const candidates=rows.map(row=>({...row,source:{origin:row.material!.origin,title:row.title,version:row.material!.version}}));
+    const {selected,tokens:cost}=new ContextBuilder().addCharacterMemories(context,candidates,
+      policy.value.budget-tokens,policy.value.count-count,memoryPromptsV1.recall,omitted);
+    const used=rows.filter(r=>selected.some(s=>s.id===r.id));
+    track(used,cost,new Map(),undefined,clock);
+    reason=used.length?'included':omitted.values().next().value??reason;
+    context.selection={...context.selection,memory:reason};
+    // Only the transport can commit a receipt. A final local workflow can
+    // consume a tool result without ever sending another model request.
+    pending={rows:used,cost,trace:traceTurn(mode,reason,performance.now()-start,result,used,[...omitted.values()])};
   }
   async function preload(context:Context,signal:AbortSignal,guard:()=>void=()=>{},cache?:TurnReads){
     const loaded:string[]=[];
@@ -374,8 +465,11 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     const parsed=policy.value.advancedQueries&&name==='recall_character_memory'?
       (writer.account?spaceOptions:queryOptions).safeParse(call.arguments):tools[name].safeParse(call.arguments);
     if(!parsed.success)return fail(400,'invalid_tool_arguments');
-    if(reads.has(name)&&(count>=policy.value.count||tokens>=policy.value.budget))
+    const start=performance.now();
+    if(reads.has(name)&&(count>=policy.value.count||tokens>=policy.value.budget)){
+      toolTiming(start,true);
       return {status:'unavailable',items:[]};
+    }
     const args=parsed.data;
     const previous='ref' in args?references.get(args.ref):undefined;
     if('ref' in args&&!previous)return fail(403,'memory_reference_invalid');
@@ -430,6 +524,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       if(error instanceof ServiceError&&(error.status===403||panel||isProposal(name)))throw error;
       value=unavailable;
     }finally{readback=undefined}
+    if(reads.has(name))toolTiming(start);
     check();
     return value;
   }
@@ -447,5 +542,6 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     if(canSuggest())writer.suggestForReview(role,source,domain,verify);
   };
   const usage=()=>({count,spent:tokens,limit:policy.value.count,budget:policy.value.budget});
-  return {definitions:offered,available,has,isWrite,verify,track,preload,use,canCorrect,canSuggest,suggest,usage};
+  return {definitions:offered,available,has,isWrite,verify,track,preload,use,canCorrect,canSuggest,suggest,usage,
+    automatic,recallAccount,sent};
 }
