@@ -117,16 +117,44 @@ function weekday(text:string){
   if(match)return match[1]?Math.min(6,'一二三四五六日天'.indexOf(match[1])):dayNames.indexOf(match[2].toLowerCase());
 }
 
-// Accept a single open-ended statement, never a reminiscence followed by
-// a second request. Punctuation alone is not a reliable question marker.
-function openRecollection(text:string){
-  const line=text.normalize('NFKC').trim().replace(/[。.!]+$/u,'');
-  if(/[?,。.!;:\n]|哪|谁|何时|如何|怎么|什么|几[年月日点号时]|多少|是否|是不是|到底|[吗呢]|告诉|查找|确认|\b(?:who|whose|where|when|which|how|what|why|whether|tell|find|check|confirm)\b/iu.test(line))return false;
-  // Only declarative recollections qualify. An imperative may request a
-  // single fact without using a question word or a question mark.
-  const personal=/^(?:我|我们)?(?:刚刚|刚才|突然|忽然|又|很|好|特别|有点|真){0,4}(?:想起|怀念)/u;
-  const english=/^(?:(?:i|we)(?:['’]m|['’]re| am| are)?\s+(?:(?:really|just|still)\s+)?(?:miss|reminisce|thinking (?:about|of))|(?:this|that|it) reminds me of)\b/iu;
-  return personal.test(line)||english.test(line);
+// A shared topic is evidence for retrieval, not an answer to an unspecified
+// factual question. Use the matched terms, not a list of conversational openings.
+function contextualTie(text:string,topic:string[]){
+  if(!topic.length)return false;
+  const line=text.normalize('NFKC').trim().toLowerCase();
+  const compact=(s:string)=>s.replace(/[\p{P}\s]/gu,'');
+  if(compact(line)===compact(topic.join('')))return false;
+  // Retain the existing fact and follow-up safeguards even without a question mark.
+  if(/哪|谁|何时|如何|怎么|什么|啥|几[年月日点号时]|多少|是否|是不是|到底|告诉|查找|确认|准确|确切/u.test(line)||
+    /\b(?:who|whose|where|when|which|how|what|why|whether|tell|find|check|confirm|exact|look up)\b/u.test(line))return false;
+  const question=line.includes('?')||auxiliary.test(line);
+  const unsupported=(word:string)=>!topic.includes(word)&&
+    !(word.endsWith('s')&&!fallbackTopicKeys(word.slice(0,-1)).length);
+  if(/\p{Script=Han}/u.test(line)){
+    const tokens=parse(line);
+    if(tokens.some(({word,tag})=>(tag.startsWith('n')||tag==='t')&&
+      !topic.some(key=>key.includes(word))&&fallbackTopicKeys(word).length))return false;
+  }
+  const clauses=line.split(/[,.!?;。！\n]/u).filter(s=>s.trim());
+  for(const [i,part] of clauses.entries()){
+    const keys=fallbackTopicKeys(part).filter(k=>/\p{Script=Latin}/u.test(k));
+    if(question&&keys.some(unsupported))return false;
+    // Check the whole noun group, independent of punctuation and trailing
+    // politeness. Function words break a group and adverbs modify the verb.
+    let inTopic=false;
+    for(const word of part.trim().split(/\s+/u)){
+      if(topic.includes(word)){inTopic=true;continue}
+      if(!keys.includes(word)||!unsupported(word)||word.endsWith('ly')){inTopic=false;continue}
+      if(inTopic)return false;
+    }
+    if(i&&keys.length&&!keys.some(k=>topic.includes(k))&&generic.has(keys[0]))return false;
+    const of=part.indexOf(' of ');
+    if(of>=0&&topic.some(k=>part.slice(of).includes(k))){
+      const prefix=part.slice(0,of).trim(),fields=fallbackTopicKeys(prefix).filter(unsupported);
+      if(fields.length>1||fields.length===1&&prefix===fields[0])return false;
+    }
+  }
+  return true;
 }
 
 type Parts=Partial<Record<'lexical'|'tags'|'semantic'|'links',number>>;
@@ -197,7 +225,8 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   if(limits.limited)text=limits.focus.trim();
   // Strip only the conversational frame for literal matching. Keep the
   // original query for privacy, qualifiers, negation and vector encoding.
-  const phrase=recalledPhrase(text.replace(/((?:想起|想到|记起|还记得)了?)那些([\p{Script=Han}]{4,32})的日子(?=[。！？!?]*$)/u,'$1$2')),keys=fallbackTopicKeys(text).filter(key=>!generic.has(key));
+  const lookup=text.replace(/((?:想起|想到|记起|还记得)了?)那些([\p{Script=Han}]{4,32})的日子(?=[。！？!?]*$)/u,'$1$2');
+  const phrase=recalledPhrase(lookup),keys=fallbackTopicKeys(text).filter(key=>!generic.has(key));
   if(phrase?.refused||!keys.length)return empty('no_topic');
   const weights=automaticWeights(w,role);
   const space=spaceId(w,role),revision=service.revision(role),schedule=spacePolicy(w,space).revision;
@@ -216,18 +245,18 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   }
   const match=qualifierMatch(text),sameSubject=subjectFilter(text),day=weekday(text);
   const han=text.length<=256&&/\p{Script=Han}/u.test(text)?hanEvidence(text.normalize('NFKC')):undefined;
-  const related:Bucket[]=[],scores=new Map<string,number>(),matched=new Map<string,string>();
-  const patterns=keys.filter(k=>!(/^(?:work|home|time|place|people|stuff|things|feel|today|every|会让|让我|时候|怎么|什么|事情|地方)$/u.test(k)))
-    .map(k=>/^\p{Script=Han}/u.test(k)?k:new RegExp('(?<![\\p{L}\\d])'+k+'(?![\\p{L}\\d])','u'));
+  const related:Bucket[]=[],scores=new Map<string,number>(),matched=new Map<string,number[]>();
+  const topicTerms=keys.filter(k=>!(/^(?:work|home|time|place|people|stuff|things|feel|today|every|会让|让我|时候|怎么|什么|事情|地方)$/u.test(k)));
+  const patterns=topicTerms.map(k=>/^\p{Script=Han}/u.test(k)?k:new RegExp('(?<![\\p{L}\\d])'+k+'(?![\\p{L}\\d])','u'));
   const pool=tagged(rows,catalog(w,role)).filter(row=>{
     if(referent&&row.id!==referent.id)return false;
     const body=(row.title+' '+row.content).normalize('NFKC').toLowerCase();
     if(!limits.allow(row)||match&&!match(row)||day!==undefined&&weekday(body)!==day||phrase?.strict&&!phrase.literal.test(body)||
       han?.names.some(name=>!body.includes(name))||!sameSubject(row))return false;
-    const hay=(!weights.enabled||weights.lexical?body:'')+(weights.enabled&&weights.tags?' '+row.tags.join(' ').toLowerCase():'');
+    const hay=(!weights.enabled||weights.lexical?body:'')+(weights.enabled&&weights.tags?' '+row.tags.join(' ').normalize('NFKC').toLowerCase():'');
     const terms=patterns.flatMap((key,i)=>(typeof key==='string'?hay.includes(key):key.test(hay))?[i]:[]);
     const score=terms.length;
-    if(score>1)matched.set(row.id,terms.join(','));
+    if(score)matched.set(row.id,terms);
     if(han?.compound.some(term=>!body.includes(term)&&!hay.includes(term)&&body.includes(term.slice(-2))))return false;
     if(!score&&(!weights.enabled||weights.lexical)&&han?.related(body))related.push(row);
     scores.set(row.id,score);
@@ -253,20 +282,26 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
     const people=new Set(local.map(r=>subject(r.content)??subject(r.title)).filter(Boolean));
     const days=new Set(local.map(r=>weekday(r.title+' '+r.content)).filter(d=>d!==undefined));
     const years=new Set(local.flatMap(r=>(r.title+' '+r.content).match(/(?<!\d)(?:19|20|21)\d{2}(?!\d)/gu)??[]));
-    // Two different answers supported by the same compound topic do not
-    // identify which instance was meant. Similarity cannot supply a missing
-    // qualifier. A single shared word can still be disambiguated by context.
-    const sameTopic=best>=2&&new Set(local.map(r=>matched.get(r.id))).size===1&&
-      new Set(local.map(r=>r.content)).size>1&&keys.some((key,i)=>{
-        const next=keys[i+1];
-        if(!next)return false;
-        const compound=key+(/\p{Script=Han}/u.test(key+next)?'':' ')+next;
-        return local.every(r=>(r.title+' '+r.content).normalize('NFKC').toLowerCase().includes(compound));
-      });
-    if(people.size>1||days.size>1||years.size>1||sameTopic){
+    // Use the same enabled fields as local ranking. A tag can supply a
+    // topic even when the note itself uses different wording.
+    const shared=(matched.get(local[0].id)??[]).filter(i=>local.every(r=>matched.get(r.id)?.includes(i)))
+      .map(i=>topicTerms[i]);
+    const taggedTopic=weights.enabled&&weights.tags>0&&shared.length===1&&
+      local.every(r=>r.tags.some(tag=>tag.normalize('NFKC').toLowerCase()===shared[0]));
+    const sameTopic=(best>=2||taggedTopic)&&shared.length===best&&new Set(local.map(r=>r.content)).size>1;
+    // With no competing dates or people, separate search terms can be
+    // ordinary local filters. Only a shared phrase or tag implies one object.
+    const compound=sameTopic&&shared.some((key,i)=>{
+      const next=shared[i+1];
+      if(!next)return false;
+      const phrase=key+(/\p{Script=Han}/u.test(key+next)?'':' ')+next;
+      return local.every(r=>(weights.enabled&&weights.tags>0&&r.tags.some(t=>t.normalize('NFKC').toLowerCase().includes(phrase)))||
+        ((!weights.enabled||weights.lexical>0)&&[r.title,r.content].some(t=>t.normalize('NFKC').toLowerCase().includes(phrase))));
+    });
+    if(people.size>1||days.size>1||years.size>1||compound||taggedTopic){
       // A conversational reminiscence can span dates. A request for a
       // specific fact still needs its qualifier, even with a perfect vector.
-      episodes=people.size<=1&&openRecollection(text);
+      episodes=people.size<=1&&sameTopic&&contextualTie(lookup,shared);
       if(!episodes){
         trace.filtered=localRank.rows.length;
         return empty('ambiguous');
@@ -328,7 +363,7 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
           fail(403,'memory_stale');
         previous=now;
       };
-      const result=await spaceSemantic(index,role,expand,text,weights,signal,current,undefined,{ready:trace.vectorReady});
+      const result=await spaceSemantic(index,role,expand,text,weights,signal,current,undefined,{ready:trace.vectorReady,episodes});
       guard();verify();
       if(stop.aborted||!result){
         trace.semantic=stop.aborted?'timeout':'unavailable';
@@ -346,7 +381,7 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   const named=owner&&owner!=='self'&&top&&(subject(top.content)??subject(top.title))===owner;
   const tied=local.length>1;
   const weak=best===1&&!named&&!exact&&(keys.length>1||tied);
-  const ambiguous=tied&&(local.length>3||best<keys.length||best<2);
+  const ambiguous=episodes||tied&&(local.length>3||best<keys.length||best<2);
   if(episodes){
     // Never turn a missing index or a near tie into a lexical fallback.
     // A conflict cannot be adjudicated by similarity or a neighboring edge.

@@ -456,6 +456,12 @@ test('A sense wake cannot retain coordinates or biometric readings as a self-not
   assert.doesNotMatch(JSON.stringify(f.report().view),/0\.0001|心率/);
 });
 
+test('wake heart accepts only a feeling without requiring a gesture',()=>{
+  const heart={first:'I feel hopeful.'};
+  assert.deepEqual(readWakeReply(JSON.stringify({decision:'skip',heart})),{answer:{decision:'skip'},heart});
+  assert.equal(readWakeReply(JSON.stringify({decision:'skip',heart:{first:'x'.repeat(101)}})).heart,undefined);
+});
+
 test('heart rejects analysis, sensitive readings and oversized content without losing a valid decision',()=>{
   const reply={decision:'send',text:'Hello'};
   for(const heart of [{first:'Analysis: do this',third:'He waves.'},{first:'I miss her.',third:'He waves.',reasoning:'private'},

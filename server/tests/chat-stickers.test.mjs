@@ -8,7 +8,11 @@ test('named stickers retain their place in a staged turn and private replies use
   const {page}=await openAccount(t,{roles:[{id:'a',name:'Person',permissions:{}}],user:{name:'User'},
     messages:[],settings:{systemLanguage:'zh-CN'}},html=>probePhone(html,
     'globalThis.fixture={state,save,go,replyContext,applyChatQuotes};',{
-      'chat-submit.js':source=>source.replace('await replyToPrivateMessage(message);','render();')}));
+      'chat-submit.js':source=>{
+        const call='return replyToPrivateMessage(message);';
+        assert.ok(source.includes(call),'sticker fixture must intercept the reply request');
+        return source.replace(call,'return render();');
+      }}));
   await page.goto(origin,{waitUntil:'networkidle'});
   await page.evaluate(()=>fixture.go('stickerManagement'));
   const pngs=await page.evaluate(()=>Array.from({length:6},(_,i)=>{

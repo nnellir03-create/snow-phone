@@ -178,9 +178,23 @@ function privateReplyCheck({char,message,replies,turnId,attemptId,board,sourceVe
     oldInsights,oldReaction,stagedInsights,stagedReaction},raw){
   const original=JSON.parse(sourceVersion.raw),id=char.id;
   const source=data=>[conversationSource(data,id,replies),data.coupleDesktopRoleId];
-  const expected=source(original);
+  // A previous voice receipt can settle locally during the model request. Only
+  // advance that receipt's output. All message input, ownership and remote
+  // media references still have to match the original source below.
+  const pendingVoice=original.messages.filter(row=>row.role===id&&row.author==='char'&&row.id&&!row.revoked&&
+    row.charMedia?.kind==='voice'&&row.charMedia.status==='pending'&&row.charMedia.id&&!row.generatedVoice);
   const note=board&&state.desktopNotes?.find(row=>row.roleId===id&&row.sourceTurn===turnId);
   return (saved,latest,retry=false)=>{
+    for(const row of pendingVoice){
+      const settled=saved.messages.find(m=>m.role===id&&m.id===row.id&&m.charMedia?.id===row.charMedia.id);
+      const status=settled?.charMedia.status;
+      if(status==='done'&&settled.charMedia.generated&&settled.generatedVoice?.base64){
+        row.generatedVoice=settled.generatedVoice;
+        row.charMedia.generated=true;
+        row.charMedia.status=status;
+      }else if(status==='failed'||status==='cancelled')row.charMedia.status=status;
+    }
+    const expected=source(original);
     // Unstage only this answer's two local effects when comparing its original input.
     const question={...message};
     if(oldReaction===undefined)delete question.aiReaction;else question.aiReaction=oldReaction;

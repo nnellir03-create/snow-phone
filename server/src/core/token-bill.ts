@@ -23,7 +23,8 @@ const mediaPurposes={
 } as const;
 type Purpose=typeof mediaPurposes[keyof typeof mediaPurposes][number];
 type Config={model:string;label?:string;protocol?:string;key?:string};
-type Options={id?:string;role?:string;source?:Source;purpose?:Purpose;sections?:TokenSections};
+type SpeechTags={scope:string;voice:string;settings:string};
+type Options={id?:string;role?:string;source?:Source;purpose?:Purpose;sections?:TokenSections;speech?:SpeechTags};
 type Counts=Partial<Record<'input'|'output'|'total'|'cacheRead'|'cacheWrite',number>>;
 type Parts=Partial<TokenSections>&{tools?:number};
 type Summary={scene:string;source:Source;purpose?:Purpose;model:string;alias?:string;protocol?:string;role?:string};
@@ -90,7 +91,9 @@ export class TokenBill{
     const display=(text?:string)=>text&&!(config.key&&text.includes(config.key))?text.slice(0,250):undefined;
     const role=options.role&&options.role.length<=128&&this.roleName(options.role)?options.role:undefined;
     const summary:Summary={scene,source:options.source??'app',purpose:options.purpose,model:display(config.model)??'',
-      alias:display(config.label),role,protocol:display(config.protocol)};
+      alias:display(config.label),role,protocol:display(config.protocol),
+      // Unbound requests may report a rejection, but must never compare as one speaker.
+      ...(scene==='voice-tts'&&options.speech&&{speech:role?options.speech:{}})};
     return new BillTask(this,uuid.safeParse(options.id).success?options.id!:randomUUID(),summary,options.sections);
   }
   start(id:string,task:string,round:number,bytes:number,summary:Summary,parts:Parts,tool:boolean){
@@ -100,6 +103,11 @@ export class TokenBill{
   finish(id:string,status:Status,duration:number,http:number|undefined,usage:Counts,tool:boolean){
     this.db.prepare(`UPDATE model_requests SET status=?,duration=?,http=?,usage=?,tool=? WHERE id=? AND status='running'`)
       .run(status,duration,http??null,JSON.stringify(usage),Number(tool),id);
+  }
+  speechRejection(id:string,code:string,field?:string){
+    this.db.prepare(`UPDATE model_requests SET summary=json_set(summary,'$.speech.code',?,'$.speech.field',?)
+      WHERE id=? AND json_extract(summary,'$.scene')='voice-tts' AND json_type(summary,'$.speech')='object'`)
+      .run(code,field??null,id);
   }
   trace(task:string,rounds:readonly ModelRound[]){
     const write=this.db.prepare("UPDATE model_requests SET summary=json_set(summary,'$.trace',json(?)) WHERE task=? AND round=?");
@@ -198,6 +206,10 @@ export class BillRound{
   constructor(private bill:TokenBill,private protocol:string|undefined,public tool:boolean,
     private record:(id:string,bytes:number,tool:boolean)=>void,private reportInput?:(n:number)=>void){}
   observe(raw:unknown){readCounters(this.usage,raw,this.protocol);}
+  speechRejection(code:string,field?:string){
+    try{this.bill.speechRejection(this.id,code,field);}
+    catch{/* Diagnostics must not mask the original provider response. */}
+  }
   wrap(send:Transport):Transport{
     return async(url,input)=>{
       const dispatch=()=>{

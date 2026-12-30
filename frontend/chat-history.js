@@ -12,6 +12,7 @@ function withdrawnLabel(m){
 }
 function quoteText(m){
   if(!m||m.revoked||!['char','user','assistant'].includes(m.author))return '';
+  if(m.charMedia?.kind==='voice'&&['pending','done'].includes(m.charMedia.status))return voiceAddressText('语音消息','Voice message');
   if(typeof m.text==='string'&&m.text.trim())return m.text;
   if(m.photo)return voiceAddressText('图片','Photo');
   if(m.recording||m.generatedVoice)return voiceAddressText('语音消息','Voice message');

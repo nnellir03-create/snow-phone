@@ -43,7 +43,8 @@ async function submitChat(f,data){
         chatRecordingDrafts.delete(f);
         if(route.page==='chat'&&route.roleId===id){
           if(session?.aborted)render();
-          else await replyToPrivateMessage(message);
+          // The reply owns the pending gate from here. Its background audio can outlive the turn.
+          else return replyToPrivateMessage(message);
         }
       }finally{sendingChat.delete(id);delete f.dataset.saving;}
       return;

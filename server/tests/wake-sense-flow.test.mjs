@@ -309,13 +309,15 @@ test('wake heart shares a skip or send and replaces only on valid completion',as
   f.model.reply={decision:'skip',heart};
   const one={...heart,at:Date.now()};
   assert.deepEqual(await f.run(),{heart:one});
-  assert.match(f.model.instruction,/first-person feeling.*third-person gesture.*100 characters combined.*No reasoning/);
+  assert.match(f.model.instruction,/first-person feeling.*at most 100 characters.*Omit gestures, actions, stage directions, reasoning and private details/);
+  assert.doesNotMatch(f.model.instruction,/"third":/);
   assert.equal(f.calls.length,1);
   t.mock.timers.tick(minute);
   await f.sync();
-  f.model.reply={decision:'send',text:'Hello',heart:{...heart,first:'I feel better.'}};
+  f.model.reply={decision:'send',text:'Hello',heart:{first:'I feel better.'}};
   const next=await f.check();
-  assert.match(f.model.instruction,/100 characters combined.*No reasoning/);
+  assert.match(f.model.instruction,/first-person feeling.*at most 100 characters.*Omit gestures, actions, stage directions, reasoning and private details/);
+  assert.doesNotMatch(f.model.instruction,/"third":/);
   assert.equal(next.message.text,'Hello');
   assert.deepEqual(next.heart,{...f.model.reply.heart,at:Date.now()});
   assert.equal(f.calls.length,2);

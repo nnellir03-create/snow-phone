@@ -1,5 +1,5 @@
 function createSpeech({legacyStore,phoneDialogs,state,syncChatWithdrawals,downloadBlob,voiceAPI,voiceAddressText,
-    requestVoice,saveMessageVoice}){
+    requestVoice,saveMessageVoice,textRequestFailure}){
 const messageAudio=new WeakMap();
 let currentSpeech=null, press=null, suppressBubbleUntil=0;
 function activeVoice(settings){
@@ -97,6 +97,7 @@ async function playMessageVoice(button,message,automatic=false){
   if(currentSpeech?.message===message){stopSpeech();return;}
   button.disabled=true;
   const time=button.parentElement.querySelector('[data-voice-time]');
+  let retry=false;
   try{
     if(time)time.textContent='生成中';
     button.closest('[data-character-voice]')?.querySelector('[data-voice-fallback]')?.remove();
@@ -133,9 +134,13 @@ async function playMessageVoice(button,message,automatic=false){
   }catch(error){
     if(currentSpeech?.button===button)stopSpeech();
     if(time)time.textContent='未播放';
-    if(!automatic&&button.isConnected&&!(error.name==='NotSupportedError'&&showSavedVoiceFallback(button,message)))phoneDialogs.alert(error.message);
+    if(automatic||!button.isConnected||error.name==='NotSupportedError'&&showSavedVoiceFallback(button,message))return;
+    if(error.message==='voice_permission_denied'){
+      retry=await phoneDialogs.confirm(textRequestFailure(error),voiceAddressText('重试','Retry'));
+    }else phoneDialogs.alert(error.detail?.operation==='tts'?textRequestFailure(error):error.message);
   }
   finally{button.disabled=false;}
+  if(retry&&button.isConnected&&!message.revoked&&state.messages.includes(message))return playMessageVoice(button,message);
 }
 
   return {messageAudio,activeVoice,clearMessageAudio,voiceBlob,stopSpeech,playMessageVoice,

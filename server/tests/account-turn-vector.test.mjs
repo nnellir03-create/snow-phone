@@ -9,7 +9,7 @@ const original='An amber vehicle rests in bay seven.';
 const paraphrase='Where did I park the orange car?';
 const literal='Where is the Cedar lantern?';
 const main='The Cedar lantern hangs in the loft.';
-async function fixture(t,{index=true,policy,hybrid=weights}={}){
+async function fixture(t,{index=true,policy,hybrid=weights,embedding}={}){
   let approved=true,revision=1;
   const calls=[];
   const cloud=new CloudEmbeddings({
@@ -21,15 +21,15 @@ async function fixture(t,{index=true,policy,hybrid=weights}={}){
     calls.push(input);
     if(input[0].startsWith('query: '))await f.before?.(req);
     assert.ok(req.beforeSend());
-    return Response.json({data:input.map((text,index)=>({index,embedding:
+    return Response.json({data:input.map((text,index)=>({index,embedding:embedding?embedding(text):
       text.includes('vehicle')||text.includes('orange')?[1,0,0]:
       text.includes('lantern')?[0,1,0]:[0,0,1]}))});
   });
   const f=memoryFixture(t,{account:true,cloud});
   f.configure({read:true,retrieve:true,automaticRecall:true,...hybrid&&{hybrid},...policy&&{vectorPolicy:policy}});
-  const add=async(content,title='Trip')=>{
+  const add=async(content,title='Trip',tags=[])=>{
     const request=randomUUID();
-    await f.action({action:'writeNote',request,title,content,category:3,folder:'',tags:[]});
+    await f.action({action:'writeNote',request,title,content,category:3,folder:'',tags});
     return 'material-'+request;
   };
   const id=await add(original,'Vehicle'),second=await add(main,'Cedar lantern');
@@ -295,3 +295,111 @@ for(const policy of ['smart','always'])test('A reminiscence never resolves a sep
     assert.equal(f.calls.length,0,query);
   }
 });
+
+for(const [query,topic] of [
+  ['I was just thinking about summer camp.','summer camp'],
+  ['I was thinking of summer camp.','summer camp'],
+  ['I remember summer camp fondly.','summer camp'],
+  ['Summer camp was so much fun.','summer camp'],
+  ['Remember our summer camp?','summer camp'],
+  ['I miss summer camp. We had so much fun.','summer camp'],
+  ['海边旅行真的好开心啊。','海边旅行'],
+  ['还记得那次海边旅行吗？','海边旅行'],
+  ['突然又想起海边旅行了，真开心。','海边旅行'],
+  ['我们那次海边旅行真的好好玩。','海边旅行'],
+  ['你还记得我们那次海边旅行吗？','海边旅行'],
+  ['Those summer camp evenings still make me smile.','summer camp'],
+  ['Do you remember our summer camp evenings?','summer camp'],
+  ['说起海边旅行，我现在还觉得很开心。','海边旅行'],
+  ['你还记得海边旅行吗？','海边旅行']
+])test('Conversational topic ties use semantic evidence across dates • '+query,async t=>{
+  const f=await fixture(t,{index:false});
+  const answer='2021 '+topic+' — sunset.';
+  await f.add(answer);
+  for(let i=0;i<29;i++)await f.add((1980+i)+' '+topic+' — lantern.');
+  await f.action({action:'indexBatch'});
+  f.calls.length=0;
+  const {rows,trace}=await f.search(query);
+  assert.deepEqual(f.calls,[['query: '+query]]);
+  assert.equal(trace.hits.lexical,30);
+  assert.equal(trace.hits.semantic,1);
+  assert.deepEqual(rows,[answer]);
+});
+
+for(const policy of ['smart','always'])test('Tag-only matches cannot veto a supported topic • '+policy,async t=>{
+  const f=await fixture(t,{index:false,policy,hybrid:{...weights,tags:10}});
+  const first='2021 summer camp sunset.';
+  await f.add(first);
+  for(let i=1;i<33;i++)await f.add((1980+i)+(i<30?' summer camp':' outing')+' lantern.','Trip',i>=29?['summer camp']:[]);
+  await f.action({action:'indexBatch'});
+  f.calls.length=0;
+  const query='Do you remember our summer camp?';
+  const {trace,rows}=await f.search(query);
+  assert.equal(trace.hits.lexical,30);
+  assert.equal(trace.hits.tags,4);
+  assert.deepEqual(f.calls,[['query: '+query]]);
+  assert.deepEqual(rows,[first]);
+  assert.equal(trace.filtered,32);
+});
+
+test('A shared single-word tag identifies a topic across unrelated titles and dates',async t=>{
+  const f=await fixture(t,{index:false,hybrid:{...weights,tags:10}});
+  await f.add('2022 sunset.','A',['kayaking']);
+  await f.add('2023 lantern.','B',['kayaking']);
+  await f.action({action:'indexBatch'});
+  f.calls.length=0;
+  const {rows,trace}=await f.search('Kayaking was so much fun.');
+  assert.deepEqual(rows,['2022 sunset.']);
+  assert.equal(trace.hits.tags,2);
+  assert.equal(f.calls.length,1);
+  assert.deepEqual((await f.search('kayaking')).rows,[]);
+  assert.equal(f.calls.length,1);
+});
+
+test('Independent strong matches can support the same topic without padding the result',async t=>{
+  const f=await fixture(t,{index:false,embedding:text=>text.includes('lantern')?[0,1,0]:
+    text.includes('sunrise')?[0.98,Math.sqrt(1-0.98**2),0]:[1,0,0]});
+  const notes=['2021 winter market sunset.','2022 winter market sunrise.'];
+  for(const note of [...notes,'2023 winter market lantern.'])await f.add(note);
+  await f.action({action:'indexBatch'});
+  f.calls.length=0;
+  const {rows,trace}=await f.search('Winter market was magical.');
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(rows,notes);
+  assert.equal(trace.hits.semantic,2);
+});
+
+test('A bare topic or request for one fact does not select an arbitrary episode',async t=>{
+  const f=await fixture(t,{index:false});
+  for(const topic of ['summer camp','海边旅行']){
+    await f.add('2021 '+topic+' — sunset.');
+    await f.add('2022 '+topic+' — lantern.');
+  }
+  await f.action({action:'indexBatch'});
+  f.calls.length=0;
+  for(const query of ['summer camp','海边旅行','Do you remember the date of summer camp?',
+    '你还记得海边旅行的日期吗？','Those summer camp evenings, which city was it?','说起海边旅行，地点在哪儿？']){
+    assert.deepEqual((await f.search(query)).rows,[],query);
+    assert.equal(f.calls.length,0,query);
+  }
+});
+
+for(const query of ['I need the summer camp date please.','I need the summer camp start date.',
+  'I forgot our summer camp fee again.','Please give me the summer camp address now.','我想查海边旅行出发日期。',
+  'I need the summer camp date.','Please give me the summer camp address.',
+  'I forgot our summer camp fee.','我想查海边旅行日期。','帮我查一下海边旅行费用。',
+  'Do you remember the cost of summer camp?','Do you remember the month of summer camp?',
+  'I forgot the date of summer camp.','我想查海边旅行的日期。','Do you remember our summer camp fee?',
+  '你还记得海边旅行花了多少钱吗？','I miss summer camp, give me the fee.','我记不清海边旅行的费用了。']){
+  test('A missing factual qualifier is never supplied by vector rank • '+query,async t=>{
+    const f=await fixture(t,{index:false});
+    const topic=query.includes('海边')?'海边旅行':'summer camp';
+    await f.add('2021 '+topic+' — sunset.');
+    await f.add('2022 '+topic+' — lantern.');
+    await f.action({action:'indexBatch'});
+    f.calls.length=0;
+    const {rows}=await f.search(query);
+    assert.deepEqual(rows,[]);
+    assert.deepEqual(f.calls,[]);
+  });
+}

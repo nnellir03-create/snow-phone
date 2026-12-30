@@ -175,7 +175,10 @@ function textRequestFailure(error){
     voice_config_changed:['语音配置已变更，请重试。','Voice configuration changed. Try again.'],
     voice_token_group_denied:['语音供应商拒绝了当前令牌的分组。请在供应商后台核对令牌分组和语音模型权限。','The speech provider rejected the token group. Check its group and speech model permissions with the provider.'],
     voice_cloud_endpoint_required:['云端不能连接你电脑的 127.0.0.1，请填写公网 HTTPS 识别地址。','The cloud app cannot reach your computer at 127.0.0.1. Enter a public HTTPS transcription endpoint.'],
-    voice_permission_denied:['语音供应商拒绝访问，请检查权限。','The speech provider denied access. Check its permissions.'],
+    voice_permission_denied:({
+      voice_not_allowed:['语音供应商不允许使用当前音色。','The speech provider denied access to this voice.'],
+      missing_permissions:['当前密钥缺少供应商要求的权限。','The current key lacks a required provider permission.']
+    })[error.detail?.upstreamCode]||['语音供应商拒绝了这次请求，未说明具体权限。','The speech provider denied this request without identifying a specific permission.'],
     voice_authentication_failed:['语音供应商认证失败，请检查 Key。','Speech provider authentication failed. Check the key.'],
     voice_quota_exceeded:['语音供应商提示额度不足，请检查余额和令牌额度。','Check the speech provider balance and token quota.'],
     voice_channel_unavailable:['语音供应商没有可用渠道，请核对模型和分组。','No speech provider channel is available. Check the model and group.'],

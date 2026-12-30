@@ -93,7 +93,8 @@ async function testRoleVoice(){
   try{
     status.textContent='正在生成试听…';
     const settings=await voiceAPI('/settings'),profile=activeVoice(settings);
-    const sound=await requestVoice({voiceId,billRole,voiceBase:profile.base,expectedRevision:settings.revision});
+    const text=form.elements.sampleLanguage.value==='en'?'Hello, it is good to see you today.':undefined;
+    const sound=await requestVoice({voiceId,billRole,text,voiceBase:profile.base,expectedRevision:settings.revision});
     await showVoiceResult(form,status,sound);
   }catch(error){status.textContent=textRequestFailure(error);}
   finally{test.disabled=false;}

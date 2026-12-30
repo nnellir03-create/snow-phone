@@ -1,7 +1,7 @@
-function createAccountContact({acceptHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state,pageWrites,accountMode,barPending,habitsApi,pendingHabitWakeup,senseContact,
+function createAccountContact({acceptHeart,collapseHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state,pageWrites,accountMode,barPending,habitsApi,pendingHabitWakeup,senseContact,
     flushHabitWakeup,parseCharacterSchedule,requestCharacterDaily,toolBindingApi,
     appToolGranted,chatJobs,modelClient,declinesGarden,showIncomingMessage,coreModelRequest,
-    commitAppToolFields,notesEntries,
+    commitAppToolFields,notesEntries,refreshRecoveredChat,
     render,mayOfferAgentCall,showAgentVoiceCall}){
 let checkingContact=false,contactAgain;
 async function commitAccountContact(char,{message,note,care,daily,following=[],media,sticker},current,canAct,signal,onDailyCommit,wake){
@@ -149,12 +149,15 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         catch(error){void modelClient().billResult?.(result.message.id,'save_failed',error);throw error;}
         globalThis.snowAccount?.confirmTurn?.(result.message.id);
         void modelClient().billResult?.(result.message.id,'saved');
+        collapseHeart?.(id);
         showIncomingMessage(result.message);
         if(source&&enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)){
           const permitted=()=>enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)&&
             !source.revoked&&(!event?.handled||char.permissions?.[14]===true);
           void completeCharMedia(source,char,AbortSignal.any([signal,AbortSignal.timeout(90000)]),permitted).then(()=>{
-            if(permitted()&&!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();
+            if(!permitted()||session.aborted)return;
+            if(source.charMedia?.kind==='voice'&&document.querySelector('#chatForm'))refreshRecoveredChat(id);
+            else if(!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();
           }).catch(()=>{ /* Text was committed. Never replay a media request. */ });
         }
         if(result.daily&&!Object.hasOwn(result.daily,'text')){
