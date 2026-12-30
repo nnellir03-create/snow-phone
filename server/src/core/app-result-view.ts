@@ -1,4 +1,5 @@
 import {isForumRead} from './app-tool-policy.ts';
+import {memoryLookups} from './workflow-reads.ts';
 
 // Display only authorized fields from receipts. Never stringify whole tool responses.
 type Row=Record<string,unknown>;
@@ -105,6 +106,14 @@ export function renderReadResult(name:string,value:Row,current:string,args:Row={
      name==='use_x_forum'&&!isForumRead(String(args.action)))return;
   const label:Pair=plugin?['插件返回的内容','Plugin result']:labels[name];
   const view=(lines:string[],more=false)=>block(t,label,lines,more);
+  if(memoryLookups.has(name)&&value?.status==='unavailable'){
+    if(value.reason==='page_end')return view([t('已经是最后一页了。','No more pages.')]);
+    if(value.reason==='no_results')return view([t('没有找到匹配的记忆。','No matching memories.')]);
+    if(value.reason==='already_provided')return view([t('本轮已提供所有匹配的记忆。','All matching memories were already provided this turn.')]);
+    if(value.reason==='memory_count_limit')return view([t('本轮记忆条数已达上限，查询未完成。','The memory count limit stopped this lookup.')]);
+    if(value.reason==='memory_budget_limit')return view([t('本轮记忆读取预算不足，查询未完成。','The remaining memory budget cannot cover this lookup.')]);
+    if(value.reason==='receipt_limit')return view([t('记忆内容超出回执大小限制，查询未完成。','The memory exceeds the receipt size limit.')]);
+  }
   if(!row(value)||value.status!==undefined&&!['found','ok','live','recorded','empty'].includes(String(value.status)))
     return view([t('暂时无法读取。','The result is unavailable.')]);
   if(value.status==='empty')return view([]);

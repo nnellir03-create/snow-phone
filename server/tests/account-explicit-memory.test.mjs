@@ -6,6 +6,56 @@ import {ConfigRepository} from '../dist/b2/repository.js';
 import {registerPrivateChat} from '../dist/core/private-chat.js';
 import {memoryFixture} from './memory-15-fixture.mjs';
 import {mock} from './sdk-provider.mjs';
+import {transferRequest} from '../dist/memory/exchange.js';
+
+const lookups={
+  recall_character_memory:{title:'Hazel'},
+  get_memory_by_title:{title:'Hazel'},
+  query_memory_links:{source_title:'Elm'}
+};
+for(const first of Object.keys(lookups))for(const second of Object.keys(lookups))if(first!==second)
+for(const outcome of ['memory_count','already_provided','no_match'])
+test('account workflow preserves prior evidence · '+first+' → '+second+' · '+outcome,async t=>{
+  const f=memoryFixture(t,{account:true});
+  f.configure({read:true,retrieve:true,structure:true,advancedQueries:true,write:true,organize:true,review:false,
+    budget:3500,count:outcome==='memory_count'?1:8});
+  const now=Date.now();
+  const memories=['Elm','Hazel'].map(title=>({title,uuid:randomUUID(),content:title+' leaf',contentType:'text',
+    source:'external',credibility:1,importance:0.7,createdAt:now,updatedAt:now,folderPath:null,tagNames:[]}));
+  const file={version:'1.0',exportDate:now,memories,links:[{sourceUuid:memories[0].uuid,targetUuid:memories[1].uuid,
+    type:'visits',weight:0.6,description:'test'}]};
+  const {preview}=await f.action(transferRequest.parse({action:'previewImport',file}));
+  const {transfers}=await f.action(transferRequest.parse({action:'importMemories',file,preview,confirm:true}));
+  await f.action({action:'reviewTransfer',batch:transfers[0].id,confirm:true});
+  const text='Look up my memories about Hazel and Elm.',turnId=f.add(text,{hours:0,extra:{author:'user'}});
+  const app=Fastify(),repo=new ConfigRepository(':memory:');
+  t.after(async()=>{await app.close();repo.close();});
+  const base='https://provider.example/v1/',protocol='openai-compatible';
+  repo.approve(base,0);
+  repo.activate(repo.save({base,key:'fixture-key',label:'Synthetic',model:'test',protocol,parameters:{}},1),2);
+  let calls=0;
+  const transport=async()=>{
+    calls++;
+    const args=outcome==='no_match'?{[Object.keys(lookups[second])[0]]:'Missing'}:lookups[second];
+    const steps=[{id:'first',name:first,arguments:lookups[first]},{id:'second',name:second,arguments:args}];
+    return new Response(mock(protocol,false,true,false,{id:'lookup',name:'run_private_workflow',
+      args:{steps,replyIfFailed:'Wrong failure',replyIfUnavailable:'Wrong fallback'},text:''}),
+      {headers:{'content-type':'application/json'}});
+  };
+  registerPrivateChat(app,{authorize:()=> 'owner'},repo,transport,{},undefined,undefined,f.service,
+    false,undefined,...Array(13).fill(undefined),()=>true,undefined,undefined,undefined,f.repo.conversations,f.repo);
+  const response=await app.inject({url:'/api/v1/b2/private-chat',method:'POST',payload:{
+    turnId,attemptId:randomUUID(),stream:false,memory:{...f.ref,message:turnId},context:{history:1},
+    chatSource:{role:'A',id:turnId},input:{current:{id:turnId,text},history:[]}
+  }});
+  assert.equal(response.statusCode,200,response.body);
+  const {reply,agentState}=response.json();
+  assert.equal(calls,1);
+  assert.equal(agentState.steps[1].limit??agentState.steps[1].reason,outcome);
+  assert.equal(JSON.stringify(reply).match(/Hazel leaf/g)?.length,1,JSON.stringify(reply));
+  assert.doesNotMatch(JSON.stringify(reply),/Wrong/);
+  assert.match(JSON.stringify(reply),outcome==='memory_count'?/count limit/:outcome==='already_provided'?/already provided/:/No matching memories/);
+});
 
 for(const mode of ['plain','workflow','continuation','denied','context','dated','ranked','paging','page budget']){
   test('Account chat waits for a model memory query • '+mode,async t=>{

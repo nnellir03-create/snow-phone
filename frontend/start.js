@@ -392,7 +392,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     giveSimulatedGift:(...args)=>giveSimulatedGift(...args)});
   const {sensitiveForum,appToolHandlers}=appToolsApi;
   const {characterCatalog,privateTurnChoices,calendarWriteRequest,applyTurnChoices,
-    prepareTurnHandlers,declinedToolNotice,turnStatus}=createTurnActions({legacyStore,state:fields('notes note couples events settings shopping wallet'),pageWrites,
+    prepareTurnHandlers,declinedToolNotice,turnStatus,agentNotice}=createTurnActions({legacyStore,state:fields('notes note couples events settings shopping wallet'),pageWrites,
     systemText,route,role,localDay,toolBindingApi,appToolGranted,appToolText,
     approvePrivateAction,privateNotes,validAgreementTitle,calendarSlotValid,matchingAgreements,
     requireCalendarReceipt,modelClient,declinesGarden:(...args)=>declinesGarden(...args),
@@ -487,7 +487,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     pageWrites,chatJobs,barPending,coreModelRequest,
     state:fields('roles messages desktopNotePlan desktopNotes togetherRoleId couples settings'),
     route,pending,view,name,cachedPictures,localDay,desktopNotePreview,parsePlannedNote,
-    chatTimeline,dailyChange,dailyZone,chatResults,modelClient,rememberChatFailure,chatResult,
+    chatTimeline,dailyChange,dailyZone,chatResults,modelClient,rememberChatFailure,chatResult,agentNotice,
     chatThreadContent,withdrawalNotice,saveRecoveredTask,defaultReactions,
     recoverCharMedia:(...args)=>recoverCharMedia(...args),
     showIncomingMessage:(...args)=>showIncomingMessage(...args),togetherSpace,
@@ -519,7 +519,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {senseSteps,senseDashboard,senseSetting,refreshSense,mountSense,manageSense}=senseApi;
   const {settingToggle,applySystemFont,fontFamilySettings,settings,applyTheme,appearance,
     personalPreference,stickerImportHint,stickerManagement,general,behavior,clickWallpaper,
-    clickAppearance,changeWallpaper,changePreference}=createPreferences({phoneDialogs,state:fields('settings'),colors,optionGroups,systemLanguages,systemLocale,
+    clickAppearance,changeWallpaper,changePreference,adaptiveEnabled}=createPreferences({phoneDialogs,state:fields('settings'),colors,optionGroups,systemLanguages,systemLocale,
     standardFontSize,systemFontSize,systemText,route,view,esc,pic,role,cachedPictures,button,
     heading,headingAction,infoBubble,save,accountMode,hasForegroundTools,restoreAppToolBinding,
     invalidateAppToolBinding,cancelAvatarChanges,modelClient,uiIcon,
@@ -599,7 +599,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     restoreAppToolBinding,appToolHandlers,chatJobs,chatResults,avatarAttempts,
     avatarChangeEnabled,modelClient,userAvatarForModel,textRequestFailure,changedChatApps,
     characterCatalog,privateTurnChoices,calendarWriteRequest,applyTurnChoices,
-    prepareTurnHandlers,declinedToolNotice,turnStatus,rememberChatFailure,
+    prepareTurnHandlers,declinedToolNotice,turnStatus,rememberChatFailure,adaptiveEnabled,agentNotice,
     syncChatWithdrawals,chatPlaybackApi,presentChatReplies,renderChatReply,
     playCompletedVoice,completeCharAvatar,completeCharMedia,logAction,
     removeDeclinedSpending,activityReceipt,reversePeekAllows,passivePhoneApps,
@@ -668,7 +668,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     role,localDay,paintClock,accountWork,openedAt,openingDate,syncWalletSalary,accountMode,
     desktopChar,habitsApi,flushHabitWakeup,desktopNotesApi,refreshPlannedDesktopNote,
     currentCharacterSchedule,dailyCharacterFailures,dailyDates,refreshCharacterDaily,
-    recoverAccountTask,settingsHub,senseApi,refreshSense,coreModelRequest,refreshGarden,
+    recoverAccountTask,agentNotice,settingsHub,senseApi,refreshSense,coreModelRequest,refreshGarden,
     invitationsApi,refreshDailyInvitation,completeDeliveries,inspected,phoneActive,phoneNews,
     updatePeekVisit,updateShopOrders,render,checkAccountContact,refreshRecoveredChat});
   const {tick,queueTimedCheck,startTimers}=timedWorkApi;

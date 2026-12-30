@@ -6,12 +6,13 @@ export type ReadResult=Read&{value:Record<string,unknown>;complete:boolean};
 // A name is not a grant. The caller checks the live tool, projected schema,
 // current user, source and role before either consulting or populating the cache.
 export const pagedReads=new Set(['browse_shopping','browse_takeout','read_shopping_orders','read_takeout_orders','search_signed_notes']);
+export const memoryLookups=new Set(['get_memory_by_title','query_memory_links','recall_character_memory']);
 const reads=new Set([
   ...pagedReads,'get_calendar_events','get_upcoming_events','get_character_schedule',
   'read_daily_checkins','read_relationship_date','read_character_diary','read_visible_moments',
   'read_notes','get_couple_overview','get_garden_status','get_garden_tasks','read_garden_journal',
   'read_shared_reading_position','read_shared_discussion','inspect_phone_app',
-  'get_memory_by_title','query_memory_links','recall_character_memory',
+  ...memoryLookups,
   'get_user_status','get_local_time'
 ]);
 

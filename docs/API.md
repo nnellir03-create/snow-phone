@@ -81,13 +81,19 @@
 
 ### 私聊工具诊断
 
-每次私聊尝试最多发出一次语言请求。服务端按[角色权限和本轮需求](ACCOUNT_AGENT_TOOLS.md)自动读取资料，兼容未发送 personal.appSnapshot 的旧页面。personal.inlineGeneration 为 true 表示客户端支持保存同次返回的日记、日程和论坛内容。snapshotReads 仅列出完成的读取名称。应用读取计入 agentBudget.toolCalls 和回执字节额度，记忆预读使用记忆预算。程序可以在唯一的模型请求前查多项资料。
+普通私聊和固定工作流默认只请求一次语言模型。原账号记忆专用通道仍可查证和续查。账号普通私聊请求可在顶层传 `adaptive: true` 启用[按需二次决策](ACCOUNT_AGENT_TOOLS.md#本轮工具反馈与增强决策)，合计最多两次语言请求。旧页面省略此字段。服务端按角色权限和本轮需求自动读取资料。personal.inlineGeneration 为 true 表示客户端支持保存同次返回的日记、日程和论坛内容。snapshotReads 仅列出完成的读取名称。应用读取计入 agentBudget.toolCalls 和回执字节额度，记忆预读使用记忆预算。
+
+账号私聊的终态响应可含 `agentState`，流式 done、error 和原任务读回都使用同一格式。model 标记 not_sent、unknown 或 completed，表示语言请求状态。它不能证明最终消息已保存。steps 只含安全工具名、write、state 和可选的 reason、limit。state 区分 not_sent、unknown、completed、pending、denied 和 failed。partial 表示部分写入已核验，另有写入尚未完成。events 使用从 1 开始的 step、phase 和本轮累计 elapsedMs。预读已完成且无需重新派发的步骤可出现 cached。
+
+`agentState.modelRounds` 按顺序列出各次请求的发送状态，`agentState.model` 表示最后一次。首轮完成后若续轮在发送前撤权，状态为 `["completed","not_sent"]`，原请求不重发。`calls` 只计可能已发出的请求，`agentBudget.modelCalls` 包含预算预留，不能据此判断扣费。
+
+读取结果将 no_match、already_provided、page_end 和 budget_exhausted 分开。already_provided 表示本轮已提供全部匹配内容，不重复传输正文。额度原因含 memory_count、memory_budget、receipt、tool、model、token。执行异常可返回 permission_revoked、declined、state_changed、argument_conflict、receipt_missing、execution_failed 或 cancelled。前台明确拒绝或状态变更可以在失败回执传 tool_declined 或 tool_state_conflict，终端错误仍兼容 tool_failed。单凭工具报错不能证明写入未提交。
 
 已发出的私聊在等待模型、接收回复或提交工具回执时，切换标签或短暂冻结页面不会主动取消请求。工具回执的 HTTP 确认丢失时，页面继续等待同一条流的最终结果，不重放工具。单项工具和[前台确认](ACCOUNT_AGENT_TOOLS.md)仍有时限。关闭页面、断网、停止生成或服务端检测到连接断开会取消本次请求。浏览器被系统终止后无法从原连接恢复。超时、连接中断和供应商错误均不会自动重发模型请求。没有收到完整结果时无法确认扣费，手动重试可能再次计费。
 
 等待模型期间仍校验账号、角色授权与配置。未使用的工具连接须在一分钟内认领，认领后只绑定这一次私聊。操作确认、单个工具执行、会话有效期和次数、用量上限仍生效。定时任务、语音合成、识别和生图沿用各自的限制。部署账号版时先更新兼容 `open` 和 `chat` 的[前台中继](../deploy/foreground.mjs)，再更新[应用端](../server/src/core/foreground.ts)。
 
-offeredActions 表示候选能力。toolRounds 记录实际提交的工具名和收到的 HTTP 状态。未收到响应头时没有状态，空数组表示未提供可执行工具。不会记录参数、原始错误正文或 Gemini 签名。诊断中 calls 与 modelRounds 统计实际请求，发送前被拦截可能为零。
+offeredActions 表示候选能力。toolRounds 记录实际提交的工具名和收到的 HTTP 状态。未收到响应头时没有状态，空数组表示未提供可执行工具。不会记录参数、原始错误正文或 Gemini 签名。顶层 modelRounds 保留各轮诊断，可包含发送前被拦截的尝试，发送状态见 agentState.modelRounds。
 
 modelRounds[].events 按执行批次记录 tool_call 和 tool_result。slot 在每个模型轮次内从 1 递增，回执按调用顺序配对。调用只显示规范化工具名，插件统一显示为 plugin。结果状态包括 received（已收到，业务是否成功以真实回执为准）、pending、declined、failed、unavailable、unconfirmed（未能核实）。事件不含调用 ID、参数或结果正文，不写入账单。
 

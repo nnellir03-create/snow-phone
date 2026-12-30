@@ -7,6 +7,7 @@
     const error = new Error(detail?.code || fallback);
     error.requestId = detail?.requestId || requestId;
     error.upstream = detail?.upstream;
+    if(detail?.agentState)error.agentState=detail.agentState;
     // The gateway may wrap a provider timeout in a local 502.
     if(detail?.billing==='unknown'||[408,504,524].includes(detail?.upstreamStatus))error.billing='unknown';
     if(detail?.revision!==undefined)error.detail=detail;
@@ -57,6 +58,7 @@
       const error=requestError(data.error, typeof data.error==='string'?data.error:'HTTP '+response.status, response.headers.get('X-Request-ID'));
       error.status=response.status;
       if(data.detail)error.detail=data.detail;
+      if(data.agentState)error.agentState=data.agentState;
       throw error;
     }
     return response;
@@ -235,10 +237,14 @@
       let result;
       if(interactive)executing++;
       try{
+        try{onEvent?.('tool_progress',{phase:'started'});}catch{/* Display observers cannot change an operation. */}
         result={status:'success',value:await handler(event.arguments,operationSignal,event)};
-      }catch{
+      }catch(error){
         operationSignal.throwIfAborted();
-        result={status:'failure',code:'tool_failed'};
+        const accountTool=globalThis.SnowPhoneModelClient?.accountTools;
+        const code=accountTool&&error?.declined===true?'tool_declined':
+          accountTool&&error?.targetChanged===true?'tool_state_conflict':'tool_failed';
+        result={status:'failure',code};
       }finally{if(interactive)executing--;}
       operationSignal.throwIfAborted();
       if(performance.now()>=localDeadline)throw new Error('tool_timed_out');

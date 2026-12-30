@@ -339,7 +339,7 @@ test('An already generated voice clip waits for its bubble and skips autoplay af
   }
 });
 // Capture the actual request after role checks without requesting or saving a reply.
-async function privateTurn({replaced,message={},memoryPreview={live:false},amber}){
+async function privateTurn({replaced,message={},memoryPreview={live:false},amber,accountTools=false,adaptive=false,retry=false}){
   const user={id:'m',role:'a',author:'user',text:'Synthetic turn',turnId:'turn',...message};
   const state={messages:replaced?[user,replaced]:[user],roles:[{id:'a'}],settings:{}};
   const captured=Error('captured');
@@ -349,20 +349,29 @@ async function privateTurn({replaced,message={},memoryPreview={live:false},amber
     state,route:{roleId:'a'},memoryPreview,amber,pending:new Set(),chatJobs:new Map(),chatResults:new Map(),
     legacyStore:{withSaveLock:run=>run()},syncChatWithdrawals(){},hasForegroundTools:()=>false,
     messages:()=>state.messages,eligibleChatContext:()=>true,uuid:()=>crypto.randomUUID(),
-    rememberChatFailure(){},render(){},avatarChangeEnabled:()=>false,readAppFeatureCapabilities:()=>({}),
+    rememberChatFailure(){},render(){},avatarChangeEnabled:()=>false,readAppFeatureCapabilities:()=>({localActions:accountTools}),
+    sharedPlaybackContext(){},prepareMusicShare(){},authorizedPhonePreview(){},
     restoreAppToolBinding(){},toolBindingApi:{},worldbookContext(){},chatPersona(){},userAvatarForModel(){},
     chatReplyLanguages:new Map(),prepareCharacterWeather(){},removeDeclinedSpending(){},turnStatus(){},
     voiceAddressText:String,textRequestFailure(error){if(error!==captured)throw error;return '';},
-    modelClient:()=>({privateChat(request){body=request;throw captured;}})
+    adaptiveEnabled:()=>adaptive,mayOfferAgentCall:()=>false,
+    modelClient:()=>({accountTools,privateChat(request){body=request;throw captured;}})
   };
   const {replyToPrivateMessage}=createReply({
     ...services,replyContext:factory('reply-context','createReplyContext')(services),
     stageReply:factory('reply-draft','createReplyDraft')(services)
   });
-  await replyToPrivateMessage(user,replaced);
+  await replyToPrivateMessage(user,replaced,retry);
   assert.ok(body);
   return body;
 }
+
+test('adaptive opt-in is confined to new regular account turns',async()=>{
+  const on={accountTools:true,adaptive:true};
+  assert.equal((await privateTurn(on)).adaptive,true);
+  for(const overrides of [{adaptive:false},{accountTools:false},{retry:true},{replaced:{id:'other'}},{message:{kind:'amber'}}])
+    assert.equal(Object.hasOwn(await privateTurn({...on,...overrides}),'adaptive'),false);
+});
 
 test('Regeneration omits a fresh Amber invitation but retains an existing event',async()=>{
   const offer=async(replaced,message={id:'m'})=>{
@@ -389,6 +398,63 @@ test('Private turns refresh the active role binding and propagate a permission d
   denied=true;
   await assert.rejects(privateTurn({memoryPreview}),/memory_forbidden/);
   assert.equal(calls.length,3);
+});
+
+for(const code of ['memory_forbidden','upstream_connection_failed'])
+test('a blocked continuation identifies the completed request and does not advise checking unknown charges · '+code,async t=>{
+  const {page,thread,errors}=await openPrivateChat(t);
+  let sends=0;
+  await page.route('**/api/v1/b2/private-chat',route=>{
+    sends++;
+    const error={code,agentState:{model:'not_sent',
+      modelRounds:['completed','not_sent'],reason:'permission_revoked',steps:[]}};
+    return route.fulfill({contentType:'text/event-stream',body:'event: error\ndata: '+JSON.stringify(error)+'\n\n'});
+  });
+  await page.locator('#chatForm textarea[name=message]').fill('Recall the meeting place');
+  await page.locator('#chatForm .chat-send[type=submit]').click();
+  await thread.locator('[data-action=retryChat]').waitFor({timeout:5000});
+  const status=await thread.innerText();
+  assert.match(status,/Model request 1 completed.*Model request 2 was not sent.*Access changed/);
+  assert.doesNotMatch(status,/check usage|charged again|could not connect|upstream_connection_failed/i);
+  assert.equal(sends,1);
+  assert.deepEqual(errors,[]);
+});
+
+test('confirmed actions remain visible when the final reply is invalid',async t=>{
+  const {page,thread,errors}=await openPrivateChat(t);
+  let sends=0;
+  await page.route('**/api/v1/b2/private-chat',route=>{
+    sends++;
+    const {turnId,attemptId}=route.request().postDataJSON();
+    const data={turnId,attemptId,requestId:'fixture',reply:{bubbles:[]},
+      agentState:{model:'completed',steps:[{write:true,tool:'create_signed_note',state:'completed'}]}};
+    return route.fulfill({contentType:'text/event-stream',body:'event: done\ndata: '+JSON.stringify(data)+'\n\n'});
+  });
+  await page.locator('#chatForm textarea[name=message]').fill('Save this');
+  await page.locator('#chatForm .chat-send[type=submit]').click();
+  await thread.locator('[data-action=retryChat]').waitFor({timeout:5000});
+  assert.match(await thread.innerText(),/Create note.*completed/i);
+  assert.equal(sends,1);
+  assert.deepEqual(errors,[]);
+});
+
+test('partial tool completion remains visible with a saved reply and no automatic resubmission',async t=>{
+  const {page,thread,errors}=await openPrivateChat(t);
+  let sends=0;
+  await page.route('**/api/v1/b2/private-chat',route=>{
+    sends++;
+    const {turnId,attemptId}=route.request().postDataJSON();
+    const data={turnId,attemptId,requestId:'fixture',reply:{bubbles:['First action saved']},
+      agentState:{partial:true,model:'completed',steps:[{write:true,state:'completed'},
+        {write:true,state:'denied',reason:'permission_revoked'}]}};
+    return route.fulfill({contentType:'text/event-stream',body:'event: done\ndata: '+JSON.stringify(data)+'\n\n'});
+  });
+  await page.locator('#chatForm textarea[name=message]').fill('Two actions');
+  await page.locator('#chatForm .chat-send[type=submit]').click();
+  await thread.getByText('First action saved',{exact:true}).waitFor({timeout:5000});
+  await thread.getByText(/Partially completed.*Access changed/).waitFor({timeout:5000});
+  assert.equal(sends,1);
+  assert.deepEqual(errors,[]);
 });
 
 test('a single paid request saves every bubble once while the chat is hidden and warns on a broken stream',async t=>{

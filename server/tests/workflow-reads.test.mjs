@@ -28,6 +28,57 @@ test('memory page bindings cannot carry text, target writes or come from another
   }
 });
 
+for(const [reason,message] of [['no_results',/No matching memories/],['page_end',/No more pages/],
+  ['already_provided',/already provided/i],['memory_count_limit',/limit/],['memory_budget_limit',/budget/],['receipt_limit',/receipt/i]])
+test('workflow presents the local memory outcome and retains prior pages · '+reason,async()=>{
+  const name='recall_character_memory',action='create_signed_note';
+  const tools=[name,action].map(name=>({name,inputSchema:{properties:{snapshotId:{type:'string'}}},validateArguments:()=>true}));
+  const context={reads:[tools[0]],budget:{remainingTools:()=>6},cache:new snapshot.TurnReads(true),locks:()=>[]};
+  const steps=[{id:'first',name,arguments:{query:'Cedar',limit:1}},
+    {id:'next',name,arguments:{},bind:[{from:'first',path:'snapshotId',parameter:'snapshotId'}]},
+    {id:'save',name:action,arguments:{}}];
+  const calls=[];
+  const result=await runWorkflowTool({steps,replyIfFailed:'Misleading',replyIfUnavailable:'Misleading'},context,tools,()=>[name,action],
+    async ([call])=>{
+      calls.push(call.name);
+      return [calls.length===1?{status:'found',snapshotId:'page',items:[{content:'Cedar park'}]}:
+        {status:'unavailable',reason,items:[]}];
+    },new AbortController().signal,'Please check');
+  assert.deepEqual(calls,[name,name]);
+  assert.match(JSON.stringify(result),message);
+  assert.match(JSON.stringify(result),/Cedar park/);
+  assert.doesNotMatch(JSON.stringify(result),/Misleading/);
+});
+for(const path of ['items.0.content','items.0.title','data.instructions','selected.content','rows.0.text'])
+test('workflow rejects private or mixed conditions before dispatch · '+path,async()=>{
+  const name='recall_character_memory',action='create_signed_note';
+  const tools=[name,action].map(name=>({name,inputSchema:{},validateArguments:()=>true}));
+  const context={reads:[tools[0]],budget:{remainingTools:()=>6},cache:new snapshot.TurnReads(true),locks:()=>[]};
+  const steps=[{id:'first',name,arguments:{}},{id:'save',name:action,arguments:{},when:[
+    {from:'first',path:'status',op:'eq',value:'found'},{from:'first',path,op:'exists'}]}];
+  await assert.rejects(runWorkflowTool({steps},context,tools,()=>[name,action],assert.fail,
+    new AbortController().signal,'Please check'),{code:'invalid_tool_arguments'});
+});
+for(const name of ['recall_character_memory','get_memory_by_title','query_memory_links'])
+for(const reason of ['memory_count_limit','memory_budget_limit','receipt_limit'])
+test('a partial memory projection remains readable but cannot drive a write · '+name+' · '+reason,async()=>{
+  const action='create_signed_note';
+  const tools=[name,action].map(name=>({name,inputSchema:{},validateArguments:()=>true}));
+  const context={reads:[tools[0]],budget:{remainingTools:()=>6},cache:new snapshot.TurnReads(true),locks:()=>[]};
+  const calls=[];
+  const args=name==='recall_character_memory'?{query:'Cedar'}:name==='get_memory_by_title'?{title:'Cedar'}:{source_title:'Cedar'};
+  const steps=[{id:'evidence',name,arguments:args},
+    {id:'save',name:action,arguments:{},when:[{from:'evidence',path:'status',op:'eq',value:'found'}]}];
+  const result=await runWorkflowTool({steps,replyAfterSuccess:'Incorrect success'},context,tools,()=>[name,action],
+    async ([call])=>{
+      calls.push(call.name);
+      return [call.name===name?{status:'found',reason,items:[{content:'Cedar park'}]}:{status:'ok'}];
+    },new AbortController().signal,'Please check');
+  assert.deepEqual(calls,[name]);
+  assert.match(JSON.stringify(result),/Cedar park/);
+  assert.match(JSON.stringify(result),/limit|budget/);
+  assert.doesNotMatch(JSON.stringify(result),/Incorrect success/);
+});
 const input=(text,...history)=>({current:{text},history:history.map(text=>({role:'user',text}))});
 const plan=chat=>snapshot.appReads({input:chat,routes:directAppPackages(chat),date:'2030-04-30'});
 const call=(name,args={})=>({name,arguments:args});

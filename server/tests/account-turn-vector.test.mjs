@@ -235,3 +235,63 @@ test('An excluded term cannot re-enter through an exact title, link or forced ve
   assert.equal(trace.hits.semantic,0);
   assert.deepEqual(f.calls,[]);
 });
+
+for(const policy of ['smart','always'])test('A shared topic across twelve episodes uses the whole turn to resolve a narrative tie • '+policy,async t=>{
+  const f=await fixture(t,{index:false,policy});
+  const query='I miss those summer camp evenings.';
+  const answer='The summer camp choir sang at sunset.';
+  await f.add(answer);
+  for(let i=0;i<11;i++)await f.add('The summer camp lantern workshop in '+(2001+i)+'.');
+  await f.action({action:'indexBatch'});
+  f.calls.length=0;
+  const {rows,trace}=await f.search(query);
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(f.calls,[['query: '+query]]);
+  assert.deepEqual(rows,[answer]);
+  assert.equal(trace.hits.lexical,12);
+  assert.equal(trace.filtered,11);
+  assert.equal(trace.hits.semantic,1);
+  assert.equal(trace.semantic,'ready');
+});
+
+for(const mode of ['related','conflict','tie','off','missing','failure','revoked','specific']){
+  test('Chinese recollections keep evidence and vector boundaries • '+mode,async t=>{
+    const f=await fixture(t,{index:false,policy:mode==='off'?'off':'smart'});
+    const first='2022 年的海边旅行，我们一起看了日落。';
+    const second='2023 年的海边旅行，我们一起看了'+(mode==='tie'?'月亮':'lantern')+'。';
+    const source=await f.add(first),target=await f.add(second);
+    const link=type=>f.action({action:'spaceLink',space:'private:A',source,target,remove:false,type,weight:1});
+    if(mode==='related'||mode==='conflict')await link(mode);
+    if(mode!=='missing')await f.action({action:'indexBatch'});
+    f.calls.length=0;
+    if(mode==='failure')f.before=()=>{throw Error('synthetic failure')};
+    if(mode==='revoked')f.before=()=>f.configure({automaticRecall:false});
+    const query=mode==='specific'?'回忆一下，海边旅行是哪一年？':'又想起那些海边旅行的日子。';
+    if(mode==='revoked'){await assert.rejects(f.search(query));return}
+    const {rows,trace}=await f.search(query);
+    assert.equal(f.calls.length,['off','missing','specific'].includes(mode)?0:1);
+    assert.deepEqual(rows,mode==='related'?[first,second]:[]);
+    if(mode==='related'){
+      assert.equal(trace.hits.links,1);
+      await link('conflict');
+      assert.throws(trace.verify);
+    }
+  });
+}
+
+for(const policy of ['smart','always'])test('A reminiscence never resolves a separate factual question • '+policy,async t=>{
+  const f=await fixture(t,{index:false,policy});
+  for(const line of ['The summer camp took place in Boston in 2021.','The summer camp took place near a lantern in 2022.',
+    '2022 年的海边旅行，目的地是厦门。','2023 年的海边旅行，目的地是青岛，带着 lantern。'])await f.add(line);
+  await f.action({action:'indexBatch'});
+  f.calls.length=0;
+  for(const query of ['I miss summer camp. What city was it in?','I miss summer camp. What was the venue?',
+    '回忆一下，海边旅行的目的地是什么？','回忆一下海边旅行的目的地是什么','I miss summer camp, tell me the venue',
+    '回忆一下海边旅行的确切年份','回忆一下海边旅行的准确目的地','Talk about the exact date of summer camp.',
+    '讲讲海边旅行的日期','说说海边旅行的地址','Talk about the venue of summer camp.']){
+    const result=await f.search(query);
+    assert.deepEqual(result.rows,[],query);
+    assert.equal(result.trace.reason,'ambiguous',query);
+    assert.equal(f.calls.length,0,query);
+  }
+});

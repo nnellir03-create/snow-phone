@@ -117,6 +117,18 @@ function weekday(text:string){
   if(match)return match[1]?Math.min(6,'一二三四五六日天'.indexOf(match[1])):dayNames.indexOf(match[2].toLowerCase());
 }
 
+// Accept a single open-ended statement, never a reminiscence followed by
+// a second request. Punctuation alone is not a reliable question marker.
+function openRecollection(text:string){
+  const line=text.normalize('NFKC').trim().replace(/[。.!]+$/u,'');
+  if(/[?,。.!;:\n]|哪|谁|何时|如何|怎么|什么|几[年月日点号时]|多少|是否|是不是|到底|[吗呢]|告诉|查找|确认|\b(?:who|whose|where|when|which|how|what|why|whether|tell|find|check|confirm)\b/iu.test(line))return false;
+  // Only declarative recollections qualify. An imperative may request a
+  // single fact without using a question word or a question mark.
+  const personal=/^(?:我|我们)?(?:刚刚|刚才|突然|忽然|又|很|好|特别|有点|真){0,4}(?:想起|怀念)/u;
+  const english=/^(?:(?:i|we)(?:['’]m|['’]re| am| are)?\s+(?:(?:really|just|still)\s+)?(?:miss|reminisce|thinking (?:about|of))|(?:this|that|it) reminds me of)\b/iu;
+  return personal.test(line)||english.test(line);
+}
+
 type Parts=Partial<Record<'lexical'|'tags'|'semantic'|'links',number>>;
 export type SearchTrace={
   policy:'off'|'smart'|'always';
@@ -183,7 +195,9 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   if((!object&&memoryPrivacyBoundary(text))||declinesLookup({current:{text},history:[]},['memory']))return empty('privacy');
   const limits=topicLimits(text);
   if(limits.limited)text=limits.focus.trim();
-  const phrase=recalledPhrase(text),keys=fallbackTopicKeys(text).filter(key=>!generic.has(key));
+  // Strip only the conversational frame for literal matching. Keep the
+  // original query for privacy, qualifiers, negation and vector encoding.
+  const phrase=recalledPhrase(text.replace(/((?:想起|想到|记起|还记得)了?)那些([\p{Script=Han}]{4,32})的日子(?=[。！？!?]*$)/u,'$1$2')),keys=fallbackTopicKeys(text).filter(key=>!generic.has(key));
   if(phrase?.refused||!keys.length)return empty('no_topic');
   const weights=automaticWeights(w,role);
   const space=spaceId(w,role),revision=service.revision(role),schedule=spacePolicy(w,space).revision;
@@ -234,6 +248,7 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
     if(parts.lexical||parts.reverse)trace.hits.lexical++;
     if(parts.tags)trace.hits.tags++;
   }
+  let episodes=false;
   if(local.length>1){
     const people=new Set(local.map(r=>subject(r.content)??subject(r.title)).filter(Boolean));
     const days=new Set(local.map(r=>weekday(r.title+' '+r.content)).filter(d=>d!==undefined));
@@ -249,8 +264,13 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
         return local.every(r=>(r.title+' '+r.content).normalize('NFKC').toLowerCase().includes(compound));
       });
     if(people.size>1||days.size>1||years.size>1||sameTopic){
-      trace.filtered=localRank.rows.length;
-      return empty('ambiguous');
+      // A conversational reminiscence can span dates. A request for a
+      // specific fact still needs its qualifier, even with a perfect vector.
+      episodes=people.size<=1&&openRecollection(text);
+      if(!episodes){
+        trace.filtered=localRank.rows.length;
+        return empty('ambiguous');
+      }
     }
   }
   const top=localRank.rows[0];
@@ -261,13 +281,17 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   const negative=limits.limited||denied.test(text);
   // A graph neighbor that repeats a compound but omits its distinguishing
   // qualifier competes with the answer. Keep unrelated supporting edges.
-  const expand=negative?[]:pool.filter(row=>{
+  const expand=negative?[]:episodes?local:pool.filter(row=>{
     const score=scores.get(row.id)??0;
     return !margin||score<2||score===best;
   });
   const ids=new Set(expand.map(r=>r.id));
-  const edges=value.structure===false||!weights.enabled||!weights.links||negative?[]:
-    spaceLinks(w,space).filter(e=>e.weight>0&&ids.has(e.source)&&ids.has(e.target)&&
+  const useLinks=value.structure!==false&&weights.enabled&&weights.links&&!negative;
+  const relevantLinks=()=>spaceLinks(w,space).filter(e=>ids.has(e.source)||ids.has(e.target));
+  const relations=episodes||useLinks?relevantLinks():[];
+  const conflicts=new Set(episodes?relations.filter(e=>e.type==='conflict').flatMap(e=>[e.source,e.target]):[]);
+  const edges=!useLinks?[]:relations.filter(e=>e.weight>0&&ids.has(e.source)&&ids.has(e.target)&&
+      (!episodes||e.type==='related'&&!conflicts.has(e.source)&&!conflicts.has(e.target))&&
       !['conflict','duplicate','corrects'].includes(e.type));
   const verify=()=>{
     if(space!==spaceId(w,role)||schedule!==spacePolicy(w,space).revision||revision!==service.revision(role)||
@@ -323,6 +347,15 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   const tied=local.length>1;
   const weak=best===1&&!named&&!exact&&(keys.length>1||tied);
   const ambiguous=tied&&(local.length>3||best<keys.length||best<2);
+  if(episodes){
+    // Never turn a missing index or a near tie into a lexical fallback.
+    // A conflict cannot be adjudicated by similarity or a neighboring edge.
+    semantic=semantic.filter(hit=>!conflicts.has(hit.id));
+    if(!semantic.length){
+      trace.filtered=localRank.rows.length;
+      return empty(trace.reason);
+    }
+  }
   const confirmed=new Set(semantic.map(hit=>hit.id));
   const narrow=ambiguous||weak&&!!(semantic.length||trace.semantic==='ready'||trace.semantic==='partial')||
     !strong&&semantic.length>0;
@@ -343,7 +376,8 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   const original=new Map(rows.map(r=>[r.id,r]));
   trace.verify=()=>{
     verify();verifyVector?.();
-    if(trace.hits.links){
+    if(episodes&&!isDeepStrictEqual(relations,relevantLinks()))fail(403,'memory_stale');
+    if(!episodes&&trace.hits.links){
       const live=spaceLinks(w,space);
       if(edges.some(edge=>!live.some(e=>isDeepStrictEqual(edge,e))))fail(403,'memory_stale');
     }

@@ -27,7 +27,7 @@ type Reference = z.infer<typeof appToolReference>;
 const payload=z.strictObject({text:z.string().max(512)});
 const result = z.discriminatedUnion('status',[
   z.strictObject({status:z.literal('success'),value:z.record(z.string(),z.unknown())}),
-  z.strictObject({status:z.literal('failure'),code:z.enum(['tool_failed','tool_cancelled'])})
+  z.strictObject({status:z.literal('failure'),code:z.enum(['tool_failed','tool_cancelled','tool_declined','tool_state_conflict'])})
 ]);
 const receipt=z.strictObject({
   connectionId:z.uuid(),operationId:z.uuid(),turnId:z.uuid(),attemptId:z.uuid(),
@@ -40,7 +40,7 @@ function receiptSize(value:unknown,singlePass=false){
   return singlePass?Buffer.byteLength(text):estimateText(text);
 }
 type Booking={task:import('./agent-task.ts').AgentTask;plan:Extract<import('./agent-task.ts').TaskPilot,{kind:'calendar'}>;check:()=>void};
-type Stamp = {singlePass?:boolean;inlineGeneration?:boolean;mcp?:boolean;dailyZone?:string;booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
+type Stamp = {onFailure?:(id:string,code:string)=>void;singlePass?:boolean;inlineGeneration?:boolean;mcp?:boolean;dailyZone?:string;booking?:Booking;verifyTurn?:()=>void;roleRead?:RoleRead;accounting?:GenerationRun;notes?:NotePilot;inspection?:PhonePilot;forumRead?:ForumRead;musicListOnly?:boolean;resultBudget?:(value:unknown)=>void;turnId:string;attemptId:string;utcOffsetMinutes?:number};
 type OperationState = 'pending'|'dispatched'|'succeeded'|'failed'|'timed_out'|'cancelled';
 const permit=operationRef.extend({confirmation:z.unknown().optional(),generated:z.unknown().optional(),reference:appToolReference,toolName:z.string().max(64),
   args:z.record(z.string(),z.unknown()),digest:z.string().length(64)});
@@ -347,7 +347,10 @@ export class BrowserToolBridge {
           });
           const [,value]=await abortable(Promise.all([send,outcome]),waitSignal);
           beforeRound();
-          if(value.status==='failure')return fail(409,value.code);
+          if(value.status==='failure'){
+            stamp.onFailure?.(call.callId,value.code);
+            return fail(409,value.code==='tool_cancelled'?value.code:'tool_failed');
+          }
           if(this.policy.privateOwner&&Array.isArray(value.value.rows)){
             for(const row of value.value.rows)if(typeof row.ref==='string')selections.set(row.ref,{name:call.name,row});
           }

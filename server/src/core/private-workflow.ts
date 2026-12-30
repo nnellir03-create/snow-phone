@@ -2,8 +2,8 @@ import {z} from 'zod';
 import {createHash} from 'node:crypto';
 import {DirectFailure} from '../b1/client.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
-import {turnLocks,type chatTasks,type PageAction} from './role-state.ts';
-import {canPrepare,readKey} from './workflow-reads.ts';
+import {forumEffect,turnLocks,type chatTasks,type PageAction} from './role-state.ts';
+import {canPrepare,memoryLookups,readKey} from './workflow-reads.ts';
 import {forumReads} from './app-tool-policy.ts';
 import {verifiedReply} from './app-replies.ts';
 
@@ -19,12 +19,24 @@ export function workflowProgress(work:ReturnType<typeof chatTasks>,singlePass=fa
   const saved=markers.find(id=>id.startsWith('steps:'));
   // A standalone decision has no next write. Its dispatch may have succeeded
   // even when the page disappeared before returning a receipt.
-  const standalone=!saved&&singlePass&&markers.some(id=>!id.includes(':')||id.startsWith('forum:'));
+  const effects=markers.filter(id=>!id.includes(':')||id.startsWith('forum:'));
+  const standalone=!saved&&singlePass&&effects.length>0;
+  const terminal=(effect:string)=>'verified:single:'+createHash('sha256').update(effect).digest('hex')+':';
+  const forumDispatches=new Set<string>();
   const [plan,initial]=saved?.slice(6).split(':')??[];
   let order=plan?.split(',');
   let verified=0;
   while(order&&verified<order.length&&!order[verified].startsWith('music/')&&
     markers.some(id=>id.startsWith('step:'+(verified+1)+':')))verified++;
+  if(standalone)verified=effects.filter(effect=>markers.some(id=>id.startsWith(terminal(effect)))).length;
+  const complete=!!(standalone&&verified===effects.length||order&&verified===order.length);
+  const rejection=(effect:string)=>'rejected:'+createHash('sha256').update(effect).digest('hex')+':';
+  const pending=new Map<string,string>();
+  const unresolved=standalone?effects.filter(effect=>!markers.some(id=>id.startsWith(terminal(effect)))):
+    order?.[verified]&&sent.has(order[verified].split('/')[0])?[order[verified]]:[];
+  const stopped=unresolved.map(effect=>markers.find(id=>id.startsWith(rejection(effect)))?.split(':').at(-1));
+  const uncertain=stopped.some(reason=>reason!=='declined'&&reason!=='state_changed');
+  const reason=uncertain?undefined:stopped[0];
   const lock=({name,arguments:args}:Action)=>turnLocks(name,args.action)[0];
   const key=(call:Action)=>lock(call)+'/'+createHash('sha256').update(readKey(call)).digest('hex');
   const conflict=():never=>{throw new DirectFailure('tool_state_conflict',409);};
@@ -39,6 +51,7 @@ export function workflowProgress(work:ReturnType<typeof chatTasks>,singlePass=fa
   }
   return {
     ...work,check,
+    recovery:saved||standalone?{verified,complete,uncertain,...reason&&{reason}}:undefined,
     beginWrites(calls:readonly Action[]){
       if(standalone)conflict();
       const steps=calls.map(key);
@@ -49,19 +62,37 @@ export function workflowProgress(work:ReturnType<typeof chatTasks>,singlePass=fa
         order=steps;
       }
     },
-    dispatch(action:PageAction){
+    dispatch(action:PageAction&{toolCallId?:string}){
       check({name:action.toolName,arguments:action.arguments});
       work.dispatch(action);
+      const call={name:action.toolName,arguments:action.arguments};
+      const effect=call.name==='use_x_forum'?forumEffect(call.arguments):lock(call)??call.name;
+      if(action.toolCallId&&sent.has(effect)&&(!order||order[verified]===key(call)))
+        pending.set(action.toolCallId,rejection(order?.[verified]??effect)+key(call).split('/')[1]+':');
+      if(action.toolName==='use_x_forum'&&sent.has(forumEffect(action.arguments)))
+        forumDispatches.add(key({name:action.toolName,arguments:action.arguments}));
+    },
+    failure(id:string,code:string){
+      const prefix=pending.get(id);
+      pending.delete(id);
+      if(!prefix||code!=='tool_declined'&&code!=='tool_state_conflict')return;
+      ledger.claim(prefix+(code==='tool_declined'?'declined':'state_changed'));
     },
     receipt(call:Action,value:Data){
       work.receipt(call.name,value);
       // A pending attachment or temporary player state is not a durable receipt.
-      if(!order||verified>=order.length-1||order[verified]!==key(call)||
-         lock(call)==='music'||value.status!=='ok'&&value.status!=='saved'||
+      const forum=call.name==='use_x_forum';
+      const effect=forum?forumEffect(call.arguments):lock(call)??call.name;
+      if(forum&&!forumDispatches.has(key(call)))return;
+      if(order?order[verified]!==key(call):!singlePass||!sent.has(effect))return;
+      if(lock(call)==='music'||value.status!=='ok'&&value.status!=='saved'||
          !verifiedReply(call.name,call.arguments,value))return;
-      const proof=stamp();
+      // A terminal acknowledgement does not authorize another step. When
+      // there is no dated context, retain the bound operation digest instead.
+      const proof=stamp()??(!order||verified===order.length-1?
+        createHash('sha256').update(readKey(call)).digest('hex'):undefined);
       if(!proof)return;
-      const marker='step:'+(verified+1)+':'+proof;
+      const marker=order?'step:'+(verified+1)+':'+proof:terminal(effect)+proof;
       if(ledger.claim(marker)){
         sent.add(marker);
         verified++;
@@ -86,9 +117,11 @@ export type WorkflowHost={
   runBatch?:(calls:readonly ToolCall[])=>Promise<Data[]>;
   beginWrites?:(calls:readonly ToolCall[])=>void;
   progress?:(verified:number)=>void;
+  planned?:(call:ToolCall)=>void;
+  denied?:(id:string)=>void;
 };
 export type WorkflowResult={
-  outcome:'success'|'unavailable'|'failed';
+  outcome:'success'|'unavailable'|'failed'|'partial';
   results:Map<string,Data>;
   calls:ToolCall[];
 };
@@ -96,7 +129,12 @@ const scalar=z.union([z.boolean(),z.number(),z.string().max(256)]);
 const key=z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,47}$/);
 const field=z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,47}(?:\.(?:[A-Za-z][A-Za-z0-9_]{0,47}|[0-9]{1,3})){0,4}$/);
 const link=z.strictObject({from:key,path:field});
-const check=link.extend({op:z.enum(['eq','ne','lt','lte','gt','gte','exists']),value:scalar.optional()});
+// Only structural state may drive a condition. Never walk arbitrary rows,
+// memory text, calendar details or historical instructions.
+const conditionFields=new Set(['status','total','truncated','hasMore','selected.cents','selected.sent',
+  'selected.status','selected.editable','data.health','data.care','data.careGoal',
+  'steps','waterCups','mealsLogged','messages','minutes','unlocked']);
+export const workflowCondition=link.extend({op:z.enum(['eq','ne','lt','lte','gt','gte','exists']),value:scalar.optional()});
 const select=z.strictObject({
   by:key,order:z.enum(['min','max','unique']),scope:z.enum(['complete','catalog']).optional(),
   where:z.strictObject({field:key,value:scalar}).optional(),
@@ -104,7 +142,7 @@ const select=z.strictObject({
 });
 const step=z.strictObject({
   id:key,name:z.string().min(1).max(64),arguments:z.record(z.string(),z.unknown()),
-  when:z.array(check).min(1).max(6).optional(),
+  when:z.array(workflowCondition).min(1).max(6).optional(),
   bind:z.array(link.extend({parameter:key})).min(1).max(4).optional(),
   select:select.optional()
 });
@@ -121,7 +159,7 @@ function get(source:unknown,path:string):unknown{
   }
   return value;
 }
-function matches(condition:z.infer<typeof check>,results:Map<string,Data>){
+export function matches(condition:z.infer<typeof workflowCondition>,results:Map<string,Data>){
   const x=get(results.get(condition.from),condition.path),y=condition.value;
   if(x==null)return false;
   if(condition.op==='exists')return true;
@@ -173,18 +211,24 @@ function prepare(raw:unknown,host:WorkflowHost){
   if(!parsed.success)return invalid();
   const {steps}=parsed.data,prior=new Map<string,Step>();
   const offered=new Map(host.tools.map(tool=>[tool.name,tool]));
-  const allowed=new Set(host.available());
   if(new Set(steps.map(node=>node.id)).size!==steps.length)return invalid();
+  if(steps.some(node=>!offered.has(node.name)))return invalid();
+  steps.forEach((node,i)=>host.planned?.({name:node.name,arguments:node.arguments,callId:'workflow:'+i}));
+  const allowed=new Set(host.available());
   let effects=false;
-  for(const node of steps){
-    const tool=offered.get(node.name);
-    if(!tool||!allowed.has(node.name))return invalid();
+  for(const [index,node] of steps.entries()){
+    const tool=offered.get(node.name)!;
+    if(!allowed.has(node.name)){
+      host.denied?.('workflow:'+index);
+      throw new DirectFailure('app_tool_permission_denied',403);
+    }
     if(!host.isRead(node.name)){
       if(node.select||effects&&!host.locks)return invalid();
       effects=true;
     }else if(effects)return invalid();
     if(node.select?.exclude&&!prior.has(node.select.exclude.from))return invalid();
-    for(const c of node.when??[])if(!prior.has(c.from)||(c.op==='exists')!==(c.value===undefined))return invalid();
+    for(const c of node.when??[])if(!prior.has(c.from)||!conditionFields.has(c.path)||
+      (c.op==='exists')!==(c.value===undefined))return invalid();
     const bound=new Set<string>();
     for(const binding of node.bind??[]){
       const from=prior.get(binding.from);
@@ -226,7 +270,10 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
   const finish=(outcome:WorkflowResult['outcome'])=>({outcome,calls,results});
   const check=(call:ToolCall)=>{
     host.signal.throwIfAborted();
-    if(!host.available().includes(call.name))throw new DirectFailure('app_tool_permission_denied',403);
+    if(!host.available().includes(call.name)){
+      host.denied?.(call.callId);
+      throw new DirectFailure('app_tool_permission_denied',403);
+    }
   };
   const reserve=(count:number)=>{
     if(count>host.remaining())throw new DirectFailure('agent_tool_limit',429);
@@ -265,11 +312,20 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
     let pos=0;
     for(const {node,call,cached} of jobs){
       let value=cached??fresh[pos++];
-      // Exhaustion must not discard earlier pages or authorize a dependent write.
+      // Retain earlier pages and the stop reason. No dependent write may run.
+      if(memoryLookups.has(call.name)&&value?.status==='unavailable'&&
+        ['no_results','already_provided','page_end','memory_count_limit','memory_budget_limit','receipt_limit'].includes(String(value.reason))){
+        results.set(node.id,value);
+        return finish('unavailable');
+      }
       if(value?.status==='unavailable'&&Array.isArray(value.items)&&!value.items.length&&
         !effects&&steps.every(s=>s.name==='recall_character_memory')&&steps.slice(index-1).every(memoryPage)){
         calls.pop();
         return finish('success');
+      }
+      if(value?.status==='found'&&['memory_count_limit','memory_budget_limit','receipt_limit'].includes(String(value.reason))){
+        results.set(node.id,value);
+        return finish('unavailable');
       }
       if(!value||!host.verified(call,value))return finish('failed');
       if(call.name==='search_shared_music'&&steps[readCount]?.name==='listen_invite'&&
@@ -308,7 +364,7 @@ export async function executeWorkflow(raw:unknown,host:WorkflowHost):Promise<Wor
     calls.push(call);
     const value=await host.run(call);
     host.signal.throwIfAborted();
-    if(!host.verified(call,value))return finish('failed');
+    if(!host.verified(call,value))return finish(i?'partial':'failed');
     accept(steps[readCount+i].id,value);
   }
   return finish('success');

@@ -192,20 +192,23 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   // serialized result, including its envelope, against the agent budget.
   function select<T extends object>(rows:T[],projection?:Projection){
     const items:T[]=[];
+    let reason:string|undefined;
     let cost=0;
     for(const item of rows){
-      if(count+items.length>=policy.value.count)break;
+      if(count+items.length>=policy.value.count){reason='memory_count_limit';break;}
       const next=[...items,item];
       const size=projection?estimateText(projection.render(next)):cost+estimateText(JSON.stringify(item));
-      if(tokens+size>policy.value.budget||projection&&size>projection.room||Buffer.byteLength(JSON.stringify(next))>3400)continue;
+      if(tokens+size>policy.value.budget||projection&&size>projection.room){reason='memory_budget_limit';continue;}
+      if(Buffer.byteLength(JSON.stringify(next))>3400){reason='receipt_limit';continue;}
       items.push(item);cost=size;
     }
     count+=items.length;tokens+=cost;
-    return {items,cost};
+    return {items,cost,reason};
   }
   function memories(rows:Bucket[],projection?:Projection){
     if(accountTurn)rows=rows.filter(allowedTopic);
     if(defer)rows=currentMemories(writer,role,rows);
+    const matched=rows.length>0;
     if(midterm)rows=rows.filter(row=>!midterm?.texts.includes(row.content));
     if(writer.account||policy.value.advancedQueries||projection)rows=rows.filter(row=>!delivered.has(row.content));
     const editable=canWrite?writer.editableCandidates(role,rows):undefined;
@@ -215,7 +218,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       ...(row.material&&{source:materialSource(row)}),
       title:row.title,content:row.content,...!writer.account&&{anchored:row.anchor}
     }));
-    const {items,cost}=select(candidates,projection);
+    const {items,cost,reason}=select(candidates,projection);
     const used=items.map(item=>{
       const row=rows[candidates.indexOf(item)];
       if(item.entity_ref)entityRefs.set(item.entity_ref,row);
@@ -225,7 +228,8 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       return row;
     });
     receipt(used,cost);
-    return {status:items.length?'found':'unavailable',items,...writer.account&&!rows.length&&{reason:'no_results'}};
+    return {status:items.length?'found':'unavailable',items,...writer.account&&
+      (reason?{reason}:!rows.length?{reason:matched?'already_provided':'no_results'}:{hasMore:false})};
   }
   async function advanced(ob:OBAdapter|undefined,args:ReadQuery,check:()=>void,target?:string){
     check();
@@ -263,13 +267,18 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     const used:Bucket[]=[];
     const result={status:'found',snapshotId,items};
     let size=0;
+    let reason:string|undefined,hasMore=false;
     for(const hit of hits){
-      if(items.length>=(args.limit??filters.limit??10)||count+items.length>=policy.value.count)break;
       if(previous&&previous.allowed.get(hit.row.id)!==hit.digest||delivered.has(hit.row.content)||
         midterm?.texts.includes(hit.row.content))continue;
+      if(count+items.length>=policy.value.count){reason='memory_count_limit';break;}
+      if(items.length>=(args.limit??filters.limit??10)){hasMore=true;break;}
       const item={...hit.item,...proposeHere&&{entity_ref:entityRef(hit.row)}};
       const bytes=estimateText(JSON.stringify({...result,items:[...items,item]}));
-      if(bytes>3400||bytes+tokens>policy.value.budget)continue;
+      if(bytes>3400||bytes+tokens>policy.value.budget){
+        reason=bytes>3400?'receipt_limit':'memory_budget_limit';
+        continue;
+      }
       if(item.entity_ref)entityRefs.set(item.entity_ref,hit.row);
       items.push(item);
       size=bytes;
@@ -279,12 +288,14 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       if(hit.anchor&&!evidence.has(hit.anchor.id))evidence.set(hit.anchor.id,hit.anchor);
       if(!evidence.has(hit.row.id))evidence.set(hit.row.id,hit.row);
     }
-    if(!items.length)return {status:'unavailable',items:[],...writer.account&&!previous&&!hits.length&&{reason:'no_results'}};
+    if(!items.length)return {status:'unavailable',items:[],...writer.account&&{
+      reason:reason??(previous?'page_end':hits.length?'already_provided':'no_results')
+    }};
     if(filters.startTime||filters.endTime)usedTime=true;
     check();
     count+=items.length;tokens+=size;
     receipt(used,size);
-    return result;
+    return writer.account?{...result,...reason?{reason}:{hasMore}}:result;
   }
   async function read(ob:OBAdapter|undefined,name:Name,args:Record<string,unknown>,check:()=>void,projection?:Projection){
     check();
@@ -468,7 +479,9 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     const start=performance.now();
     if(reads.has(name)&&(count>=policy.value.count||tokens>=policy.value.budget)){
       toolTiming(start,true);
-      return {status:'unavailable',items:[]};
+      return {status:'unavailable',items:[],...writer.account&&{
+        reason:count>=policy.value.count?'memory_count_limit':'memory_budget_limit'
+      }};
     }
     const args=parsed.data;
     const previous='ref' in args?references.get(args.ref):undefined;
@@ -543,5 +556,8 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   };
   const usage=()=>({count,spent:tokens,limit:policy.value.count,budget:policy.value.budget});
   return {definitions:offered,available,has,isWrite,verify,track,preload,use,canCorrect,canSuggest,suggest,usage,
-    automatic,recallAccount,sent};
+    automatic,recallAccount,sent,readRevoked:()=>{
+      const current=writer.permissions(role);
+      return canRead&&(!current.read||!current.value.retrieve);
+    }};
 }

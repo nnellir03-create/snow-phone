@@ -174,7 +174,8 @@ export function fullyAnswered({name,complete}:ReadResult){
 
 type Turn=ReturnType<BrowserToolBridge['begin']>;
 export async function readAppSnapshot(reads:Read[],tools:readonly Pick<Tool,'name'|'validateArguments'>[],turn:Turn|undefined,
-  context:ReturnType<typeof contextTools>,budget:AgentBudget,signal:AbortSignal,foreground=false,cache=new TurnReads()){
+  context:ReturnType<typeof contextTools>,budget:AgentBudget,signal:AbortSignal,foreground=false,cache=new TurnReads(),
+  agent?:import('./agent-turn.ts').AgentTurn){
   const loaded:Read[]=[];
   const seen=new Set<string>();
   const queue=[...reads];
@@ -202,8 +203,10 @@ export async function readAppSnapshot(reads:Read[],tools:readonly Pick<Tool,'nam
         continue;
       }
       const call={...read,callId:'snapshot:'+usage.toolCalls};
+      agent?.request(call);
       budget.batch([call]);
       if(internal){
+        agent?.dispatch(call.callId);
         value=await context.read(call,signal);
         budget.result(value);
       }else{
@@ -213,6 +216,7 @@ export async function readAppSnapshot(reads:Read[],tools:readonly Pick<Tool,'nam
         value=result.value;
       }
       signal.throwIfAborted();
+      agent?.receipt(call,value);
       cache.remember(read,value);
     }
     loaded.push(read);

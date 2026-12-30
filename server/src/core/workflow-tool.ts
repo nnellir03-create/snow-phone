@@ -5,12 +5,14 @@ import type {AgentBudget} from './agent-resources.ts';
 import {verifiedReply,renderReadResult,receiptReply} from './app-replies.ts';
 import {executeWorkflow,workflowSchema} from './private-workflow.ts';
 import {normalizeListenInvite} from './music-chat-tools.ts';
-import {isWorkflowRead,TurnReads,pagedReads} from './workflow-reads.ts';
+import {isWorkflowRead,memoryLookups,TurnReads,pagedReads} from './workflow-reads.ts';
 import {workflowPromptsV1 as prompt} from './workflow-prompts.ts';
 
 type Data=Record<string,unknown>;
-export type WorkflowSummary={planned:number;cachedReads:number;verified?:number;outcome:'success'|'failed'|'unavailable'|'interrupted'};
+export type WorkflowSummary={planned:number;cachedReads:number;verified?:number;outcome:'success'|'failed'|'partial'|'unavailable'|'interrupted'};
 export type WorkflowContext={
+  turn?:import('./agent-turn.ts').AgentTurn;
+  adaptive?:boolean;
   memoryDialogue?:boolean;
   requireGiftReply?:boolean;
   report?:(summary:WorkflowSummary)=>void;
@@ -140,13 +142,15 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
   };
   const outcome=await executeWorkflow({steps:plan.steps},{
     signal,tools:candidates,available,isRead:lookupStep,beginWrites:context.beginWrites,
+    planned:call=>context.turn?.request(call),
+    denied:id=>context.turn?.denied(id),
     progress:count=>{summary.verified=count;},
     remaining:()=>budget.remainingTools(),parallel:c=>parallelReads.has(c.name),
     complete,canBind:(source,path,target,parameter)=>linkAllowed(source,path,target,parameter)&&
       (source!==recall||supportsMemoryPages(context.reads)),
     cached:call=>{
       const record=cache.lookup(call);
-      if(record)summary.cachedReads++;
+      if(record){summary.cachedReads++;context.turn?.receipt(call,record,true);}
       return record;
     },
     locks:call=>{
@@ -162,13 +166,25 @@ export async function runWorkflowTool(args:Data,context:WorkflowContext,tools:re
   const {results,calls}=outcome;
   summary.outcome=outcome.outcome;
   const denied=()=>receiptReply([],new Map(),undefined,current,true);
-  if(outcome.outcome==='unavailable')return plan.replyIfUnavailable??denied();
+  if(outcome.outcome==='unavailable'){
+    if(![...results.values()].some(value=>value.reason&&(value.status==='found'||value.status==='unavailable')))
+      return plan.replyIfUnavailable??denied();
+    const partial=calls.flatMap((call,i)=>{
+      const value=results.get(plan.steps[i].id);
+      if(!memoryLookups.has(call.name)||!value)return [];
+      const lines=[renderReadResult(call.name,value,current,call.arguments)];
+      if(value.status==='found'&&value.reason)
+        lines.push(renderReadResult(call.name,{status:'unavailable',reason:value.reason},current,call.arguments));
+      return lines;
+    }).filter((line):line is string=>!!line);
+    return partial.length?[partial.join('\n')]:denied();
+  }
   const changes=calls.flatMap((call,i)=>{
     const value=results.get(plan.steps[i].id);
     return !lookupStep(call.name)&&value?[{call,value}]:[];
   });
   const summarize=()=>changes.map(({call,value})=>receiptReply([call],new Map([[call.callId,value]]),undefined,current,true)).join('\n');
-  if(outcome.outcome==='failed'){
+  if(outcome.outcome==='failed'||outcome.outcome==='partial'){
     if(changes.length)return summarize()+'\n'+denied();
     return plan.replyIfFailed??denied();
   }

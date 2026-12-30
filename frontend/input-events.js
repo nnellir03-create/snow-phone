@@ -10,6 +10,7 @@ view.addEventListener('change',async e=>{
   if(e.target.form?.id==='voiceModelForm')return changeProtocol(e);
   if(['deliveryRecipient','deliveryPayment'].includes(e.target.name))return changePayment(e);
   const t=e.target;
+  if(t.dataset.adaptive!==undefined){if(e.isTrusted)await changePreference(t);return;}
   if(t.matches('#togetherReply input[name="photo"]'))return changeInvitationPhoto(t);
   if(t.matches('.calendar-picker input[type=radio]:checked'))return changePicker(t);
   if(['musicImport','musicFiles'].includes(t.id)&&t.files.length){await importMusic(t);return;}

@@ -76,6 +76,13 @@ export const turnLocks=(name:string,action?:unknown)=>spendsFunds(name)?['gift']
 export const canOffer=(name:string,held:ReadonlySet<string>)=>!turnLocks(name,'list').some(lock=>held.has(lock));
 export type PageAction={toolName:string;arguments:Record<string,unknown>;pageReceipt?:boolean};
 
+// Keep the original per-target ledger key. Neither the post nor author ID
+// leaves the exact argument check or appears in the stored operation name.
+export function forumEffect(args:Record<string,unknown>){
+  const target=args.postId??args.authorId;
+  return 'forum:'+args.action+(target===undefined?'':':'+createHash('sha256').update(String(target)).digest('hex'));
+}
+
 // A private chat can only narrow the tools already bound to this role and page.
 // Daily tasks keep their own dated claim and retry protocol.
 export function chatTasks(repo:ProfileRepository,role:string,turn:string,zone:string|undefined,tools:readonly {name:string}[]){
@@ -111,7 +118,9 @@ export function chatTasks(repo:ProfileRepository,role:string,turn:string,zone:st
     if(risk<3)return;
     if(toolName==='change_chat_theme'&&pageReceipt)otherSettings=repo.otherSettingsStamp();
     if(toolName==='use_x_forum'){
-      if(!ledger.claim('forum:'+action,args.postId??args.authorId))return fail(409,'tool_write_limit');
+      const effect=forumEffect(args);
+      if(!ledger.claim(effect))return fail(409,'tool_write_limit');
+      sent.add(effect);
       return;
     }
     const effect=turnLocks(toolName,action)[0]??toolName;

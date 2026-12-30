@@ -16,6 +16,22 @@ const stream='text/event-stream; charset=utf-8';
 const event=(name,data)=>'event: '+name+'\r\ndata: '+JSON.stringify(data)+'\r\n\r\n';
 const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN5sAAAAASUVORK5CYII=';
 const secret='synthetic-private-field';
+test('recovered chat error explains confirmed writes and pending receipts without exposing tool payloads',async t=>{
+  const {page,add,show,panel,confirm}=await setup(t);
+  await page.addScriptTag({content:readFileSync(new URL('../../frontend/turn-actions.js',import.meta.url),'utf8')});
+  await page.evaluate(()=>{window.snowAgentNotice=createTurnActions({voiceAddressText:cn=>cn}).agentNotice;});
+  const agentState={partial:true,model:'completed',steps:[
+    {state:'completed',write:true,tool:secret},{state:'unknown',reason:'receipt_missing',write:true,tool:secret}]};
+  await add(chat,null,{type:stream,body:event('error',{code:'tool_failed',agentState})});
+  await show();
+  assert.match(await panel.innerText(),/部分完成.*已完成.*未确认/);
+  await confirm();
+  await add(chat,{error:{code:'tool_failed',agentState:{model:'completed',reason:'declined',
+    steps:[{state:'denied',reason:'declined',tool:secret}]}}},{status:409});
+  await show();
+  assert.match(await panel.innerText(),/已拒绝/);
+  assert.doesNotMatch(await panel.innerText(),/结果未确认/);
+});
 async function setup(t,lang='zh-CN'){
   const context=await browser.newContext({viewport:{width:320,height:530},isMobile:true,hasTouch:true,colorScheme:'dark'});
   t.after(()=>context.close());

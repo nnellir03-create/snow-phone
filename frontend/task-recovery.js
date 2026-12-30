@@ -1,6 +1,6 @@
 function createTaskRecovery({legacyStore,desktopNotesApi,state,route,pending,view,name,cachedPictures,localDay,desktopNotePreview,
     parsePlannedNote,chatTimeline,dailyChange,dailyZone,chatResults,modelClient,
-    rememberChatFailure,chatResult,chatThreadContent,withdrawalNotice,saveRecoveredTask,defaultReactions,
+    rememberChatFailure,chatResult,chatThreadContent,withdrawalNotice,saveRecoveredTask,defaultReactions,agentNotice,
     recoverCharMedia,showIncomingMessage,togetherSpace,render,uuid,pageWrites,chatJobs,barPending,coreModelRequest},linked){
 async function taskTextHash(text){
   const hash=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
@@ -49,13 +49,23 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   applyChatQuotes(replies,chatActions,result.reply.sticker);
   for(const index of chatActions?.retract||[])replies[index]=withdrawalNotice(replies[index]);
   const rows=existing(state);
+  function confirmRecovery(){
+    const current=chatResult(role);
+    if(current?.message?.turnId===turnId){chatResults.delete(role);rememberChatFailure(role,null);}
+    const notice=agentNotice?.(result.agentState,{showCompleted:true});
+    if(notice&&(!current||current.message?.turnId===turnId)&&
+       state.messages.findLast(m=>m.role===role&&m.author==='user')?.id===sourceId)
+      chatResults.set(role,{message:source,notice,requestId:result.requestId});
+    void modelClient().billResult?.(result.requestId,'saved');
+  }
   if(rows.length){
     const same=items=>items.length===replies.length&&items.every((m,i)=>m.turnId===turnId&&m.attemptId===attemptId&&
       m.text===replies[i].text&&Boolean(m.revoked)===Boolean(replies[i].revoked));
     return legacyStore.withConfirmedPage(saved=>{
       if(signal?.aborted||![state,saved].every(data=>matches(data)&&same(existing(data))))return false;
       // The original page may have lost the acknowledgement after the transaction committed.
-      void modelClient().billResult?.(result.requestId,'saved');
+      confirmRecovery();
+      refreshRecoveredChat(role);
       return true;
     });
   }
@@ -88,8 +98,7 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   if(!await saveRecoveredTask(signal,data=>matches(data)&&!existing(data).length,changes,delivery))return false;
   const char=state.roles.find(r=>r.id===role);
   if(char)for(const reply of replies)dailyChange(char).sources.add(reply);
-  if(chatResult(role)?.message?.turnId===turnId){chatResults.delete(role);rememberChatFailure(role,null);}
-  void modelClient().billResult?.(result.requestId,'saved');
+  confirmRecovery();
   showIncomingMessage(replies.findLast(m=>!m.revoked));
   refreshRecoveredChat(role);
   return true;

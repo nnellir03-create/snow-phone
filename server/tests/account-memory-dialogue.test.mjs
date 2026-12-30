@@ -7,11 +7,11 @@ import {registerPrivateChat} from '../dist/core/private-chat.js';
 import {memoryFixture} from './memory-15-fixture.mjs';
 import {mock} from './sdk-provider.mjs';
 
-for(const mode of ['direct','page','refine','refuse','write','revoked','empty','plain','gemini-native','anthropic-native','one','two','stale']){
+for(const mode of ['direct','page','refine','refuse','write','revoked','empty','plain','gemini-native','anthropic-native','one','two','stale','adaptive','adaptive-empty','adaptive-revoked','adaptive-limited']){
   test('Account memory dialogue • '+mode,async t=>{
     const f=memoryFixture(t,{account:true});
     const advanced=mode==='page';
-    f.configure({read:true,retrieve:true,advancedQueries:advanced,budget:3500,count:8});
+    f.configure({read:true,retrieve:true,advancedQueries:advanced,budget:3500,count:mode==='adaptive-limited'?1:8});
     const text=mode==='refuse'?'Do not search my memories.':"Where did we agree to meet last time?";
     const turnId=f.add(text,{hours:0,extra:{author:'user'}});
     for(const content of ['Cedar station Tuesday','Cedar park Friday','Maple avenue Saturday']){
@@ -29,10 +29,10 @@ for(const mode of ['direct','page','refine','refuse','write','revoked','empty','
       const n=packets.push(packet);
       const id='read'+n,name=mode==='write'&&n===2?'forget_character_memory':recall;
       const call=n===1?!['plain','refuse','one'].includes(mode):n===2&&['page','refine','write'].includes(mode);
-      const args=n===1?{query:mode==='empty'?'Zzzunknown':'Cedar',...advanced&&{limit:1}}:
+      const args=n===1?{query:mode.endsWith('empty')?'Zzzunknown':'Cedar',...advanced&&{limit:1}}:
         advanced?{snapshotId:JSON.parse(packet.messages.at(-1).content).snapshotId,limit:1}:{query:'Maple'};
-      if(['revoked','stale'].includes(mode)&&n===2){
-        if(mode==='revoked')f.configure({read:false});
+      if(['revoked','stale','adaptive-revoked'].includes(mode)&&n===2){
+        if(mode.endsWith('revoked'))f.configure({read:false});
         else repository.approve('https://changed.example/v1/',3);
         permitted=req.beforeSend();
         throw Error('blocked');
@@ -43,9 +43,49 @@ for(const mode of ['direct','page','refine','refuse','write','revoked','empty','
     registerPrivateChat(app,{authorize:()=> 'owner'},repository,transport,{},undefined,undefined,f.service,
       false,mode==='one'?{modelCalls:1}:mode==='two'?{modelCalls:2}:undefined,...Array(13).fill(undefined),()=>true,undefined,undefined,undefined,f.repo.conversations,f.repo);
     const response=await app.inject({url:'/api/v1/b2/private-chat',method:'POST',payload:{
-      turnId,attemptId:randomUUID(),stream:false,memory:{...f.ref,message:turnId},context:{history:1},
+      turnId,attemptId:randomUUID(),stream:false,...mode.startsWith('adaptive')&&{adaptive:true},memory:{...f.ref,message:turnId},context:{history:1},
       chatSource:{role:'A',id:turnId},input:{current:{id:turnId,text},history:[]}
     }});
+    if(mode.startsWith('adaptive')){
+      if(mode==='adaptive-revoked'){
+        assert.equal(permitted,false);
+        assert.notEqual(response.statusCode,200);
+        const error=response.json().error;
+        assert.equal(error.code,'memory_forbidden');
+        assert.deepEqual(error.agentState.modelRounds,['completed','not_sent']);
+        assert.equal(error.agentState.model,'not_sent');
+        assert.equal(error.agentState.reason,'permission_revoked');
+        assert.equal(error.agentState.steps[0].state,'completed');
+        assert.equal(error.calls,1);
+        assert.equal(error.agentBudget.modelCalls,2);
+        assert.equal(response.statusCode,403);
+        assert.doesNotMatch(response.body,/Cedar station/);
+        return;
+      }
+      assert.equal(response.statusCode,200,response.body);
+      const state=response.json().agentState;
+      assert.equal(state.model,'completed');
+      assert.equal(state.steps[0].tool,recall);
+      assert.equal(state.steps[0].write,false);
+      if(mode==='adaptive-limited'){
+        assert.equal(packets.length,1);
+        assert.equal(state.steps.length,1);
+        assert.equal(state.steps[0].limit,'memory_count');
+        assert.match(response.body,/Cedar/);
+        return;
+      }
+      assert.equal(state.steps[0].state,'completed');
+      assert.doesNotMatch(JSON.stringify(state),/Cedar|fixture-key/);
+      assert.equal(response.json().agentBudget.modelLimit,2);
+      assert.equal(packets.length,mode==='adaptive'?2:1);
+      if(mode==='adaptive-empty')assert.equal(state.steps[0].reason,'no_match');
+      else{
+        assert.deepEqual(state.modelRounds,['completed','completed']);
+        assert.match(JSON.stringify(packets[1].messages),/Cedar station/);
+        assert.equal(packets[1].tools?.length??0,0);
+      }
+      return;
+    }
     if(mode.endsWith('-native')){
       assert.equal(response.statusCode,200,response.body);
       assert.equal(packets.length,2);
@@ -84,6 +124,8 @@ for(const mode of ['direct','page','refine','refuse','write','revoked','empty','
     }
     assert.equal(response.statusCode,200,response.body);
     assert.match(response.body,/My answer/);
+    assert.equal(response.json().agentState.model,'completed');
+    assert.equal(response.json().agentState.steps[0].tool,recall);
     assert.doesNotMatch(response.body,/Injected side effect/);
     assert.equal(response.json().calls,packets.length);
     assert.equal(response.json().actualUsage.total,10*packets.length);

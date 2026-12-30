@@ -84,7 +84,9 @@ async function choosePrivateItem(items,label,describe){
 async function approvePrivateAction(id,description){
   const actor=role();
   if(!hasForegroundTools()||route.roleId!==id||route.page!=='chat'||!actor)throw Error('tool_cancelled');
-  if(!await phoneDialogs.confirm(name(actor)+'\n'+description)||route.roleId!==id||route.page!=='chat'||role()!==actor)throw Object.assign(Error('tool_cancelled'),{declined:true});
+  const accepted=await phoneDialogs.confirm(name(actor)+'\n'+description);
+  if(route.roleId!==id||route.page!=='chat'||role()!==actor)throw Object.assign(Error('tool_cancelled'),{targetChanged:true});
+  if(!accepted)throw Object.assign(Error('tool_cancelled'),{declined:true});
 }
 function privateNotes(source,id){
   const entries=notesEntries(source);

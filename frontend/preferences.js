@@ -132,6 +132,10 @@ function general(){
 function explainedToggle(label,key,description,checked){
   return '<div class="reply-setting-row">'+infoBubble(description,systemText(label))+settingToggle(label,key,checked)+'</div>';
 }
+let adaptiveSession;
+function adaptiveEnabled(){
+  return Boolean(accountMode&&adaptiveSession&&!adaptiveSession.aborted&&adaptiveSession===globalThis.snowAccount?.signal);
+}
 function behavior(kind){
   const en=systemLocale()==='en';
   if(kind==='replies'){
@@ -139,7 +143,11 @@ function behavior(kind){
       ['Offer optional replies in RP private and group chats.','Tell Char the conversation is happening over text.','Send each paragraph of the model’s reply in a separate chat bubble.']:
       ['为 RP 私聊和群聊提供可选接话。','让 Char 知道当前是在发线上短信。','将模型回复按段落拆开，每段用一个气泡发回。'];
     return heading('回复表现')+'<div class="grouped-card">'+optionGroups.replies.map(([key,label],i)=>
-      explainedToggle(label,key,descriptions[i])).join('')+'</div>';
+      explainedToggle(label,key,descriptions[i])).join('')+(accountMode?
+      '<label class="check"><input type="checkbox" data-adaptive '+(adaptiveEnabled()?'checked':'')+'><span class="check-label">'+
+      (en?'Enhanced private replies · this session':'增强私聊推理 · 本次会话')+'</span></label><p>'+
+      (en?'After an authorized lookup, a second model request may incur an extra charge. Resets on reload.':
+      '授权查询后，角色可再调用一次模型，可能额外计费。刷新后关闭。')+'</p>':'')+'</div>';
   }
   const descriptions=en?[
     'Let Char draw on saved memories while replying in private chat.',
@@ -202,6 +210,11 @@ async function changeWallpaper(t){
   }
 }
 async function changePreference(t){
+  if(t.dataset.adaptive!==undefined){
+    adaptiveSession=accountMode&&t.checked?globalThis.snowAccount?.signal:undefined;
+    t.checked=adaptiveEnabled();
+    return;
+  }
   if(t.dataset.stickerName!==undefined){
     const index=Number(t.dataset.stickerName),stickers=state.settings.stickers;
     if(!Number.isSafeInteger(index)||!stickers?.[index])return;
@@ -277,7 +290,7 @@ async function changePreference(t){
 
   return {settingToggle,applySystemFont,fontFamilySettings,settings,applyTheme,appearance,
     personalPreference,stickerImportHint,stickerManagement,general,behavior,clickWallpaper,
-    clickAppearance,changeWallpaper,changePreference};
+    clickAppearance,changeWallpaper,changePreference,adaptiveEnabled};
 }
 
 function createWakeSettings({heartSettings,phoneDialogs,state,systemLocale,route,view,esc,role,name,heading,budgetText,coreModelRequest}){
