@@ -11,11 +11,11 @@ import {appReads} from './app-snapshot.ts';
 import {dailyKind} from './daily-tools.ts';
 import {outreachWorkflowV1 as prompt} from './outreach-workflow-prompts.ts';
 import {pluginCatalog} from './plugin-agent.ts';
-import {executeWorkflow} from './private-workflow.ts';
+import {executeWorkflow,matches,workflowCondition} from './private-workflow.ts';
 import type {Outreach,SenseReader} from './sense-tool.ts';
 import type {timeReader} from './time-tool.ts';
 import {canReadAppSnapshot,directAppPackages} from './tool-selection.ts';
-import {TurnReads} from './workflow-reads.ts';
+import {AgentTurn} from './agent-turn.ts';
 
 export type OutreachHistory=readonly {author:string;text:string}[];
 const operation=z.strictObject({name:z.string(),arguments:z.record(z.string(),z.unknown())});
@@ -26,7 +26,7 @@ const send=sendContact.extend({...contactFields,heart:z.unknown().optional(),
 // Proactive turns may test only non-content fields. No binding can copy a private record into a write.
 const step=operation.extend({id:z.string(),when:z.array(z.looseObject({from:z.string(),path:z.string()})).optional()});
 const actionDecision=z.union([send.extend({action:operation}),
-  send.extend({workflow:z.strictObject({steps:z.array(step).min(1).max(6)})})]);
+  send.extend({workflow:z.strictObject({steps:z.array(step).min(1).max(6)}),onlyIf:workflowCondition.optional()})]);
 const fields=new Map<string,string[]>([
   ['get_character_schedule',['status']],
   ['get_calendar_events',['status','truncated']],
@@ -63,7 +63,8 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
     verify();
     const time=clock?.read();
     const {input,routes,allowed}=context(history);
-    const reads=new TurnReads();
+    const turn=new AgentTurn(signal,budget,true,undefined,plugins);
+    const reads=turn.cache;
     const lookups=allowed&&history.at(-1)?.author==='user'?appReads({input,routes,date:time?.localDate}):[];
     for(const lookup of lookups){
       const call:ToolCall={...lookup,callId:'context:'+reads.size};
@@ -83,7 +84,7 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
     const untrustedPluginData=plugins&&pluginCatalog([{package:'plugins',tools:plugins.definitions.map(t=>t.name)}],plugins.definitions);
     const records=reads.rows();
     const guidance=(records.length||actions.length||untrustedPluginData?outreachPromptsV2.data:'')+(actions.length?prompt.action:'')+
-      (actions.some(t=>fields.has(t.name))?prompt.steps:'')+
+      (actions.some(t=>fields.has(t.name))?prompt.steps+prompt.observe:'')+
       (actions.some(t=>save(t.name))&&actions.some(t=>invitationTool(t.name))?prompt.invitation:'');
     const messages=request.messages?.map(m=>m.role==='system'?{...m,content:m.content+guidance}:m);
     if(time||records.length||actions.length)messages?.push({role:'user',
@@ -100,6 +101,13 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
     if(outreach?.validateFormat&&!outreach.validateFormat(result.data))return fail(502,'invalid_upstream_reply');
     const {invitation,text}=result.data;
     const plan='action' in result.data?{steps:[{id:'act',...result.data.action}]}:result.data.workflow;
+    const gate='onlyIf' in result.data?result.data.onlyIf:undefined;
+    if(gate){
+      const source=plan.steps.find(s=>s.id===gate.from);
+      if(!source||invitation||plan.steps.some(s=>!fields.has(s.name))||
+        !fields.get(source.name)?.includes(gate.path)||(gate.op==='exists')!==(gate.value===undefined))
+        return fail(400,'invalid_tool_arguments');
+    }
     const invite=invitation==='start_voice_call'?voice:invitation==='invite_amber'?bar:undefined;
     const last=plan.steps.at(-1)!;
     if(invitation&&(!save(last.name)||!invite||!offered.some(t=>t.name===invitation&&t.validateArguments({}))))
@@ -113,8 +121,13 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
     }
     const outcome=await executeWorkflow(plan,{
       signal,tools:offered,isRead:name=>fields.has(name),
+      planned:call=>turn.request(call),
       remaining:()=>budget.remainingTools()-(invitation?1:0),
-      cached:call=>reads.get(call)?.value,
+      cached:call=>{
+        const cached=reads.get(call)?.value;
+        if(cached)turn.receipt(call,cached,true);
+        return cached;
+      },
       available:()=>{
         verify();
         return offered.filter(t=>apps?.available?.(t.name)!==false).map(t=>t.name);
@@ -122,6 +135,7 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
       async run(call){
         verify();
         budget.batch([call]);
+        turn.dispatch(call.callId);
         if(plugins?.has(call.name)){
           const [receipt]=await plugins.run([call],signal,budget);
           verify();
@@ -133,7 +147,9 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
         budget.result(value);
         return value;
       },
-      verified({name},value){
+      verified(call,value){
+        turn.receipt(call,value);
+        const {name}=call;
         if(fields.has(name))return value.status==='ok'||value.status==='empty';
         if(plugins?.has(name))return value.status==='ok';
         return value.status==='pending_delivery';
@@ -149,7 +165,7 @@ export async function singleOutreach(request:Parameters<typeof privateDecision>[
       receipts.push({status:'pending_delivery'});
     }
     request.trace?.select(calls)?.(receipts);
-    if(outcome.outcome!=='success')return skip;
+    if(outcome.outcome!=='success'||gate&&!matches(gate,outcome.results))return skip;
     if(last.name===voiceInvitation.name)voice?.();
     else if(last.name===amberInvitation.name)bar?.();
     else invite?.();

@@ -1,11 +1,14 @@
 import {abortable} from '../upstream.ts';
 import {openPackages} from '../core/app-mcp.ts';
-import {giftActions,receiptReply} from '../core/app-replies.ts';
+import {giftActions,receiptReply,renderReadResult} from '../core/app-replies.ts';
 import {runWorkflowTool,workflowName,workflowTool} from '../core/workflow-tool.ts';
 import type {Usage} from '../contracts.ts';
 import {diagnosticTool} from './round-trace.ts';
 import {ArgumentFailure,normalize,indexResults,rejectDuplicateCalls,takeActionReply,type ToolCall} from './tool-codec.ts';
-import {memoryDialogueV1} from '../prompts.ts';
+import {adaptiveDecisionV1,memoryDialogueV1} from '../prompts.ts';
+import {z} from 'zod';
+import type {Tool} from './tool-codec.ts';
+import type {TurnReads} from '../core/workflow-reads.ts';
 import type {Continuation} from './native.ts';
 import {aggregate,type runToolTurns,type ToolMetrics} from './tool-turns.ts';
 import {callModel,DirectFailure,redact} from './client.ts';
@@ -20,6 +23,24 @@ export function privateDecision(request:Parameters<typeof callModel>[0]){
 }
 
 type Data=Record<string,unknown>;
+// Only a native read selected by the model can enter the optional second
+// decision. Never forward plugins, arbitrary workflow output or live sensors.
+const observable=new Set(['browse_shopping','browse_takeout','get_garden_status','get_garden_tasks',
+  'get_character_schedule','get_upcoming_events','get_calendar_events']);
+const quoteSources=new Map([['send_shopping_gift','browse_shopping'],['send_takeout_gift','browse_takeout']]);
+function quoteActions(actions:readonly Tool[],cache:TurnReads,source:string){
+  return actions.flatMap(tool=>{
+    const read=quoteSources.get(tool.name);
+    if(!read||source!==read&&source!=='recall_character_memory')return [];
+    const refs=cache.rows().filter(r=>r.name===read&&r.value.status==='ok')
+      .flatMap(r=>Array.isArray(r.value.rows)?r.value.rows.map(row=>row?.ref):[])
+      .filter((ref):ref is string=>z.uuid().safeParse(ref).success);
+    if(!refs.length)return [];
+    const schema=z.strictObject({ref:z.enum(refs),replyAfterSuccess:z.string().trim().min(1).max(16000)});
+    const {$schema,...inputSchema}=z.toJSONSchema(schema,{io:'input'});
+    return [{...tool,inputSchema,validateArguments:(v:unknown)=>schema.safeParse(v).success&&tool.validateArguments(v)}];
+  });
+}
 // Some providers return the normal reply envelope alongside a tool call.
 // Only an explicit reply may accompany a gift. Never promote a preamble or reasoning.
 function giftSpeech(raw:string){
@@ -49,6 +70,13 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
   const recall=search&&{...search,description:search.description+memoryDialogueV1.search};
   if(recall)offered.push(recall);
   const messages=structuredClone(request.messages);
+  const observations=workflow?.adaptive&&!describeCapabilities?reads.filter(t=>observable.has(t.name)||t.name===recall?.name):[];
+  if(observations.length){
+    const system=messages?.find(m=>m.role==='system');
+    if(!system)throw new DirectFailure('missing_system_prompt',500);
+    system.content+=adaptiveDecisionV1.observe;
+    offered.push(...observations.filter(t=>t.name!==recall?.name));
+  }
   if(describeCapabilities){
     const system=messages?.find(m=>m.role==='system');
     if(!system)throw new DirectFailure('missing_system_prompt',500);
@@ -79,13 +107,18 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
     const {reply,assistant}=await ask(offered);
     if(!assistant)return reply;
     const protocol=request.protocol??'openai-compatible';
-    const calls=normalize(protocol,assistant,new Map(offered.map(t=>[t.name,t])),ids,0,true);
+    const calls=normalize(protocol,assistant,new Map(offered.map(t=>[t.name,t])),ids,0,true,request.replyTool);
     rejectDuplicateCalls(calls);
     const packages=active&&openPackages(registry,active,resolve,[],false,[],true);
     const dispatch=async(batch:readonly ToolCall[]):Promise<Data[]>=>{
+      for(const call of batch)workflow?.turn?.request(call);
       signal.throwIfAborted();
       const live=available();
-      if(batch.some(c=>!initial.has(c.name)||!live.includes(c.name)))throw new DirectFailure('app_tool_permission_denied',403);
+      const blocked=batch.find(c=>!initial.has(c.name)||!live.includes(c.name));
+      if(blocked){
+        workflow?.turn?.denied(blocked.callId);
+        throw new DirectFailure('app_tool_permission_denied',403);
+      }
       packages?.offer(live);
       const input=structuredClone(batch);
       const finish=request.trace?.select(batch);
@@ -97,14 +130,43 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
         values=batch.map(call=>{
           const value=byId.get(call.callId);
           if(!value||typeof value!=='object'||Array.isArray(value))throw new DirectFailure('invalid_tool_results');
+          workflow?.turn?.receipt(call,value);
           return structuredClone(value);
         });
         return values;
       }finally{finish?.(values)}
     };
     const first=calls[0];
-    // Only a direct account recall can return evidence to the same model.
-    // Neither workflow data nor actions are available on the continuation.
+    if(workflow?.adaptive&&calls.some(c=>observations.some(t=>t.name===c.name))){
+      if(calls.length!==1)throw new ArgumentFailure('mixed_final',first.name);
+      if(!available().includes(first.name))throw new DirectFailure('app_tool_permission_denied',403);
+      const cached=workflow.cache.get(first)?.value;
+      if(cached)workflow.turn?.receipt(first,cached,true);
+      const value=cached??(await dispatch([first]))[0];
+      if(!available().includes(first.name))throw new DirectFailure('app_tool_permission_denied',403);
+      if(!['ok','found'].includes(String(value.status))||value.reason||Array.isArray(value.rows)&&!value.rows.length||
+        !workflow.budget.remainingTools()){
+        return send([renderReadResult(first.name,value,current,first.arguments)??receiptReply([],new Map(),undefined,current,true)]);
+      }
+      if(!cached)workflow.cache.remember(first,value);
+      const live=available();
+      const gifts=quoteActions(actions.filter(t=>live.includes(t.name)),workflow.cache,first.name);
+      const system=messages?.find(m=>m.role==='system');
+      if(!system)throw new DirectFailure('missing_system_prompt',500);
+      system.content+=adaptiveDecisionV1.final;
+      history.push({assistant,results:[{id:first.id,name:first.name,value}]});
+      const next=await ask(gifts);
+      if(!next.assistant)return next.reply;
+      const batch=normalize(protocol,next.assistant,new Map(gifts.map(t=>[t.name,t])),ids,1);
+      if(batch.length!==1)throw new ArgumentFailure('mixed_final');
+      const proposed=takeActionReply(batch,gifts.map(t=>t.name));
+      if(!proposed)throw new DirectFailure('gift_reply_missing');
+      if(!available().includes(first.name))throw new DirectFailure('app_tool_permission_denied',403);
+      const [receipt]=await dispatch(batch);
+      return send(receiptReply(batch,new Map([[batch[0].callId,receipt]]),proposed,current,true));
+    }
+    // The independent memory-only dialogue retains its existing authorization
+    // and continuation limit. It never gains action tools.
     if(recall&&workflow&&calls.some(c=>c.name===recall.name)){
       if(calls.length!==1)throw new ArgumentFailure('mixed_final',recall.name);
       let call=first,turn=assistant;

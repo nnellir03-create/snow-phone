@@ -213,6 +213,7 @@ export async function callModel(options:ModelRequest){
   const timing=options.trace?.prepare(options.nativeFeatures?.tools?.length??0);
   try{
     const value=await performModel(options,wire,round,timing);
+    timing?.completed();
     round?.finish(true);
     return value;
   }catch(error){

@@ -89,6 +89,7 @@ export function pluginAgent(source:PluginSource|undefined,role:string|undefined,
   let used=false;
   return {
     role,definitions,verify,done:()=>used,has:(name:string)=>registry.has(name),
+    readOnly:(name:string)=>registry.get(name)?.readOnly,
     async run(calls:readonly ToolCall[],signal:AbortSignal,budget:AgentBudget,claimExternal?:()=>boolean){
       const [call]=calls;
       const tool=registry.get(call.name);

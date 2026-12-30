@@ -128,7 +128,12 @@ export const taskInbox=String.raw`
       if(mime==='application/json')data=JSON.parse(body);
       else if(mime==='text/event-stream')data=terminal(body);
     }catch{return {title,text:unavailable()}}
-    if(!Number.isInteger(status)||status<200||status>=300||data?.error!=null)return {title,text:failure(data)};
+    const notice=chat&&window.snowAgentNotice?.(data?.error?.agentState??data?.agentState,{showCompleted:true});
+    if(!Number.isInteger(status)||status<200||status>=300||data?.error!=null){
+      const billingUnknown=data?.error?.billing==='unknown'||data?.billing==='unknown';
+      return {title,text:notice?notice+'\n\n'+tr('私聊回复未完成。','Chat reply incomplete.')+
+        (billingUnknown?' '+tr('费用待核实。','Billing is unconfirmed.'):''):failure(data)};
+    }
     if(!data||typeof data!=='object')return {title,text:unavailable()};
     if(memories)return {title,text:memory(data)};
     if(chat){
@@ -136,10 +141,10 @@ export const taskInbox=String.raw`
       const removed=chatActions===undefined?[]:chatActions?.retract;
       if(!Array.isArray(bubbles)||!bubbles.every(v=>typeof v==='string')||
           !Array.isArray(removed)||!removed.every(i=>Number.isInteger(i)&&i>=0&&i<bubbles.length))
-        return {title,text:unavailable()};
+        return {title,text:[notice,unavailable()].filter(Boolean).join('\n\n')};
       const retracted=new Set(removed);
       const visible=bubbles.filter((_,i)=>!retracted.has(i));
-      return {title,text:visible.join('\n\n')||tr('没有可显示的回复。','No visible reply.')};
+      return {title,text:[...visible,notice].filter(Boolean).join('\n\n')||tr('没有可显示的回复。','No visible reply.')};
     }
     if(image&&typeof data.image==='string'){
       const prefix=data.image.match(/^data:image\/(?:png|jpeg|webp);base64,/);

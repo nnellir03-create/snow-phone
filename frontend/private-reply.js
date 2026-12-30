@@ -4,7 +4,7 @@ function createPrivateReply({legacyStore,state,route,pending,view,archiveModelOu
     chatJobs,chatResults,avatarAttempts,avatarChangeEnabled,modelClient,userAvatarForModel,
     textRequestFailure,changedChatApps,characterCatalog,privateTurnChoices,
     calendarWriteRequest,applyTurnChoices,prepareTurnHandlers,declinedToolNotice,turnStatus,
-    rememberChatFailure,syncChatWithdrawals,chatPlaybackApi,presentChatReplies,
+    rememberChatFailure,syncChatWithdrawals,chatPlaybackApi,presentChatReplies,adaptiveEnabled,agentNotice,
     renderChatReply,playCompletedVoice,completeCharAvatar,completeCharMedia,logAction,
     removeDeclinedSpending,activityReceipt,reversePeekAllows,passivePhoneApps,
     prepareCharacterWeather,voiceAddressText,privateListening,prepareListeningChoice,
@@ -72,6 +72,10 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       capabilities,reading,restricted});
     const onEvent=(event,value)=>{
         if(event==='start')job.requestId=value.requestId;
+        if(event==='tool_progress'&&foreground()){
+          const status=view.querySelector('[data-chat-pending] [data-chat-progress]');
+          if(status)status.textContent=voiceAddressText('正在处理应用操作…','Processing app action…');
+        }
         if(event==='delta'&&foreground()){
           const status=view.querySelector('[data-chat-pending] [data-chat-progress]');
           if(status){
@@ -171,6 +175,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       if(Object.keys(choices).length)body.personal=choices;
     }
     if(client.accountTools&&!restricted&&message.kind!=='amber'){
+      if(!replaced&&!retry&&adaptiveEnabled?.())body.adaptive=true;
       const daily=handlers?.has('generate_character_diary')||handlers?.has('generate_character_schedule');
       body.personal={...body.personal,mcp:true,appSnapshot:true,inlineGeneration:true,...(daily&&{dailyZone:dailyZone()}),...(!replaced&&mayOfferAgentCall(id)&&{voiceCall:true})};
     }
@@ -201,6 +206,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     }
     if(!valid())throw Error('request_cancelled');
     const chatActions=result.reply?.chatActions;
+    if(result.turnId===turnId&&result.attemptId===attemptId)job.agentState=result.agentState;
     if(result.turnId!==turnId||result.attemptId!==attemptId||!Array.isArray(result.reply?.bubbles)||
        !result.reply.bubbles.length&&!chatActions?.withdraw?.length||chatActions&&(!body.chatSource||!chatActions.receipt))
       throw Error('invalid_provider_output');
@@ -304,26 +310,33 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     if(job.musicQuoteChoice&&musicSaved)rememberMusicJudgment(music.key);
     if(job.musicQuoteChoice&&!musicSaved)job.notices.push(voiceAddressText('乐评分享未保存。','The shared comment was not saved.'));
     if(!mediaError&&mediaMessage?.generatedVoice&&!controller.signal.aborted)job.autoplay=mediaMessage;
+    const feedback=agentNotice?.(job.agentState);
+    if(feedback)job.notices.push(feedback);
     chatResults.set(id,{notice:turnStatus(job),requestId:result.requestId,message,replaced,detail:completedReply?{...detail,...(music&&{musicShareSaved:Number(musicSaved)})}:undefined,mediaError});
   }catch(error){
     if(managedTasks&&session?.aborted)return;
     if(job.pendingBill)void globalThis.SnowPhoneModelClient?.billResult?.(job.pendingBill,'discarded');
+    job.agentState??=error.agentState;
+    const feedback=agentNotice?.(job.agentState,{showCompleted:true});
     if(job.delivered){
-      chatResults.set(id,{message,requestId:job.requestId,notice:voiceAddressText(
-        '回复已保存，部分附加操作未完成。','Reply saved. Some additional actions did not finish.')});
+      chatResults.set(id,{message,requestId:job.requestId,notice:[feedback,voiceAddressText(
+        '回复已保存，部分附加操作未完成。','Reply saved. Some additional actions did not finish.')].filter(Boolean).join(' · ')});
       return;
     }
+    if(feedback)job.notices.push(feedback);
     const unsavedActivity=job.track&&job.actions?.length?activityReceipt(job,error.detail):undefined;
     const handled=error?.message==='tool_failed'&&!controller.signal.aborted&&(job.declinedAction||job.unconfirmedTheme);
     if(handled)job.notices.push(job.unconfirmedTheme?
       voiceAddressText('背景保存未确认，请刷新后核对。','Background not confirmed. Reload to check.') :
       declinedToolNotice(job.declinedAction));
-    const interrupted=error.billing==='unknown'||['provider_stream_incomplete','model_connection_failed','tool_timed_out',
+    const interrupted=error.agentState?.model==='unknown'||error.billing==='unknown'||['provider_stream_incomplete','model_connection_failed','tool_timed_out',
       'tool_result_invalid','tool_cancelled','tool_connection_expired'].includes(error.message)||
       job.requestId&&['AbortError','TimeoutError','TypeError'].includes(error.name);
-    const warning=interrupted?voiceAddressText(' 未自动重发，重试可能再次计费。',' No automatic retry. You may be charged again if you retry.'):'';
+    const warning=interrupted&&error.agentState?.model!=='not_sent'?voiceAddressText(' 未自动重发，重试可能再次计费。',' No automatic retry. You may be charged again if you retry.'):'';
+    const blocked=error.agentState?.model==='not_sent'&&error.agentState.reason==='permission_revoked';
     chatResults.set(id,{notice:turnStatus(job),requestId:job.requestId||error.requestId,message,replaced,detail:error.detail,unsavedActivity,
       error:handled?'':controller.signal.aborted||error.message==='request_cancelled'?'已取消回复。':
+        blocked?voiceAddressText('权限变更，本次回复已停止。','Reply stopped because access changed.'):
         voiceAddressText('回复失败 · ','Reply failed · ')+textRequestFailure(error)+warning});
     rememberChatFailure(id,chatResults.get(id));
   }finally{

@@ -89,6 +89,7 @@ function fixture(t,plan){
       state.writes.push(op.toolName);
       if(state.lost)throw Error('lost receipt');
       if(state.timeout)return;
+      if(state.failure)return bridge.accept(session,{...op,result:{status:'failure',code:state.failure}});
       if(state.cancelled)return bridge.accept(session,{...op,result:{status:'failure',code:'tool_cancelled'}});
       let value;
       if(op.toolName===theme){
@@ -253,7 +254,13 @@ for(const phase of ['before send','after send'])test('an unbound account reply c
   const res=await page.plain();
   assert.equal(state.packets.length,phase==='before send'?0:1);
   assert.doesNotMatch(res.body,/event: done/);
-  if(phase==='before send')assert.equal(res.json().error.code,'upstream_connection_failed');
+  if(phase==='before send'){
+    assert.equal(res.json().error.code,'upstream_connection_failed');
+    assert.equal(res.json().error.agentState.model,'not_sent');
+    assert.equal(res.json().error.agentState.reason,'state_changed');
+    assert.deepEqual(res.json().error.agentState.modelRounds,['not_sent']);
+    assert.equal(res.json().error.calls,0);
+  }
   else assert.match(res.body,/event: error/);
 });
 
@@ -305,6 +312,41 @@ test('a sent inline schedule stays unknown if the page vanishes before its daily
   assert.equal(chatTasks(second.repo,'a',randomUUID(),'UTC',calls).available(generate),true);
 });
 
+for(const matched of [true,false])test('recovery binds a rejection to the dispatched workflow step · '+matched,async t=>{
+  const state=fixture(t,{single:true,grant:'theme.change'});
+  const calls=[{name:theme,arguments:{theme:'lilac'}},{name:create,arguments:event}];
+  const open=page=>workflowProgress(chatTasks(page.repo,'a',state.turnId,'UTC',calls),true);
+  const first=state.open(),work=open(first);
+  work.beginWrites(calls);
+  work.dispatch({toolName:theme,arguments:calls[0].arguments,toolCallId:'first'});
+  work.failure(matched?'first':'second','tool_declined');
+  await first.close();
+  const resumed=open(state.open());
+  assert.equal(resumed.recovery.reason,matched?'declined':undefined);
+  assert.equal(resumed.recovery.uncertain,!matched);
+  assert.equal(resumed.recovery.verified,0);
+  for(const call of calls)assert.throws(()=>resumed.check(call),{code:'tool_state_conflict'});
+});
+for(const multi of [false,true])test('terminal receipt survives restart without repeating the write, multi='+multi,async t=>{
+  const steps=[{id:'theme',name:theme,arguments:{theme:'lilac'}},{id:'event',name:create,arguments:event}];
+  const state=fixture(t,{message:'换个浅紫色聊天背景，然后添加明早九点的日历约定。',grant:'theme.change',pack:'theme',
+    args:[multi?{steps}:{theme:'lilac'}],mode:'saved',single:true});
+  const first=state.open();
+  const response=await first.post(multi?'run_private_workflow':theme);
+  assert.match(response.body,/event: done/);
+  await first.close();
+  const next=state.open();
+  const reopened=workflowProgress(chatTasks(next.repo,'a',state.turnId,'UTC',steps),true);
+  assert.equal(reopened.recovery.verified,multi?2:1);
+  assert.equal(reopened.recovery.uncertain,false);
+  assert.equal(reopened.recovery.complete,true);
+  assert.throws(()=>reopened.check(steps[0]),{code:'tool_state_conflict'});
+  assert.equal(workflowProgress(chatTasks(next.repo,'a',randomUUID(),'UTC',steps),true).recovery,undefined);
+  assert.equal(next.repo.turnEffects('other',state.turnId).sent().size,0);
+  await next.post();
+  assert.doesNotMatch(JSON.stringify(state.packets.at(-1).messages),/lacks a recoverable receipt/);
+  assert.deepEqual(state.writes,multi?[theme,create]:[theme]);
+});
 for(const mode of ['resume','lost','regranted'])test('three writes across two real restarts · '+mode,async t=>{
   const state=fixture(t,{logged:true,grant:'theme.change'});
   const calls=[{name:theme,arguments:{theme:'lilac'}},{name:create,arguments:event},{name:generate,arguments:{day}}];
@@ -361,6 +403,26 @@ for(const mode of ['saved','revoked','regranted','disabled','unverified','missin
   assert.equal(state.packets.length,single?1:mode==='saved'?3:2);
 });
 
+for(const [code,reason,status] of [['tool_declined','declined','denied'],['tool_state_conflict','state_changed','failed'],
+  ['tool_failed','execution_failed','unknown']])test('page outcome is distinct from a missing receipt · '+code,async t=>{
+  const state=fixture(t,{message:'请把聊天背景改为浅紫色',grant:'theme.change',pack:'theme',
+    args:[{theme:'lilac',replyAfterSuccess:'已换好浅紫色背景。'}],mode:'saved',single:true});
+  state.failure=code;
+  const first=state.open();
+  const result=await first.post(theme);
+  const data=JSON.parse(result.body.split('event: error\ndata: ')[1]);
+  assert.equal(data.code,'tool_failed');
+  assert.equal(data.agentState.reason,reason);
+  assert.equal(data.agentState.steps[0].reason,reason);
+  assert.equal(data.agentState.steps[0].state,status);
+  assert.deepEqual(state.writes,[theme]);
+  await first.close();
+  await state.open().post();
+  const prompt=JSON.stringify(state.packets.at(-1).messages);
+  assert.match(prompt,code==='tool_declined'?/user declined/i:code==='tool_state_conflict'?/state changed/i:/lacks a recoverable receipt/i);
+  if(code!=='tool_failed')assert.doesNotMatch(prompt,/lacks a recoverable receipt/i);
+  assert.deepEqual(state.writes,[theme]);
+});
 for(const mode of ['saved','revoked','unverified','lost'])test('one decision rechecks a committed theme before adding a calendar event · '+mode,async t=>{
   const steps=[{id:'background',name:theme,arguments:{theme:'lilac'}},{id:'meeting',name:create,arguments:event}];
   const decision={steps,replyAfterSuccess:'换好了背景，明早九点的约定也记下了。'};
@@ -369,6 +431,11 @@ for(const mode of ['saved','revoked','unverified','lost'])test('one decision rec
   const page=state.open();
   state.lost=mode==='lost';
   const result=await page.post('run_private_workflow');
+  const progress=JSON.parse(result.body.split(/event: (?:done|error)\ndata: /)[1]).agentState;
+  assert.equal(progress.model,'completed');
+  assert.deepEqual(progress.steps.map(s=>s.state),mode==='saved'?['completed','completed']:['unknown','not_sent']);
+  assert.doesNotMatch(JSON.stringify(progress),/lilac|约定/);
+  if(mode==='revoked')assert.equal(progress.reason,'permission_revoked');
   assert.equal(state.packets.length,1);
   assert.deepEqual(state.writes,mode==='saved'?[theme,create]:[theme],result.body.slice(-450));
   assert.equal(result.body.includes(decision.replyAfterSuccess),mode==='saved');
@@ -392,6 +459,12 @@ for(const mode of ['lost','cancelled','timeout','unverified','saved','saved with
   assert.match(response.body,/event: error/);
   assert.deepEqual(state.writes,[theme]);
   const summary=JSON.parse(response.body.split('event: error\ndata: ')[1]).workflow;
+  const progress=JSON.parse(response.body.split('event: error\ndata: ')[1]).agentState;
+  assert.equal(progress.partial,summary.verified===1);
+  assert.equal(progress.steps[0].state,summary.verified===1?'completed':'unknown');
+  assert.equal(progress.steps[1].state,'not_sent');
+  assert.ok(progress.events.some(event=>event.step===1&&event.phase==='dispatched'));
+  assert.ok(!progress.events.some(event=>event.step===2&&event.phase==='dispatched'));
   assert.equal(summary.outcome,'interrupted');
   assert.equal(summary.verified,['lost','unverified','cancelled','timeout'].includes(mode)?0:1);
   if(state.timeout)assert.match(response.body,/tool_timed_out/);
@@ -405,6 +478,8 @@ for(const mode of ['lost','cancelled','timeout','unverified','saved','saved with
   if(mode==='next day')t.mock.timers.tick(86400000);
   const second=state.open(),resumed=await second.post(create);
   assert.equal(state.packets.length,2);
+  assert.match(JSON.stringify(state.packets[1].messages),/Earlier actions in this turn/);
+  assert.doesNotMatch(JSON.stringify(state.packets[1].messages),/steps:[a-z]+\/[a-f0-9]{64}/);
   const allowed=mode==='saved'||mode==='saved with log';
   assert.deepEqual(state.writes,allowed?[theme,create]:[theme],resumed.body.slice(-450));
   assert.equal(second.repo.life.read('a','calendar').collections.calendar.length,allowed?1:0);
@@ -510,6 +585,31 @@ for(const mode of ['new activity','new date','revoked'])test('chat drops a pendi
   assert.equal(state.targets.length,0);
   assert.deepEqual(state.writes,[]);
   assert.match(result.body,/event: error/);
+});
+
+for(const mode of ['like','publish','follow','two targets','wrong target','wrong action','browse','changed text'])
+test('forum recovery binds the verified receipt to the selected action and target · '+mode,async t=>{
+  const state=fixture(t),first=state.open(),name='use_x_forum';
+  const open=page=>workflowProgress(chatTasks(page.repo,'a',state.turnId,'UTC',[{name}]),true);
+  const work=open(first);
+  const like={action:'like',postId:'synthetic-target',enabled:true};
+  const args=mode==='publish'||mode==='changed text'?{action:'publish',text:'Synthetic message'}:
+    mode==='follow'?{action:'follow',authorId:'synthetic-author',enabled:true}:mode==='browse'?{action:'browse'}:like;
+  work.dispatch({toolName:name,arguments:args});
+  if(mode==='two targets')work.dispatch({toolName:name,arguments:{...like,postId:'second-target'}});
+  const resultArgs=mode==='wrong target'?{...like,postId:'second-target'}:mode==='wrong action'?{...like,action:'repost'}:
+    mode==='changed text'?{...args,text:'Replacement'}:args;
+  work.receipt({name,arguments:resultArgs},{status:'ok',...mode==='browse'&&{posts:[]}});
+  await first.close();
+  const next=state.open(),recovery=open(next).recovery;
+  if(mode==='browse')assert.equal(recovery,undefined);
+  else{
+    const verified=['like','publish','follow','two targets'].includes(mode);
+    assert.equal(recovery.verified,Number(verified));
+    assert.equal(recovery.complete,verified&&mode!=='two targets');
+    assert.equal(recovery.uncertain,!verified||mode==='two targets');
+    assert.doesNotMatch(JSON.stringify([...next.repo.turnEffects('a',state.turnId).sent()]),/synthetic-target|synthetic-author|Synthetic message/);
+  }
 });
 
 test('a restarted chat keeps gift, note and music reservations without blocking reads, other roles or other turns',async t=>{

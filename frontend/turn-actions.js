@@ -241,17 +241,77 @@ function declinedToolNotice(action){
   if(action.startsWith('read_'))return voiceAddressText('已取消本次读取。','Read cancelled.');
   return voiceAddressText('已取消，草稿未发布。','Cancelled. The draft was not published.');
 }
+function agentNotice(result,{showCompleted=false}={}){
+  if(!result)return '';
+  const tr=voiceAddressText;
+  const reasons={
+    declined:tr('已拒绝本次操作。','Action declined.'),
+    execution_failed:tr('操作遇到错误，请先核对记录。','Action error. Check records first.'),
+    permission_revoked:tr('权限已变更，请核对角色授权。','Access changed. Check character permissions.'),
+    state_changed:tr('目标已变化，请重新查看。','The item changed. Check it again.'),
+    argument_conflict:tr('操作条件冲突，请确认要求。','Conflicting options. Check your request.'),
+    receipt_missing:tr('结果未确认，请先核对记录。','Result unconfirmed. Check records first.'),
+    budget_exhausted:tr('本轮额度已用完，查询可能不完整。','Turn limit reached. Results may be incomplete.'),
+    no_match:tr('未找到匹配内容。','No matches found.'),
+    already_provided:tr('本轮已提供匹配内容，没有新增结果。','Matching items were already provided this turn. No new results.'),
+    page_end:tr('已到最后一页。','End of results.'),
+    cancelled:tr('操作已取消。','Action cancelled.')
+  };
+  const limits={
+    memory_count:tr('已达到本轮记忆条数上限。','Memory count limit reached.'),
+    memory_budget:tr('已达到记忆读取预算。','Memory lookup budget exhausted.'),
+    receipt:tr('工具结果超出大小限制。','Tool result size limit reached.'),
+    tool:tr('已达到工具调用次数上限。','Tool call limit reached.'),
+    model:tr('已达到模型调用次数上限。','Model request limit reached.'),
+    token:tr('已达到本轮 Token 上限。','Token limit reached.')
+  };
+  const explain=entry=>entry.reason==='budget_exhausted'&&Object.hasOwn(limits,entry.limit)?
+    limits[entry.limit]:Object.hasOwn(reasons,entry.reason)?reasons[entry.reason]:'';
+  const actions={
+    create_signed_note:tr('新建备忘录','Create note'),create_calendar_event:tr('添加日程','Add event'),
+    change_chat_theme:tr('更换聊天主题','Change chat theme'),recall_character_memory:tr('查询记忆','Search memories'),
+    get_memory_by_title:tr('按标题查询记忆','Find memory by title'),query_memory_links:tr('查询关联记忆','Find related memories'),
+    send_shopping_gift:tr('送礼','Send gift'),send_takeout_gift:tr('赠餐','Send meal'),
+    browse_shopping:tr('查询商品','Browse products'),browse_takeout:tr('查询菜单','Browse menu')
+  };
+  const labels={completed:tr('已完成','completed'),pending:tr('待处理','pending'),unknown:tr('结果未确认','unconfirmed'),
+    not_sent:tr('未发送','not sent'),denied:tr('未获允许','denied'),failed:tr('失败','failed')};
+  const steps=Array.isArray(result.steps)?result.steps:[];
+  const lines=[];
+  if(result.partial)lines.push(tr('部分完成','Partially completed'));
+  const rounds=result.modelRounds;
+  if(Array.isArray(rounds)&&rounds.length>1&&rounds.some(status=>status!=='completed')){
+    rounds.forEach((status,i)=>{
+      const label=tr('第'+(i+1)+'次模型请求','Model request '+(i+1)+' ');
+      if(status==='completed')lines.push(label+tr('已完成。','completed.'));
+      if(status==='not_sent')lines.push(label+tr('未发送。','was not sent.'));
+      if(status==='unknown')lines.push(label+tr('结果未确认，请先核对账单。','has an unconfirmed result. Check usage first.'));
+    });
+  }else if(result.model==='not_sent')lines.push(tr('模型请求未发送。','Model request not sent.'));
+  else if(result.model==='unknown')lines.push(tr('模型请求结果未确认，请先核对账单。','Model result unconfirmed. Check usage first.'));
+  for(const [i,step] of steps.entries()){
+    if(!step||!Object.hasOwn(labels,step.state))continue;
+    const reason=explain(step);
+    if(!reason&&(step.state==='completed'||step.state==='pending')&&!((showCompleted||result.partial)&&step.write))continue;
+    const status=(step.state==='unknown'&&reason===reasons.receipt_missing)||(step.state==='completed'&&!step.write&&reason)?'':labels[step.state];
+    const action=Object.hasOwn(actions,step.tool)?actions[step.tool]:'';
+    lines.push(tr('第'+(i+1)+'步','Step '+(i+1))+' '+[action,status,reason].filter(Boolean).join(' · '));
+  }
+  if(explain(result)&&!steps.some(s=>s?.reason===result.reason&&s?.limit===result.limit))lines.push(explain(result));
+  return lines.join(' · ');
+}
 function turnStatus(job){
-  if((job.noteRequested||job.attempted.has('create_signed_note'))&&!job.noteSaved&&!notesEntries().some(n=>n.authorRole===job.message.role&&n.sourceTurn===job.message.turnId)){
+  const tracked=name=>job.agentState?.steps?.some?.(s=>s.tool===name&&s.write);
+  if((job.noteRequested||job.attempted.has('create_signed_note'))&&!job.noteSaved&&!tracked('create_signed_note')&&!notesEntries().some(n=>n.authorRole===job.message.role&&n.sourceTurn===job.message.turnId)){
     job.notices.push(!job.noteAvailable?voiceAddressText('备忘录未写入，请核对角色的备忘录权限和全局开关。','Note not saved. Check note and global permissions.'):
       job.attempted.has('create_signed_note')?voiceAddressText('备忘录保存未确认，请在备忘录中核对。','Note save not confirmed. Check Notes.'):
       voiceAddressText('本轮模型未调用新建备忘录，未写入。','No note saved. The model did not call the note tool.'));
   }
-  if(job.calendarRequested&&!job.calendarSaved&&!job.calendarExplained&&job.declinedAction!=='create_calendar_event')
+  if(job.calendarRequested&&!job.calendarSaved&&!tracked('create_calendar_event')&&!job.calendarExplained&&job.declinedAction!=='create_calendar_event')
     job.notices.push(voiceAddressText('日历未写入，请核对日期、事项和角色授权。','No calendar event saved. Check the date, details and access.'));
   return job.notices.join(' · ');
 }
 
   return {characterCatalog,privateTurnChoices,calendarWriteRequest,applyTurnChoices,
-    prepareTurnHandlers,declinedToolNotice,turnStatus};
+    prepareTurnHandlers,declinedToolNotice,turnStatus,agentNotice};
 }

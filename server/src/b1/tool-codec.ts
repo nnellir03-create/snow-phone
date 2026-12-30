@@ -40,7 +40,7 @@ function parseArguments(value: unknown,tool?:string): unknown {
   catch { throw new ArgumentFailure('json',tool); }
 }
 
-export function normalize(protocol: Protocol, assistant: Continuation['assistant'], tools: Map<string, Tool>, ids: Set<string>, round: number, allowEmptyInvite=false): ToolCall[] {
+export function normalize(protocol: Protocol, assistant: Continuation['assistant'], tools: Map<string, Tool>, ids: Set<string>, round: number, allowEmptyInvite=false,replyTool?:string): ToolCall[] {
   // Some compatible providers encode a no-argument invitation as a null or empty array.
   const wire=assistant[0]?.tool_calls;
   if(allowEmptyInvite&&protocol==='openai-compatible'&&Array.isArray(wire)&&wire.length===1){
@@ -63,8 +63,14 @@ export function normalize(protocol: Protocol, assistant: Continuation['assistant
 
   return raw.map((item, index) => {
     const known=typeof item.name==='string'&&tools.has(item.name)?item.name:undefined;
-    const parsed = callShape.safeParse(protocol==='openai-compatible'
-      ? {...item,arguments:parseArguments(item.arguments,known)} : item);
+    let args=protocol==='openai-compatible'?parseArguments(item.arguments,known):item.arguments;
+    // Check the original JSON keys before record parsing can discard any.
+    // Only a single compatible text bubble may be normalized, never an action.
+    if(protocol==='openai-compatible'&&raw.length===1&&known===replyTool&&known==='finish_private_reply'&&
+      args&&typeof args==='object'&&!Array.isArray(args)&&Object.keys(args).length===1&&
+      'reply' in args&&Object.hasOwn(args,'reply')&&typeof args.reply==='string')
+      args={reply:[args.reply]};
+    const parsed = callShape.safeParse({...item,arguments:args});
     if (!parsed.success) throw new ArgumentFailure('shape',known);
     const call = parsed.data;
     if (call.id) {

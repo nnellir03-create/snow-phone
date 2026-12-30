@@ -37,6 +37,18 @@ test('an unconfirmed first receipt stops all later effects',async()=>{
   assert.deepEqual(events,['save']);
   assert.equal(result.results.size,0);
 });
+test('a missing later receipt preserves verified writes, never counts reads as partial effects',async()=>{
+  for(const saved of [true,false]){
+    const {execute,events}=fixture({run:async call=>{
+      events.push(call.name);
+      return {status:call.name==='notify'?'unavailable':'ok'};
+    }});
+    const result=await execute(node('list'),...saved?[node('save')]:[],node('notify'));
+    assert.equal(result.outcome,saved?'partial':'failed');
+    assert.deepEqual([...result.results.keys()],saved?['list','save']:['list']);
+    assert.deepEqual(events,saved?['list','save','notify']:['list','notify']);
+  }
+});
 test('recheck permission between effects and never replay a completed operation',async()=>{
   const {events,execute}=fixture({available:()=>events.length?['save']:['save','notify']});
   await assert.rejects(execute(node('save'),node('notify')),{code:'app_tool_permission_denied'});

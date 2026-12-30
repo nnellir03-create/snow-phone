@@ -52,6 +52,19 @@ const step=(id,action)=>({id,...action});
 const check={id:'activity',name:'get_character_schedule',arguments:{}};
 const ready={from:'activity',path:'status',op:'eq',value:'ok'};
 const send=steps=>({decision:'send',text:'Shall we talk?',workflow:{steps}});
+for(const trigger of ['idle','sense'])test(trigger+' may choose a safe read and stay silent on a mismatched observation',async t=>{
+  for(const [value,sendMessage] of [['ok',true],['empty',false]]){
+    const f=fixture(t,trigger);
+    f.output={...send([check]),onlyIf:{...ready,value}};
+    const result=await f.run();
+    assert.equal(!!result.message,sendMessage);
+    assert.equal(f.invites,0);
+    assert.equal(f.packets.length,1);
+  }
+  const f=fixture(t,trigger);
+  f.output={...send([check]),onlyIf:{...ready,path:'data.activity',value:'Morning walk'}};
+  await assert.rejects(f.run());
+});
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
   for(const trigger of ['idle','sense']){
     test(protocol+' '+trigger+' gates a diary and invitation on the verified schedule in one decision',async t=>{

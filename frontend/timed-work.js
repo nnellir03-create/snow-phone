@@ -1,7 +1,7 @@
 function createTimedWork({syncHearts,state,pageWrites,systemLocale,route,view,role,localDay,paintClock,accountWork,openedAt,
     openingDate,syncWalletSalary,accountMode,desktopChar,habitsApi,flushHabitWakeup,
     desktopNotesApi,refreshPlannedDesktopNote,currentCharacterSchedule,dailyCharacterFailures,
-    dailyDates,refreshCharacterDaily,recoverAccountTask,settingsHub,senseApi,refreshSense,
+    dailyDates,refreshCharacterDaily,recoverAccountTask,agentNotice,settingsHub,senseApi,refreshSense,
     coreModelRequest,refreshGarden,invitationsApi,refreshDailyInvitation,completeDeliveries,
     inspected,phoneActive,phoneNews,updatePeekVisit,updateShopOrders,render,
     checkAccountContact,refreshRecoveredChat}){
@@ -104,6 +104,7 @@ function startTimers(){
   started=true;
   if(accountMode){
     if(pageWrites.saveVersion){
+      window.snowAgentNotice=agentNotice;
       window.snowRecoverTask=recoverAccountTask;
       window.dispatchEvent(new Event('snow-tasks-ready'));
     }

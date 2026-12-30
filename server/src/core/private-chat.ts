@@ -3,7 +3,9 @@ import type {WorkflowSummary,WorkflowContext} from './workflow-tool.ts';
 import {workflowProgress} from './private-workflow.ts';
 import {logFailure} from '../runtime-log.ts';
 import {privateDecision} from '../b1/private-decision.ts';
-import {appReads,fullyAnswered,readAppSnapshot,isWorkflowRead,TurnReads,workflowReadTools} from './app-snapshot.ts';
+import {agentRecoveryV1} from '../prompts.ts';
+import {appReads,fullyAnswered,readAppSnapshot,isWorkflowRead,workflowReadTools} from './app-snapshot.ts';
+import {AgentTurn} from './agent-turn.ts';
 import {withAppReply} from './app-replies.ts';
 import {orderPriceReply} from './app-result-view.ts';
 import {pluginAgent,pluginCatalog,type PluginSource} from './plugin-agent.ts';
@@ -107,7 +109,7 @@ const calendarDraft=z.union([eventTarget,
 const chatSource=z.strictObject({role:z.string().min(1).max(256),id:z.string().min(1).max(256)});
 const timedProof=z.strictObject({role:chatSource.shape.role,day:z.iso.date(),zone:personal.shape.dailyZone.unwrap(),
   habitAt:z.int().positive().optional(),openedAt:z.int().positive().optional()});
-const submission=z.strictObject({...identity,board:z.literal(true).optional(),
+const submission=z.strictObject({...identity,adaptive:z.literal(true).optional(),board:z.literal(true).optional(),
   chatImages:z.array(z.strictObject({kind:z.enum(['photo','sticker']),base64:z.string().min(24).max(240000)})).min(1).max(6).optional(),timed:timedProof.optional(),daily:dailyProof.optional(),sceneRef:sceneReference.optional(),chatSource:chatSource.optional(),personal:personal.optional(),memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
   history:modelParams.shape.history,maxReplies:modelParams.shape.maxReplies,callHistory:modelParams.shape.callHistory,
   weather:weatherPreference.extend({deviceId:z.uuid().optional()}).optional(),
@@ -217,7 +219,7 @@ function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,cha
   const retract=selection.retract??[];
   if(quotes.length||withdraw.length||retract.length)return {quotes,withdraw,retract};
 }
-function replyTool(reactions:string|undefined,formats:readonly {name:string}[],limit:number,suggest:boolean,stickers:Map<number,string>,refs?:Map<string,ChatRef>,wake?:WakeTurn,board=false){
+function replyTool(reactions:string|undefined,formats:readonly {name:string}[],limit:number,suggest:boolean,stickers:Map<number,string>,refs?:Map<string,ChatRef>,wake?:WakeTurn,board=false,trace?:ModelTrace){
   const choices=reactionChoices(reactions);
   const control=wakeSchema(wake);
   if(!choices.length&&!formats.length&&!suggest&&!refs?.size&&!stickers.size&&!control&&!board)return;
@@ -254,14 +256,24 @@ function replyTool(reactions:string|undefined,formats:readonly {name:string}[],l
   return {name:'finish_private_reply',description:available.length?privateChatActionsV1.finish:packagePromptsV1.finish,inputSchema,
     validateArguments(value:unknown){
       const result=schema.safeParse(plainWakeReply(value,wake));
-      if(!result.success)return false;
+      const round=trace?.rounds.at(-1);
+      if(!result.success){
+        // Field names come exclusively from the offered schema, never from
+        // a provider's object keys, nested paths or validation messages.
+        const key=result.error.issues.some(issue=>issue.code==='unrecognized_keys'&&!issue.path.length)
+          ?undefined:result.error.issues[0]?.path[0];
+        if(round)round.replyIssue=typeof key==='string'&&Object.hasOwn(schema.shape,key)?key:'unknown';
+        return false;
+      }
       // Zod infers conditionally offered fields as unknown even after validating them.
       const {reply,quotes=[],withdraw=[],retract=[],media}=result.data as ChatSelection&{reply:string[];media?:unknown};
-      if(!reply.length)return withdraw.length>0&&Object.keys(result.data).every(k=>k==='reply'||k==='withdraw');
       const unavailable=new Set(withdraw);
-      return distinct(quotes.map(item=>item.index))&&
+      const valid=!reply.length?withdraw.length>0&&Object.keys(result.data).every(k=>k==='reply'||k==='withdraw'):
+        distinct(quotes.map(item=>item.index))&&
         quotes.every(item=>item.index<reply.length&&item.refs.every(key=>!unavailable.has(key)))&&
         retract.every(i=>i<reply.length)&&!(media&&retract.includes(0));
+      if(!valid&&round)round.replyIssue='combination';
+      return valid;
     }};
 }
 const builder=new ContextBuilder();
@@ -804,18 +816,27 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const provider=foreground&&chat?chat:origin?defaultTransport:transport;
     // A live bridge checks the turn as part of validating its snapshot.
     let verifyRequest:()=>void=verifyTurn;
+    // A rejected beforeSend callback runs before the first HTTP byte. Once
+    // transmission is possible, a transport failure alone cannot prove this.
+    let blockedReason:DirectFailure|ServiceError|undefined;
+    const blockedBeforeSend=(error?:unknown)=>{
+      trace?.blocked();
+      if(trace?.modelState==='not_sent'&&(error instanceof DirectFailure||error instanceof ServiceError))
+        blockedReason=error.code==='memory_stale'&&memoryTools?.readRevoked()?new DirectFailure('memory_forbidden',403):error;
+      return false;
+    };
     let firstProviderReply=true;
     const scoped:Transport|undefined=provider&& (async(url,request)=>{
-      verifyRequest();
+      try{verifyRequest();}catch(error){blockedBeforeSend(error);throw error;}
       if(waitForReply)request={...request,waitForReply:true};
       const response=await provider(url,bound||pluginTurn||memoryTools||evidenceCheck||verifyRequest!==verifyTurn?{...request,beforeSend:()=>{
         // The connection may have waited for TLS after the initial permission check.
         try{
           verifyRequest();
           work?.verify();
-          if(request.signal.aborted||request.beforeSend&&!request.beforeSend())return false;
-          return (timed??dailyEvent)?.dispatch()??true;
-        }catch{return false;}
+          if(request.signal.aborted||request.beforeSend&&!request.beforeSend())return blockedBeforeSend();
+          return ((timed??dailyEvent)?.dispatch()??true)||blockedBeforeSend();
+        }catch(error){return blockedBeforeSend(error);}
       }}:request);
       if(response.ok){
         if(firstProviderReply&&accountRepo&&contextEligible&&origin&&memoryRole&&reference&&!accountRecall)
@@ -955,10 +976,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const generation=connection?bridge?.generation:undefined;
     const memoryDialogue=!!(accountRepo&&workflowEnabled&&contextEligible&&isChat&&!skipRecall&&!task&&!generation&&
       memoryTools?.available().includes('recall_character_memory')&&agents.limits.modelCalls>1&&canReadAppSnapshot(policyInput,['memory']));
+    const adaptive=!!(body.adaptive&&accountRepo&&origin&&chatContext&&workflowEnabled&&contextEligible&&isChat&&
+      !priorLookup(policyInput)&&!task&&!generation&&agents.limits.modelCalls>1);
     const budget=connection||serverTools?AgentBudget.forChat(agents.limits,controller,{
       mcp,explicitModelLimit:agentLimits?.modelCalls!==undefined,task:!!task,generation,
       singleAction:!!(roleRead||notes||serverCalendar||localAction),
-      singlePass,memoryDialogue,allowNested:!strict&&!syntheticCalendarPilot,waitForReply
+      singlePass,memoryDialogue,adaptive,allowNested:!strict&&!syntheticCalendarPilot,waitForReply
     }):undefined;
     let accounting:GenerationRun|undefined;
     let succeeded=false,clarify=false;
@@ -984,6 +1007,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         work.dispatch(action);
         if(action.pageReceipt&&action.toolName==='change_chat_theme')wake?.expectTheme?.(action.arguments.theme);
       }
+      if(event==='tool_request')agent.dispatch((value as {toolCallId:string}).toolCallId);
       if(!reply.raw.write(frame(event,value)))await once(reply.raw,'drain',{signal:controller.signal});
     };
     const startStream=()=>{
@@ -997,7 +1021,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     // Per-request progress only. Never include note content or a reason derived from history.
     let noteTool:'filtered'|'offered'|'selected'|'receipt'|undefined;
     let offeredActions:string[]|undefined;
-    const readCache=new TurnReads(!!accountRepo);
+    const agent=new AgentTurn(controller.signal,budget,!!accountRepo,undefined,pluginTurn);
+    const readCache=agent.cache;
     let workflowSummary:WorkflowSummary|undefined;
     let selectedChanges:AppChange[]|undefined;
     let snapshotReads:string[]|undefined;
@@ -1023,14 +1048,17 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const elapsed=()=>Math.round(performance.now()-started);
     const diagnostics=(code?:string)=>{
       const estimatedInput=meter?.systemBytes===undefined?built.tokens:{...built.tokens,system:meter.systemBytes};
-      return {...detail,estimatedInput,...(isChat&&budget&&{agentBudget:budget.diagnostics(code)}),estimatedInputUnit:'utf8_bytes_with_framing',selection:isChat||sceneScope?{...built.selection,sceneContext,
+      return {...detail,estimatedInput,...(isChat&&budget&&{agentBudget:budget.diagnostics(code)}),
+        ...(trace&&accountRepo&&singlePass&&{agentState:{...agent.snapshot(trace.modelState,blockedReason?.code??code),modelRounds:trace.modelRounds.slice()}}),
+        estimatedInputUnit:'utf8_bytes_with_framing',selection:isChat||sceneScope?{...built.selection,sceneContext,
         contextWindow:accountTurns?null:contextWindow??null,outputReserveTokens:outputBudget,
         ...(isChat&&{outputLimitSource:tokens==null?'default':'configured'}),
         inputBudgetBytes:accountTurns?null:inputLimit,inputBudgetTokens:accountTurns?null:Math.floor(inputLimit/3)}:built.selection,
       estimatedTokens:Object.fromEntries(Object.entries(estimatedInput).map(([key,bytes])=>[key,Math.ceil(bytes/3)])),
       blockedTool,noteTool,...(workflowSummary&&{workflow:workflowSummary}),...(snapshotReads?.length&&{snapshotReads}),...(trace?.rounds.length&&{modelRounds:trace.rounds}),...(toolRounds&&{toolRounds}),...(offeredActions&&{offeredActions}),upstreamStatus,actualUsage,estimateSource:'utf8_heuristic',
       ...(trace&&{preparationMs:{...preparationMs,...(trace.firstDispatchAt!==undefined&&{dispatch:Math.round(trace.firstDispatchAt-started)})}}),
-      ...(outputLimit&&{outputLimit}),durationMs:elapsed(),calls};
+      ...(outputLimit&&{outputLimit}),durationMs:elapsed(),
+      calls:trace?.modelState==='not_sent'&&trace.rounds.length?trace.modelRounds.filter(s=>s!=='not_sent').length:calls};
     };
     let meter:BillTask|undefined;
     if(inFlight)pendingBarEvents.add(inFlight);
@@ -1039,6 +1067,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       controller.signal.throwIfAborted();
       if(generation&&budget)accounting=new GenerationRun(generation,localAction!,snapshot,repository,scoped!,budget);
       if(connection)toolTurn=bridge!.begin(access.authorizedSession(req),connection,{
+        onFailure:(id,code)=>{agent.failure(id,code);work?.failure(id,code);},
         mcp,singlePass,inlineGeneration:singlePass?options?.inlineGeneration:undefined,dailyZone:mcp?options?.dailyZone:undefined,booking:booking&&task?{task,plan:booking,check:()=>{
           task.canCommit();
           budget!.requireSummary({status:'ok',eventId:body.turnId});
@@ -1182,7 +1211,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       }
       const board=!!(body.board&&origin&&chatContext&&regularChat&&!restricted&&!repeat&&!draftOnly&&!privateWakeText(body.input.current.text)&&
         !policyInput.history.some(m=>m.role==='user'&&privateWakeText(m.text)));
-      const guidance=(board?desktopChatNoteV1:'')+(body.chatImages?chatPicturesV1+[...(avatar?['profile avatar']:[]),...body.chatImages.map(i=>i.kind)].join(', ')+'.':'');
+      const guidance=(work?.recovery&&origin&&singlePass?agentRecoveryV1(work.recovery):'')+(board?desktopChatNoteV1:'')+(body.chatImages?chatPicturesV1+[...(avatar?['profile avatar']:[]),...body.chatImages.map(i=>i.kind)].join(', ')+'.':'');
       if(guidance){
         const system=built.messages.find(m=>m.role==='system')!;
         const cost=estimateText(guidance);
@@ -1274,7 +1303,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const final=(mcp||chatActionsEnabled||board)&&!draftOnly&&!describeCapabilities&&!priceOnly?replyTool(body.input.app?.reactions,formats,
           body.input.app?.singleBubble==='enabled'?1:body.context.maxReplies??3,
           !!memoryTools?.canSuggest()&&!policyInput.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)),
-          stickers,chatActionsEnabled?built.chatRefs:undefined,wake,board):undefined;
+          stickers,chatActionsEnabled?built.chatRefs:undefined,wake,board,singlePass?trace:undefined):undefined;
         // Snapshot selection never grants tools. Keep the live catalog separate from provider actions.
         const catalogTools:PrivateTool[]=priceOnly?[]:[...reads];
         if(canRecall)catalogTools.push(noArgumentTool(recallName,'Recall relevant memories of this character for the current message. No arguments are needed.'));
@@ -1305,7 +1334,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(system&&!priceOnly&&!definitions.length&&!dialogue)system.content+=' '+noToolsV1;
         if(system&&(definitions.length||dialogue)&&!describeCapabilities){
           let guidance;
-          if(singlePass)guidance=(dialogue?singlePrivateV1.recallDecision:singlePrivateV1.decision)+(offersNote?singlePrivateV1.note:'');
+          if(singlePass)guidance=(adaptive?singlePrivateV1.adaptive:dialogue?singlePrivateV1.recallDecision:singlePrivateV1.decision)+(offersNote?singlePrivateV1.note:'');
           else if(task)guidance=taskPromptsV1[task.workflow!];
           else if(localAction){
             guidance=localWriteInstruction;
@@ -1371,7 +1400,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }
         }else if(system&&useSnapshot&&budget&&canReadAppSnapshot(policyInput,routes)){
           const planned=singlePass?preparation:appReads({input:policyInput,routes,date:timeBlock?body.context.time?.localDate:undefined});
-          const data=await readAppSnapshot(planned,definitions,toolTurn,contextReads,budget,controller.signal,singlePass,readCache);
+          const data=await readAppSnapshot(planned,definitions,toolTurn,contextReads,budget,controller.signal,singlePass,readCache,agent);
           const hasPurchase=definitions.some(tool=>spendsFunds(tool.name)&&routes.includes(packageTool(tool.name)?.pack??domain(tool.name)??''));
           const characterBalanceCents=hasPurchase?catalog?.characterBalanceCents:undefined;
           if(data.length||characterBalanceCents!==undefined||Object.keys(catalogData).length){
@@ -1403,13 +1432,14 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         }
         if(singlePass&&!paymentRef)definitions=definitions.filter(tool=>tool.name!=='respond_takeout_proxy');
         const workflow:WorkflowContext|undefined=workflowEnabled&&budget?{
-          memoryDialogue:dialogue,requireGiftReply:!!accountRepo||!!chatContext,
+          turn:agent,adaptive,memoryDialogue:dialogue,requireGiftReply:!!accountRepo||!!chatContext,
           report:summary=>{workflowSummary=summary;},cache:readCache,budget,locks:turnLocks,beginWrites:work?.beginWrites,
           // Do not replace the character's answer with a redundant local report.
           reads:useSnapshot?workflowReadTools(lookupTools,policyInput,readCache).filter(tool=>!gardenInView||
             !['get_garden_status','get_garden_tasks','read_garden_journal'].includes(tool.name)):[]
         }:undefined;
         if(workflowEnabled){
+          if(adaptive&&toolTurn)verifyRequest=toolTurn.beforeRound;
           // A mixed tool can supply a validated snapshot projection without
           // making its write variants callable during a repeat lookup.
           definitions=repeat?[]:definitions.filter(tool=>!isWorkflowRead(tool.name,readCache.account));
@@ -1457,6 +1487,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             if(localAction==='care')controller.abort(error);
             throw error;
           }
+          for(const call of calls)if(!toolTurn?.definitions.some(t=>t.name===call.name))agent.dispatch(call.callId);
           if(final&&calls[0]?.name===final.name){
             if(calls.length!==1||chosenMedia||reserved.size||finishedWithTool)throw new DirectFailure('invalid_tool_arguments',400);
             validateMemory();
@@ -1586,7 +1617,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             const visible=parsePrivateReply(output,compatibleAIS);
             parsed=priceOnly?replySchema.parse({reply:orderPriceReply(visible.reply,paidYuan)}):
               // A memory continuation may supply speech only, never inline app actions or profile updates.
-              blockedTool||draftOnly||describeCapabilities||memoryDialogue&&calls>1?replySchema.parse({reply:visible.reply}):visible;
+              blockedTool||draftOnly||describeCapabilities||(memoryDialogue||adaptive)&&calls>1?replySchema.parse({reply:visible.reply}):visible;
           }
         }
         catch{return fail(502,'invalid_structured_output');}
@@ -1666,7 +1697,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           return;
         }catch{/* Fall through to the redacted error. */}
       }
-      const reason=controller.signal.aborted?controller.signal.reason:error;
+      // Preserve the legacy first-request transport code. The state above
+      // explains the local refusal even for clients that require that code.
+      const reason=controller.signal.aborted?controller.signal.reason:
+        trace&&trace.rounds.length>1&&blockedReason?blockedReason:error;
       const failure=reason instanceof ServiceError||reason instanceof DirectFailure?reason:new DirectFailure('upstream_connection_failed');
       logFailure(req.raw,failure.code);
       const result={...diagnostics(failure.code),...(failure instanceof DirectFailure?failure.upstream:undefined),

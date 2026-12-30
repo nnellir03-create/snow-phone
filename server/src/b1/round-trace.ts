@@ -19,6 +19,7 @@ function resultState(value:Record<string,unknown>|undefined):ResultState{
 export type ModelRound={
   events?:ToolEvent[];
   rejection?:Rejection;
+  replyIssue?:string;
   trigger:'correction'|'initial'|'discovery'|'tools';offered:number;selected:string[];packages:number;receipts:number;
   connectedMs?:number;sentMs?:number;headersMs?:number;status?:number;modelMs?:number;toolMs?:number;
 };
@@ -26,6 +27,12 @@ export type ModelRound={
 // Cumulative elapsed milliseconds from dispatch. Missing milestones stay absent.
 // Only normalized, registered tool identifiers may enter the ephemeral response.
 export class ModelTrace{
+  readonly modelRounds:('not_sent'|'unknown'|'completed')[]=[];
+  get modelState(){return this.modelRounds.at(-1)??'not_sent';}
+  blocked(){
+    if(this.modelState==='unknown'&&this.rounds.at(-1)?.sentMs===undefined)
+      this.modelRounds[this.modelRounds.length-1]='not_sent';
+  }
   readonly rounds:ModelRound[]=[];
   firstDispatchAt?:number;
   private toolStart?:number;
@@ -37,7 +44,8 @@ export class ModelTrace{
       trigger:!previous?'initial':previous.rejection?'correction':previous.packages?'discovery':'tools'};
     const elapsed=()=>Math.max(0,Math.round(this.now()-start));
     return {
-      dispatch:()=>{start=this.now();this.toolStart=undefined;this.firstDispatchAt??=start;this.rounds.push(row);},
+      dispatch:()=>{this.modelRounds.push('unknown');start=this.now();this.toolStart=undefined;this.firstDispatchAt??=start;this.rounds.push(row);},
+      completed:()=>{this.modelRounds[this.modelRounds.length-1]='completed';},
       onConnected:()=>{if(!closed)row.connectedMs=elapsed();},
       onSent:()=>{if(!closed)row.sentMs=elapsed();},
       headers:(status:number)=>{row.headersMs=elapsed();row.status=status;},

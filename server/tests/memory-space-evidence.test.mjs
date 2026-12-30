@@ -436,3 +436,26 @@ test('Account tools distinguish an empty lookup from unavailable access',async t
  const f=setup(t);
  assert.equal((await f.use(recall,{query:'Nonexistent'})).reason,'no_results');
 });
+for(const advanced of [true,false])test('Account recall distinguishes delivered matches from no matches · '+advanced,async t=>{
+ const f=setup(t);
+ await f.note('Sparrow');
+ const tool=f.tool();
+ const args=advanced?{title:'Sparrow',limit:1}:{query:'Sparrow'};
+ assert.equal((await f.use(recall,args,tool)).items.length,1);
+ const repeated=await f.use(recall,advanced?{...args,limit:2}:args,tool);
+ assert.deepEqual(repeated,{status:'unavailable',items:[],reason:'already_provided'});
+ assert.equal((await f.use(recall,{query:'Nonexistent'},tool)).reason,'no_results');
+});
+test('Account recall exposes a last nonempty page, page end and an independent count limit',async t=>{
+ const f=setup(t);
+ await f.note('Sparrow');
+ const tool=f.tool();
+ const first=await f.use(recall,{title:'Sparrow',limit:1},tool);
+ assert.equal(first.items.length,1);
+ assert.equal(first.hasMore,false);
+ assert.equal((await f.use(recall,{snapshotId:first.snapshotId},tool)).reason,'page_end');
+ f.configure({read:true,retrieve:true,advancedQueries:true,count:1});
+ const other=f.tool();
+ assert.equal((await f.use(recall,{title:'Sparrow'},other)).items.length,1);
+ assert.equal((await f.use(recall,{title:'Sparrow'},other)).reason,'memory_count_limit');
+});
