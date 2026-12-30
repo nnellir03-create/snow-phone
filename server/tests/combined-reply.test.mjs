@@ -391,3 +391,95 @@ test('A reserved extra JSON key cannot turn a malformed final call into a plain 
   assert.equal(end.modelRounds[0].receipts,0);
   assert.doesNotMatch(JSON.stringify(end),/PRIVATE_BAD_VALUE/);
 });
+
+const offeredReactions='❤️ 👍 👎 😂 ‼️ ❓ 🥰 😭 😮 🔥 🎉 ✨';
+for(const [label,reaction,expected] of [
+  ['null',null,''],['empty','',''],['spaces','   ',''],['heart variant','❤','❤️'],
+  ['punctuation variant',' ‼ ','‼️'],['trim',' 👍 ','👍'],['unsupported','🙂',''],
+  ['compound','👩‍💻',''],['multiple',['❤️','👍'],''],['array',['❤️'],''],['two emoji','👍🙂','']
+])test('Optional reaction keeps valid text and the current quote • '+label,async t=>{
+  const args={reply:['收到'],reaction,quotes:[{index:0,refs:['m1']}]};
+  const {end,packets}=await turn(t,'openai-compatible',args,{chat:privateThread(),app:{reactions:offeredReactions}});
+  assert.equal(packets.length,1);
+  assert.equal(end.code,undefined);
+  assert.deepEqual(end.reply.bubbles,args.reply);
+  assert.equal(end.reply.reaction,expected);
+  assert.deepEqual(end.reply.chatActions.quotes,[{index:0,refs:[{id:'msg',preview:'晚上见'}]}]);
+  assert.deepEqual(end.modelRounds[0].selected,[name]);
+  assert.equal(end.modelRounds[0].replyIssue,undefined);
+});
+test('Reaction fallback cannot legalize an unknown action, bad reference, or empty bubble',async t=>{
+  for(const invalid of [{unexpected:true},{quotes:[{index:0,refs:['m99']}]},{reply:[' ']},{withdraw:['m1']}]){
+    const {end,packets}=await turn(t,'openai-compatible',{reply:['ok'],reaction:'🙂',...invalid},
+      {chat:privateThread(),app:{reactions:offeredReactions}});
+    assert.equal(packets.length,1);
+    assert.equal(end.code,'invalid_tool_arguments');
+    assert.equal(end.reply,undefined);
+    assert.equal(end.modelRounds[0].receipts,0);
+  }
+});
+test('Ordinary replies keep explicit sources and filter unrequested history',async t=>{
+  const chat=privateThread(),read=chat.chatContext;
+  chat.chatContext=(...args)=>{
+    const context=read(...args);
+    context.quotes=[{...context.history[2].ref}];
+    return context;
+  };
+  const {end,packets}=await turn(t,'openai-compatible',{reply:['收到'],quotes:[{index:0,refs:['m1','m2','m6']}]},{chat,app:{}});
+  assert.equal(packets.length,1);
+  assert.deepEqual(end.reply.chatActions.quotes[0].refs.map(ref=>ref.id),['msg','new-user']);
+});
+
+for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' can quote an earlier user line while retaining the current source and ignoring self quotes',async t=>{
+    const {end,packets}=await turn(t,protocol,{reply:['说的就是这句','今晚见'],reaction:'🙂',
+      quotes:[{index:0,refs:['m4','m2']},{index:1,refs:['m1']}]},
+      {chat:privateThread(),app:{reactions:offeredReactions}});
+    assert.equal(packets.length,1);
+    assert.equal(end.code,undefined);
+    assert.deepEqual(end.reply.chatActions.quotes,[
+      {index:0,refs:[{id:'new-user',preview:'新问题'}]},
+      {index:1,refs:[{id:'msg',preview:'晚上见'}]}
+    ]);
+    assert.equal(end.reply.reaction,'');
+    assert.equal(end.calls,1);
+  });
+}
+test('A standalone earlier user quote is preserved and the model is told how to select it',async t=>{
+  const {end,packets}=await turn(t,'openai-compatible',{reply:['好'],quotes:[{index:0,refs:['m4']}]},
+    {chat:privateThread(),app:{}});
+  assert.deepEqual(end.reply.chatActions?.quotes,[{index:0,refs:[{id:'new-user',preview:'新问题'}]}]);
+  const tool=packets[0].tools.find(t=>t.function.name===name);
+  assert.match(tool.function.parameters.properties.quotes.description,/earlier user/i);
+  assert.match(packets[0].messages[0].content,/earlier user/i);
+  assert.doesNotMatch(JSON.stringify(packets),/new-user|new-a|old-user/);
+});
+
+test('An earlier quote cannot survive a changed source or reach outside visible messages',async t=>{
+  for(const mode of ['changed','withdrawn','outside']){
+    const chat=privateThread(),read=chat.chatContext;
+    let current=true;
+    chat.chatContext=(...args)=>{
+      const thread=read(...args);
+      if(mode==='withdrawn')thread.history[2]={role:'user',text:'',withdrawn:true};
+      if(mode==='outside')thread.history=thread.history.slice(-2);
+      return {...thread,verify:()=>current};
+    };
+    const {end,packets}=await turn(t,'openai-compatible',{reply:['ok'],quotes:[{index:0,refs:['m4']}]},
+      {chat,app:{},onDispatch:()=>{if(mode==='changed')current=false;}});
+    assert.equal(packets.length,1);
+    assert.equal(end.reply?.chatActions,undefined);
+    if(mode==='changed')assert.equal(end.code,'app_tool_permission_denied');
+    if(mode==='outside')assert.equal(end.code,'invalid_tool_arguments');
+    if(mode==='withdrawn')assert.doesNotMatch(JSON.stringify(packets),/新问题/);
+  }
+});
+test('Withheld reaction variants stay restricted for a limited catalog',async t=>{
+  for(const reaction of ['❤️','❤','❤︎','‼','😂️']){
+    const {end,packets}=await turn(t,'openai-compatible',{reply:['ok'],reaction},
+      {chat:privateThread(),app:{reactions:'👍'}});
+    assert.equal(packets.length,1);
+    assert.equal(end.code,'invalid_tool_arguments',reaction);
+    assert.equal(end.reply,undefined);
+  }
+});

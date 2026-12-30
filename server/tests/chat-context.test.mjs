@@ -496,3 +496,12 @@ test('an outgoing transfer note stored separately stays visible exactly once',t=
   assert.equal(result.split('For lunch').length,2);
   assert.equal(result.split('Take care').length,2);
 });
+
+test('The dialogue index separates read-only user archives from earlier live user lines',()=>{
+  const archived=entry('Past','user');
+  archived.ref.archived=true;
+  const result=build(candidate([archived,entry('Recent','user')]),2);
+  const index=result.messages.find(m=>m.content.startsWith('Message references in dialogue order'));
+  assert.match(index.content,/A=archived user/);
+  assert.deepEqual(JSON.parse(index.content.split('\n')[1]),['m3:A','m2:U','m1:U']);
+});

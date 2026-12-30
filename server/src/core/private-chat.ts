@@ -204,9 +204,10 @@ function visibleReply(parsed:z.infer<typeof replySchema>,body:z.infer<typeof sub
 }
 
 function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,chat:ChatContext){
-  // Ordinary replies may point back to the user's current message or its explicit sources.
-  // A correction with withdrawals retains the existing multi-message reference contract.
+  // Only the budgeted reference map may supply earlier user messages.
+  // Read-only archives still require an explicit quote or a correction.
   const sources=new Set([chat.current,...chat.quotes]);
+  for(const ref of refs.values())if(ref.author==='user'&&!ref.archived)sources.add(ref);
   const correcting=!!selection.withdraw?.length;
   const quotes=(selection.quotes??[]).map(({index,refs:keys})=>({index,refs:keys.filter(key=>correcting||sources.has(refs.get(key)!)).map(key=>{
     const {id,archived,attemptId,preview}=refs.get(key)!;
@@ -218,6 +219,25 @@ function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,cha
   });
   const retract=selection.retract??[];
   if(quotes.length||withdraw.length||retract.length)return {quotes,withdraw,retract};
+}
+const emojiOnly=new RegExp('^[\\p{RGI_Emoji}\\p{Extended_Pictographic}]+$','v');
+function finalReplyFields(value:unknown,wake:WakeTurn|undefined,choices:string[]){
+  const reply=plainWakeReply(value,wake);
+  if(!choices.length||!reply||typeof reply!=='object'||!('reaction' in reply)||
+    !('reply' in reply)||!Array.isArray(reply.reply)||!reply.reply.length)return reply;
+  const {reaction,...rest}=reply;
+  if(reaction===null)return rest;
+  const emoji=(item:unknown)=>typeof item==='string'&&item.length<=64&&emojiOnly.test(item.trim());
+  if(Array.isArray(reaction))return reaction.length<=12&&reaction.every(emoji)?rest:reply;
+  if(typeof reaction!=='string')return reply;
+  const text=reaction.trim();
+  if(!text)return rest;
+  const key=text.replace(/[\uFE0E\uFE0F]$/u,'');
+  const approved=choices.find(item=>item.replace(/\uFE0F$/u,'')===key);
+  if(approved)return {...rest,reaction:approved};
+  // A restricted catalog is an authority boundary. Ignore unknown emoji,
+  // but never reinterpret a known reaction withheld on this turn.
+  return !reactionChoices(key+' '+key+'\uFE0F').length&&emoji(text)?rest:reply;
 }
 function replyTool(reactions:string|undefined,formats:readonly {name:string}[],limit:number,suggest:boolean,stickers:Map<number,string>,refs?:Map<string,ChatRef>,wake?:WakeTurn,board=false,trace?:ModelTrace){
   const choices=reactionChoices(reactions);
@@ -255,7 +275,7 @@ function replyTool(reactions:string|undefined,formats:readonly {name:string}[],l
   const {$schema,...inputSchema}=z.toJSONSchema(schema,{io:'input'});
   return {name:'finish_private_reply',description:available.length?privateChatActionsV1.finish:packagePromptsV1.finish,inputSchema,
     validateArguments(value:unknown){
-      const result=schema.safeParse(plainWakeReply(value,wake));
+      const result=schema.safeParse(finalReplyFields(value,wake,choices));
       const round=trace?.rounds.at(-1);
       if(!result.success){
         // Field names come exclusively from the offered schema, never from
@@ -1604,7 +1624,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             clarify=requested===true;
             parsed=answer;
           }else if(finishedWithTool){
-            const {memoryCandidate,quotes,withdraw,retract,wakeControl,...visible}=plainWakeReply(JSON.parse(output),wake) as Record<string,unknown>&{reply:string[]};
+            const {memoryCandidate,quotes,withdraw,retract,wakeControl,...visible}=finalReplyFields(
+              JSON.parse(output),wake,reactionChoices(body.input.app?.reactions)) as Record<string,unknown>&{reply:string[]};
             if(wakeControl!==undefined){
               const checked=wakeSchema(wake)?.safeParse(wakeControl);
               if(!checked?.success)throw Error('invalid wake control');
