@@ -467,7 +467,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     field,profileImagePicker,uiIcon,forumText,render,uuid,
     imageDataUrl,readImage});
   const {savingFavorites,messageSavedByUser,savedHeart,musicQuoteHTML,musicInvitePresentation,musicShareCardHTML,
-    renderBubble,defaultReactions,savedReactions,reactionButtons}=createBubbles({state:fields('couples messages settings roles'),systemLocale,systemText,esc,pic,name,
+    renderBubble,savedReactions,reactionButtons}=createBubbles({state:fields('couples messages settings roles'),systemLocale,systemText,esc,pic,name,
     walletMoney,amber,withdrawnLabel,messageQuotes,chatDeliveryStatus,displayChatMessage,
     uiIcon,voiceAddressText,sttMicIcon,deliveryOrder,giftLid,deliveryChatCard,player,
     musicTracks,musicIcon,musicCardCover,musicCardTrack,shopData,shopChatCard,
@@ -488,7 +488,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     state:fields('roles messages desktopNotePlan desktopNotes togetherRoleId couples settings'),
     route,pending,view,name,cachedPictures,localDay,desktopNotePreview,parsePlannedNote,
     chatTimeline,dailyChange,dailyZone,chatResults,modelClient,rememberChatFailure,chatResult,agentNotice,
-    chatThreadContent,withdrawalNotice,saveRecoveredTask,defaultReactions,
+    chatThreadContent,withdrawalNotice,saveRecoveredTask,savedReactions,
     recoverCharMedia:(...args)=>recoverCharMedia(...args),
     showIncomingMessage:(...args)=>showIncomingMessage(...args),togetherSpace,
     render,uuid},{
@@ -587,10 +587,10 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     textRequestFailure,characterPersona,stopSpeech,uiIcon,voiceAPI,recordingApi,requestVoice,
     transcribeVoice,render,uuid,controlsApi,closeFloatingSelect});
   const replyContext=createReplyContext({state:fields('settings callHistory'),messages,eligibleChatContext,worldbookContext,chatPersona,
-    chatReplyLanguages,defaultReactions,hasForegroundTools,habitChatContext,
+    chatReplyLanguages,savedReactions,hasForegroundTools,habitChatContext,
     sharedReadingContext,authorizedPhonePreview,readCharacterActivity,sampleLocalTime,localDay});
   const stageReply=createReplyDraft({state:fields('settings','messages'),desktopNotesApi,amber,toolBindingApi,applyChatQuotes,attachListeningChoice,
-    canInviteTrail,attachToysInvitation,logAction,defaultReactions,hasForegroundTools,
+    canInviteTrail,attachToysInvitation,logAction,savedReactions,hasForegroundTools,
     activityReceipt,charMediaEnabled,uuid,withdrawalNotice,save,saveState,accountMode,
     dailyChange,showIncomingMessage,clearMessageAudio,clearWithdrawnMedia});
   const {replyToPrivateMessage}=createPrivateReply({legacyStore,state:fields('roles settings messages'),route,pending,view,

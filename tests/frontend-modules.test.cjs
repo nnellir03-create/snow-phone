@@ -164,7 +164,7 @@ test('a failed replacement restores original message, reaction and insight refer
   const state={messages:[message,original,other],settings:{behavior8:true}};
   let writes=0;
   const stage=factory('reply-draft','createReplyDraft')({
-    state,defaultReactions:['after'],applyChatQuotes(){},attachListeningChoice(){},attachToysInvitation(){},
+    state,savedReactions:()=>['after'],applyChatQuotes(){},attachListeningChoice(){},attachToysInvitation(){},
     hasForegroundTools:()=>false,save(){writes++;return false;},
     clearMessageAudio(){assert.fail('discarded original audio before confirmation');}
   });

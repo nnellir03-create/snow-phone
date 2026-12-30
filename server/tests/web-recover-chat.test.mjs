@@ -310,3 +310,12 @@ for(const change of ['rename','disable','unchanged']){
     assert.deepEqual(requests,[]);
   });
 }
+for(const reaction of ['🫶','❤️'])test('Recovery checks the saved quick reactions for '+reaction,async t=>{
+  const settings={behavior8:true,reactions:'🫶 🫠 🥹 🤍 🥳 😘 🐈 🌷 👩‍💻 👋🏽 🇨🇳 1️⃣'.split(' ')};
+  const {repo,recover,requests}=await conversation(t,{settings,reply:{reaction}});
+  assert.equal(await recover(),true);
+  const rows=repo.conversations.list('a',10).items.map(row=>row.profile);
+  assert.equal(rows[0].aiReaction,reaction==='🫶'?reaction:undefined);
+  assert.deepEqual(rows.map(m=>m.text),[text,...bubbles]);
+  assert.deepEqual(requests,[]);
+});

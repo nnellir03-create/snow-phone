@@ -206,11 +206,11 @@ function renderBubble(m,index=state.messages.indexOf(m)){
   return (m.author==='user'&&m.text&&!m.kind?'<div class="chat-status-item">'+bubble+chatDeliveryStatus(true)+'</div>':bubble)+imageBubble+stickersAt(0);
 }
 const defaultReactions=['❤️','👍','👎','😂','‼️','❓','🥰','😭','😮','🔥','🎉','✨'];
-const savedReactions=()=>state.settings.reactions||defaultReactions;
+const savedReactions=(settings=state.settings)=>Array.isArray(settings?.reactions)?settings.reactions:defaultReactions;
 function reactionButtons(m){
   return savedReactions().map((emoji,i)=>'<button data-reaction="'+i+'" aria-pressed="'+(m.reaction===emoji)+'">'+esc(emoji)+'</button>').join('');
 }
 
   return {savingFavorites,messageSavedByUser,savedHeart,musicQuoteHTML,musicInvitePresentation,musicShareCardHTML,
-    renderBubble,defaultReactions,savedReactions,reactionButtons};
+    renderBubble,savedReactions,reactionButtons};
 }

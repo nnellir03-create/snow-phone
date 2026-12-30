@@ -1,7 +1,7 @@
 // Snapshot preceding messages before the turn id is saved. Later inputs are sampled
 // separately to preserve the original order of avatar, weather and character-life reads.
 function createReplyContext({state,messages,eligibleChatContext,worldbookContext,chatPersona,
-    chatReplyLanguages,defaultReactions,hasForegroundTools,habitChatContext,
+    chatReplyLanguages,savedReactions,hasForegroundTools,habitChatContext,
     sharedReadingContext,authorizedPhonePreview,readCharacterActivity,sampleLocalTime,localDay}){
   const projection=object=>Object.fromEntries(Object.entries(object).filter(([,value])=>typeof value==='string'&&value.length<=4000));
   function history(id,message){
@@ -42,7 +42,7 @@ function createReplyContext({state,messages,eligibleChatContext,worldbookContext
   }
   function preferences({id,job,allowReaction,media,thought,perspective,wish,capabilities,reading,restricted}){
     return projection({responseLanguage:chatReplyLanguages.get(state.settings.language),
-          reactions:allowReaction?defaultReactions.join(' '):undefined,media:media.join(',')||undefined,thought,perspective,wish,
+          reactions:allowReaction?savedReactions().join(' '):undefined,media:media.join(',')||undefined,thought,perspective,wish,
           avatarChange:job.avatarController&&!job.avatarController.signal.aborted?'enabled':undefined,
           texting:state.settings.replies1?'enabled':undefined,singleBubble:state.settings.replies2?undefined:'enabled',
           splitBubbles:capabilities.chatContext&&state.settings.replies2?'enabled':undefined,habitStatus:capabilities.chatContext&&!hasForegroundTools()?habitChatContext():undefined,

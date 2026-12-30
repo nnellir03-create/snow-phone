@@ -483,3 +483,22 @@ test('Withheld reaction variants stay restricted for a limited catalog',async t=
     assert.equal(end.reply,undefined);
   }
 });
+test('Custom quick reactions offer exactly the saved emoji to both tools',async t=>{
+  const reactions='🫶 🫠 🥹 🤍 🥳 😘 🐈 🌷 👩‍💻 👋🏽 🇨🇳 1️⃣';
+  const {packets,end}=await turn(t,'openai-compatible',{reply:['ok'],reaction:'👩‍💻'},
+    {chat:privateThread(),app:{reactions}});
+  assert.equal(packets.length,1);
+  for(const tool of [name,'react_to_message']){
+    const schema=packets[0].tools.find(t=>t.function.name===tool)?.function.parameters;
+    assert.deepEqual(schema?.properties.reaction.enum,reactions.split(' '));
+  }
+  assert.equal(end.reply.reaction,'👩‍💻');
+});
+test('A malformed custom slot cannot offer text or discard neighboring emoji',async t=>{
+  const reactions='🫶 invalid 🥹 🤍 🥳 😘 🐈 🌷 👩‍💻 👋🏽 🇨🇳 1️⃣';
+  const {packets,end}=await turn(t,'openai-compatible',{reply:['ok'],reaction:'👋🏽'},
+    {chat:privateThread(),app:{reactions}});
+  const schema=packets[0].tools.find(t=>t.function.name===name).function.parameters;
+  assert.deepEqual(schema.properties.reaction.enum,reactions.split(' ').filter(value=>value!=='invalid'));
+  assert.equal(end.reply.reaction,'👋🏽');
+});

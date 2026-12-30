@@ -173,3 +173,25 @@ test('Private reply rechecks the first write after another page changes '+change
   if(change==='desktop')assert.equal(repo.social.read().settings.payload.coupleDesktopRoleId,'b');
   if(change==='role')assert.equal(JSON.parse(repo.get('char','a').payload).name,'New name');
 });
+test('Saved quick reactions reach private chat and persist on the original message',async t=>{
+  const reactions='🫶 🫠 🥹 🤍 🥳 😘 🐈 🌷 👩‍💻 👋🏽 🇨🇳 1️⃣'.split(' ');
+  const {page,authority:{repo}}=await openAccount(t,{roles:[{id:'a',name:'Synthetic',permissions:{}}],
+    messages:[],settings:{systemLanguage:'en',behavior8:true,reactions}});
+  await page.goto(origin);
+  await page.locator('#dock [data-go=messages]').tap();
+  await page.locator('[data-role=a][data-go=chat]').tap();
+  let offered;
+  const task=randomUUID();
+  await page.route('**/api/v1/b2/private-chat',route=>{
+    const {turnId,attemptId,input}=route.request().postDataJSON();
+    offered=input.app.reactions;
+    const data={turnId,attemptId,requestId:task,reply:{bubbles:['Received'],reaction:'🫶'}};
+    return route.fulfill({contentType:'text/event-stream',body:'event: done\ndata: '+JSON.stringify(data)+'\n\n'});
+  });
+  const ack=page.waitForRequest(r=>r.url().endsWith('/token-bill/result')&&r.postDataJSON().task===task);
+  await page.locator('#chatForm textarea[name=message]').fill('Question');
+  await page.locator('#chatForm .chat-send[type=submit]').tap();
+  await ack;
+  assert.equal(offered,reactions.join(' '));
+  assert.equal(repo.conversations.list('a',10).items[0].profile.aiReaction,'🫶');
+});

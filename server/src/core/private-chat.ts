@@ -193,7 +193,9 @@ function visibleReply(parsed:z.infer<typeof replySchema>,body:z.infer<typeof sub
   }
   const bubbles=single&&raw.length?[raw.join('\n\n')]:raw.slice(0,limit);
   const reaction=parsed.reaction.trim().replaceAll('\uFE0F','');
-  const approvedReaction=app?.reactions?.split(/\s+/).find(emoji=>emoji.replaceAll('\uFE0F','')===reaction)??'';
+  const offered=reactionChoices(app?.reactions);
+  const approvedReaction=offered.find(emoji=>emoji===parsed.reaction.trim())??
+    offered.find(emoji=>emoji.replaceAll('\uFE0F','')===reaction)??'';
   const approvedAvatar=app?.avatarChange==='enabled'?avatarAction.safeParse(parsed.avatarAction).data:undefined;
   const approvedMedia=media&&!retracted.includes(media.bubbleIndex)&&media.bubbleIndex<originalCount&&(single||media.bubbleIndex<bubbles.length)&&
     app?.media?.split(',').includes(media.kind)&&(media.kind!=='image'||safeSceneDescription(media.description))?
@@ -233,7 +235,7 @@ function finalReplyFields(value:unknown,wake:WakeTurn|undefined,choices:string[]
   const text=reaction.trim();
   if(!text)return rest;
   const key=text.replace(/[\uFE0E\uFE0F]$/u,'');
-  const approved=choices.find(item=>item.replace(/\uFE0F$/u,'')===key);
+  const approved=choices.find(item=>item===text)??choices.find(item=>item.replace(/[\uFE0E\uFE0F]$/u,'')===key);
   if(approved)return {...rest,reaction:approved};
   // A restricted catalog is an authority boundary. Ignore unknown emoji,
   // but never reinterpret a known reaction withheld on this turn.

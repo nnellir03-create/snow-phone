@@ -1,6 +1,6 @@
 function createTaskRecovery({legacyStore,desktopNotesApi,state,route,pending,view,name,cachedPictures,localDay,desktopNotePreview,
     parsePlannedNote,chatTimeline,dailyChange,dailyZone,chatResults,modelClient,
-    rememberChatFailure,chatResult,chatThreadContent,withdrawalNotice,saveRecoveredTask,defaultReactions,agentNotice,
+    rememberChatFailure,chatResult,chatThreadContent,withdrawalNotice,saveRecoveredTask,savedReactions,agentNotice,
     recoverCharMedia,showIncomingMessage,togetherSpace,render,uuid,pageWrites,chatJobs,barPending,coreModelRequest},linked){
 async function taskTextHash(text){
   const hash=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
@@ -74,7 +74,7 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   const {reaction,sticker,desktopNote}=result.reply;
   const note=desktopNote&&desktopNotesApi.makeNote(role,turnId,desktopNote);
   let includeNote=!!note&&replies.some(m=>!m.revoked);
-  let attach=state.settings?.behavior8===true&&defaultReactions.includes(reaction);
+  let attach=state.settings?.behavior8===true&&savedReactions().includes(reaction);
   const changes=(data,latest=data)=>{
     // An in-flight choice may be removed, never re-enabled by a stale tab.
     if(!stickerAllowed(state.settings,sticker)||!stickerAllowed(latest.settings,sticker))
@@ -82,7 +82,8 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
     const messages=[...data.messages,...replies];
     if(attach){
       const index=messages.findIndex(m=>m.id===sourceId&&m.role===role&&m.turnId===turnId&&m.author==='user');
-      attach=state.settings.behavior8===true&&latest.settings?.behavior8===true&&!messages[index].aiReaction&&
+      attach=state.settings.behavior8===true&&latest.settings?.behavior8===true&&index>=0&&
+        savedReactions().includes(reaction)&&savedReactions(latest.settings).includes(reaction)&&!messages[index].aiReaction&&
         !latest.messages.find(m=>m.id===sourceId&&m.role===role)?.aiReaction;
       if(attach)messages[index]={...messages[index],aiReaction:reaction};
     }
