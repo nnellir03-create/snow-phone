@@ -289,7 +289,16 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
     const taggedTopic=weights.enabled&&weights.tags>0&&shared.length===1&&
       local.every(r=>r.tags.some(tag=>tag.normalize('NFKC').toLowerCase()===shared[0]));
     const sameTopic=(best>=2||taggedTopic)&&shared.length===best&&new Set(local.map(r=>r.content)).size>1;
-    if(people.size>1||days.size>1||years.size>1||sameTopic){
+    // With no competing dates or people, separate search terms can be
+    // ordinary local filters. Only a shared phrase or tag implies one object.
+    const compound=sameTopic&&shared.some((key,i)=>{
+      const next=shared[i+1];
+      if(!next)return false;
+      const phrase=key+(/\p{Script=Han}/u.test(key+next)?'':' ')+next;
+      return local.every(r=>(weights.enabled&&weights.tags>0&&r.tags.some(t=>t.normalize('NFKC').toLowerCase().includes(phrase)))||
+        ((!weights.enabled||weights.lexical>0)&&[r.title,r.content].some(t=>t.normalize('NFKC').toLowerCase().includes(phrase))));
+    });
+    if(people.size>1||days.size>1||years.size>1||compound||taggedTopic){
       // A conversational reminiscence can span dates. A request for a
       // specific fact still needs its qualifier, even with a perfect vector.
       episodes=people.size<=1&&sameTopic&&contextualTie(lookup,shared);
