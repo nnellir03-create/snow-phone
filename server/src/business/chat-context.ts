@@ -147,8 +147,11 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
   result.localMemoryRefs=memoryRefs;
   function memorySources(values:readonly string[]){
     const matches=new Map<string,LocalMemoryRef>();
-    if(!values.length||!db.prepare(`SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings'
-        AND deleted=0 AND json_type(payload,'$.behavior0')='true'`).get())return matches;
+    if(!values.length)return matches;
+    const local=db.prepare("SELECT 1 FROM sqlite_temp_schema WHERE name='account_memory_scope'").get()?
+      db.prepare("SELECT json_extract(value,'$.recallRole') AS flag FROM memory_settings WHERE role_id=?").get(role)?.flag:undefined;
+    if(!(local??db.prepare(`SELECT 1 FROM app_records WHERE domain='remaining-app' AND id='settings'
+        AND deleted=0 AND json_type(payload,'$.behavior0')='true'`).get()))return matches;
     if(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_settings'").get()&&
         !db.prepare(`SELECT 1 FROM memory_settings s JOIN memory_runtime_registry r ON r.role_id=s.role_id
           WHERE s.role_id=? AND ${db.prepare("SELECT 1 FROM sqlite_temp_schema WHERE name='account_memory_scope'").get()?'1':'r.archived=0'} AND json_type(s.value,'$.read')='true'`).get(role))return matches;

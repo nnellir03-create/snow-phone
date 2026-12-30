@@ -3,41 +3,52 @@ import {EndpointPolicy,readBody,type Transport} from '../upstream.ts';
 import {hash} from './ob.ts';
 import type {Encoder} from './encoder.ts';
 
-export type EmbeddingSettings={model:string;dimensions:number;provider:string};
+export const embeddingProvider=(id:string,base:string)=>hash(JSON.stringify([id,new URL('embeddings',base).href]));
+
+export type EmbeddingSettings={model:string;dimensions:number;provider:string;independent?:boolean;space?:string};
 
 // Bind consent to the approved configuration and destination, never to a mutable default.
 export class CloudEmbeddings {
   constructor(private configs:ConfigRepository,private transport:Transport){}
-  private source(){
-    const c=this.configs.snapshot(undefined,'memory-organize');
+  revision(){return this.configs.read?.().revision}
+  private source(independent=false,space=''){
+    const profile=independent?this.configs.embeddingProfile(space):undefined;
+    if(independent&&!profile)throw Error('Embedding unavailable');
+    const c=profile?{...profile,key:this.configs.embeddingKey(space,profile.base,profile.id),revision:this.configs.read().revision}:this.configs.snapshot(undefined,'memory-organize');
     if(c.protocol!=='openai-compatible'||!c.key||!this.configs.isApproved(c.base))throw Error('Embedding unavailable');
     const url=new URL('embeddings',new EndpointPolicy().base(c.base));
-    return {url,key:c.key,provider:hash(JSON.stringify([c.id,url.href])),revision:c.revision};
+    return {id:c.id,base:c.base,url,key:c.key,provider:embeddingProvider(c.id,c.base),revision:c.revision};
   }
-  available(){
+  available(independent=false,space=''){
     try{
+      if(independent){
+        const row=this.configs.embeddingProfile(space);
+        if(!row||!this.configs.isApproved(row.base))return null;
+        const url=new URL('embeddings',new EndpointPolicy().base(row.base));
+        return {...row,host:url.host,provider:embeddingProvider(row.id,row.base)};
+      }
       if(!this.configs.device){
-        const {url,provider}=this.source();
-        return {provider,host:url.host};
+        const {id,base,url,provider}=this.source();
+        return {id,base,provider,host:url.host};
       }
       const state=this.configs.read();
       const id=Object.hasOwn(state.memoryModels??{},'organize')?state.memoryModels?.organize:state.activeId;
       const config=state.configs.find(c=>c.id===id);
       if(!config||config.protocol!=='openai-compatible'||!this.configs.isApproved(config.base))return null;
       const url=new URL('embeddings',new EndpointPolicy().base(config.base));
-      const provider=hash(JSON.stringify([id,url.href]));
-      return {provider,host:url.host};
+      const provider=embeddingProvider(config.id,config.base);
+      return {id:config.id,base:config.base,provider,host:url.host};
     }catch{return null}
   }
   encoder(config:EmbeddingSettings,allowed:()=>boolean,role?:string):Encoder{
     const {model,dimensions,provider}=config;
     return {version:'cloud:'+hash(JSON.stringify([provider,model,dimensions])),dimensions,
       encode:async(inputs,signal,_background,verify)=>{
-        const initial=this.source();
+        const initial=this.source(config.independent,config.space);
         const valid=()=>{
           try{
             verify?.();
-            const current=this.source();
+            const current=this.source(config.independent,config.space);
             return !signal.aborted&&allowed()&&initial.provider===provider&&current.provider===provider&&
               current.revision===initial.revision&&current.key===initial.key;
           }catch{return false}

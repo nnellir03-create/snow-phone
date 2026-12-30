@@ -35,7 +35,7 @@ export class ToolPanel{
       const session=randomUUID();
       if(this.sessions.size>=32)this.sessions.delete(this.sessions.keys().next().value!);
       this.sessions.set(session,{owner,role,...ref,message:row.id,tools,expires:Date.now()+300000,busy:false});
-      return {messages:list,session,tools:tools.definitions.map(({name,description,inputSchema})=>({
+      return {messages:list,session,usage:tools.usage(),tools:tools.definitions.map(({name,description,inputSchema})=>({
         name,description,parameters:inputSchema,write:tools.isWrite(name)}))};
     }
     const s=this.sessions.get(op.session);
@@ -50,7 +50,7 @@ export class ToolPanel{
     try{
       const result=await s.tools.use({callId:randomUUID(),name:op.name,arguments:op.args},signal??AbortSignal.timeout(30000),guard);
       guard();
-      return {result};
+      return {result,usage:s.tools.usage()};
     }finally{s.busy=false}
   }
 }

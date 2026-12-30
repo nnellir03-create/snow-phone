@@ -4,7 +4,7 @@ import {fail} from '../contracts.ts';
 import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import {decisive,hasTopic,topicKeys} from './midterm-match.ts';
 import {protectedAutomaticSource} from './source-window.ts';
-import {checkMaterials,materials,materialRows,receiptScope,saveMaterial} from './catalog.ts';
+import {editStamps,checkMaterials,materials,materialRows,receiptScope,saveMaterial} from './catalog.ts';
 import {applySpace,spaceId,spaceLinks} from './spaces.ts';
 import {hash} from './ob.ts';
 import type {Bucket} from './ob.ts';
@@ -20,11 +20,11 @@ export const relationTypes=['related','samePerson','before','causes','partOf','u
 export const proposedLink=z.strictObject({target:key,type:z.enum([...relationTypes,'conflict']),
   description:z.string().max(300).optional()});
 const relation={type:z.enum(relationTypes),weight:z.number().min(0).max(1),description:z.string().max(300)};
-const describe=z.strictObject({action:z.literal('describe'),bucket:key,details:detailsSchema});
-const connect=z.strictObject({action:z.literal('connect'),source:key,target:key,...relation});
-const change=z.strictObject({action:z.literal('changeEdge'),edge:key,reverse:z.boolean(),...relation});
-const unlink=z.strictObject({action:z.literal('disconnect'),edge:key});
-const restore=z.strictObject({action:z.literal('split'),bucket:key});
+const describe=z.strictObject({action:z.literal('describe'),expected:z.string().length(64).optional(),bucket:key,details:detailsSchema});
+const connect=z.strictObject({action:z.literal('connect'),expected:z.string().length(64).optional(),source:key,target:key,...relation});
+const change=z.strictObject({action:z.literal('changeEdge'),expected:z.string().length(64).optional(),edge:key,reverse:z.boolean(),...relation});
+const unlink=z.strictObject({action:z.literal('disconnect'),expected:z.string().length(64).optional(),edge:key});
+const restore=z.strictObject({action:z.literal('split'),expected:z.string().length(64).optional(),bucket:key});
 export const factActions=[describe,connect,change,unlink,restore] as const;
 type Edit=z.infer<typeof factActions[number]>;
 type Details=z.infer<typeof detailsSchema>;
@@ -222,6 +222,9 @@ function putLink(w:MemoryWriter,role:string,from:Bucket,to:Bucket,edge:Relation,
   w.db.prepare('INSERT INTO memory_edges VALUES(?,?,?,?,?,?,?,?,?,?,?)')
     .run(role,id,from.id,to.id,edge.type,edge.weight,edge.description,w.digest(role,from),w.digest(role,to),origin,Date.now());
 }
+export function factStamp(w:MemoryWriter,role:string,stamps=editStamps(w,role,materials(w,role))){
+  return hash(JSON.stringify([spaceId(w,role),[...stamps].sort(([a],[b])=>a.localeCompare(b))]));
+}
 export function editFacts(w:MemoryWriter,role:string,raw:Bucket[],op:Edit){
   const p=w.permissions(role);
   if(!p.read||!p.value.retrieve)return fail(403,'memory_search_disabled');
@@ -229,6 +232,7 @@ export function editFacts(w:MemoryWriter,role:string,raw:Bucket[],op:Edit){
     const space=spaceId(w,role),all=materials(w,role);
     const visible=new Set(factRows(w,role,materialRows(all,false,false)).map(r=>r.id));
     return w.repo.transaction(()=>{
+      if(op.expected!==undefined&&op.expected!==factStamp(w,role))return fail(409,'memory_stale');
       if(op.action==='describe'){
         const m=all.find(m=>m.id===op.bucket&&visible.has(m.id));
         if(!m)return fail(404,'memory_missing');
@@ -292,7 +296,7 @@ export function groupSources<T extends Record<string,unknown>>(sources:T[]){
   return groups;
 }
 
-export function factView(w:MemoryWriter,role:string,raw:Bucket[],checks?:SnapshotEvidence){
+export function factView(w:MemoryWriter,role:string,raw:Bucket[],checks?:SnapshotEvidence,stamps?:Map<string,string>){
   const p=w.permissions(role);
   if(!p.read||!p.value.retrieve)return;
   const rows=factRows(w,role,raw,true,checks),past=checks?.past??retired(w,role),meta=detailsFor(w,role,rows);
@@ -313,7 +317,7 @@ export function factView(w:MemoryWriter,role:string,raw:Bucket[],checks?:Snapsho
     return {bucket:row.id,details:meta.get(row.id)??{},sentAt,created:row.created,credibility,evidence:Number(n),direct:Number(direct)};
   });
   const edges=edgesFor(w,role,rows).map(({id,source,target,type,weight,description,created})=>({id,source,target,type,weight,description,created}));
-  return {records,edges,versions:versionsFor(w,role,rows),retired:rows.map(r=>r.id).filter(id=>past.has(id))};
+  return {...w.account&&{stamp:factStamp(w,role,stamps)},records,edges,versions:versionsFor(w,role,rows),retired:rows.map(r=>r.id).filter(id=>past.has(id))};
 }
 
 // Rank only within a verified snapshot. A shared name is not an identity match.

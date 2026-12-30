@@ -1,3 +1,4 @@
+import {embeddingProvider} from '../memory/cloud.ts';
 import {runProbe,securityHeaders as headers} from '../b1/probe.ts';
 import {readFileSync} from 'node:fs';
 import {observeHttp,requestId} from '../runtime-log.ts';
@@ -14,6 +15,7 @@ import {callModel,DirectFailure,displayEndpoint,configBase,modelsTarget,target,l
 import {ConfigRepository,memoryRoutes,parametersSchema,protocolSchema} from './repository.ts';
 
 const pre='/api/v1/b2';
+const embeddingScope=z.strictObject({ref:z.strictObject({channel:z.uuid(),binding:z.uuid()}),slot:z.string().regex(/^[0-9a-f]{64}$/),revision:z.int().nonnegative()});
 const expectedRevision=z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const revision=z.strictObject({revision:expectedRevision});
 const base=z.string().trim().min(1).max(512);
@@ -29,6 +31,7 @@ export function createB2({port,bootstrap,repository,transport,approveAddress,cor
   port:number;bootstrap:string;repository:ConfigRepository;transport?:Transport;
   approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>;
   core?: {privateOrigin?:string;serverFactory: FastifyServerOptions['serverFactory'];tailnet?:TailnetAccess;businessProfiles?:boolean;
+    checkEmbedding?:(owner:string,scope:z.infer<typeof embeddingScope>)=>void;
     register(app:FastifyInstance,access:LocalAccess,headers:Record<string,string>):void};
 }){
   const app=Fastify({serverFactory:core?.serverFactory,logger:false,bodyLimit:8192,trustProxy:false,requestIdHeader:false,genReqId:requestId});
@@ -145,12 +148,31 @@ export function createB2({port,bootstrap,repository,transport,approveAddress,cor
       repository.updateActiveParameters(body.revision,body.parameters);
       return repository.read();
     });
+    app.post(pre+'/embedding/settings',async req=>{
+      const owner=access.authorize(req);
+      const body=parse(z.strictObject({...revision.shape,base,key:secret,approveUpstream:z.literal(true),scope:embeddingScope}),req.body);
+      if(!core.checkEmbedding)return fail(403,'memory_forbidden');
+      core.checkEmbedding(owner,body.scope);
+      const normalized=configBase(body.base,'openai-compatible').href;
+      if(body.key&&normalized.includes(body.key))return fail(422,'credential_in_metadata');
+      const validated=await validateNewUpstream(normalized,true);
+      core.checkEmbedding(owner,body.scope);
+      const id=repository.saveEmbedding(normalized,body.key,body.revision,validated,body.scope.slot);
+      return {id,provider:embeddingProvider(id,normalized),activeId:id,configs:[repository.embeddingProfile(body.scope.slot)],revision:repository.read().revision};
+    });
     app.post(pre+'/draft-models',async(req,reply)=>{
-      access.authorize(req);
-      const body=parse(z.strictObject({...revision.shape,base,protocol,key:secret,approveUpstream:z.literal(true).optional(),id:z.uuid().optional()}),req.body);
+      const owner=access.authorize(req);
+      const body=parse(z.strictObject({...revision.shape,base,protocol,embedding:embeddingScope.optional(),key:secret,approveUpstream:z.literal(true).optional(),id:z.uuid().optional()}),req.body);
+      if(body.embedding){
+        if(!core.checkEmbedding)return fail(403,'memory_forbidden');
+        core.checkEmbedding(owner,body.embedding);
+      }
       const normalized=configBase(body.base,body.protocol).href;
+      if(body.key&&normalized.includes(body.key))return fail(422,'credential_in_metadata');
       const validated=await validateNewUpstream(normalized,body.approveUpstream);
-      const key=repository.modelListKey(normalized,body.key,body.id,body.revision,body.protocol,validated);
+      if(body.embedding)core.checkEmbedding!(owner,body.embedding);
+      if(body.embedding&&body.protocol!=='openai-compatible')return fail(422,'invalid_local_request');
+      const key=repository.modelListKey(normalized,body.key??(body.embedding?repository.embeddingKey(body.embedding.slot,normalized,body.id):undefined),body.id,body.revision,body.protocol,validated);
       if(busy)return fail(429,'test_in_progress');
       busy=true;
       const controller=new AbortController();

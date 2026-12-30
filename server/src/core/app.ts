@@ -199,7 +199,11 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       httpPhonePage(source:string):string;
       handleLegacyRequest(req:IncomingMessage,res:ServerResponse):Promise<void>
     };
-  return createB2({...options,...chat,core:{privateOrigin:proxy?.origin,tailnet,businessProfiles:Boolean(businessProfiles),register(app,access,headers){
+  let embeddingMemory:MemoryService|undefined;
+  return createB2({...options,...chat,core:{checkEmbedding(owner,scope){
+    if(!embeddingMemory)return fail(403,'memory_forbidden');
+    embeddingMemory.checkEmbedding(owner,scope);
+  },privateOrigin:proxy?.origin,tailnet,businessProfiles:Boolean(businessProfiles),register(app,access,headers){
     // BEGIN IMMEDIATE excludes external writers. E3 flushes once on outer commit,
     // so each constructor still checks its own proof against the same pre-boot head.
     // Register hooks and invoke host callbacks only after the transaction commits.
@@ -365,6 +369,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     });
     if(businessProfiles)registerBusinessProfiles(app,access,businessProfiles,policy,bridge);
     if(managedClose)app.addHook('onClose',async()=>managedClose());
+    if(hasAccount)embeddingMemory=memory;
     memory?.register(app,access,hasAccount?{
       live:accountActive,registerScan:memoryScan,dispatch:memoryDispatch,
       organize:()=>{

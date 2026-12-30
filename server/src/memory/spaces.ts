@@ -10,7 +10,7 @@ import {spaceWeightsSchema} from './hybrid.ts';
 const scope=z.string().min(1).max(512);
 const policySchema=z.strictObject({
   interval:z.int().min(1).max(1440),rules:z.string().max(800),weights:spaceWeightsSchema,
-  embedding:z.strictObject({model:z.string().trim().min(1).max(160),dimensions:z.int().min(1).max(4096),provider:scope}).nullable().optional()
+  embedding:z.strictObject({model:z.string().trim().min(1).max(160),dimensions:z.int().min(1).max(4096),provider:scope,independent:z.literal(true).optional()}).nullable().optional()
 });
 export function spacePolicy(w:MemoryWriter,space:string){
   const row=w.db.prepare('SELECT revision,value FROM memory_space_policy WHERE space=?').get(space);
@@ -45,7 +45,7 @@ export const spaceActions=[
   z.strictObject({action:z.literal('spaceBind'),expected:scope.optional(),expectedActive:z.uuid().optional(),card:z.literal(true).optional(),target:z.union([z.literal('private'),z.literal('follow'),z.uuid()])}),
   z.strictObject({action:z.literal('spaceProfile'),space:scope,revision:z.int().nonnegative(),
     markdown:z.string().max(12000),automatic:z.boolean(),locked:z.boolean()}),
-  z.strictObject({action:z.literal('spaceLink'),space:scope,source:scope,target:scope,remove:z.boolean(),type:z.string().trim().min(1).max(60).optional(),
+  z.strictObject({action:z.literal('spaceLink'),expected:z.string().length(64).optional(),space:scope,source:scope,target:scope,remove:z.boolean(),reverse:z.boolean().optional(),type:z.string().trim().min(1).max(60).optional(),
     weight:z.number().min(0).max(1).optional(),description:z.string().max(500).optional()})
 ] as const;
 
@@ -215,16 +215,24 @@ export function applySpace(w:MemoryWriter,role:string,op:z.infer<typeof spaceAct
   if(op.action==='spaceLink'){
     if(db.prepare('SELECT id FROM memory_entities WHERE space=? AND id IN (?,?)').all(op.space,op.source,op.target).length!==2)
       return fail(404,'memory_missing');
+    if(op.reverse){
+      if(!op.expected||op.remove||!op.type||op.weight===undefined||op.description===undefined)
+        return fail(400,'invalid_request');
+      if(db.prepare('SELECT 1 FROM memory_relations WHERE source=? AND target=?').get(op.target,op.source)||
+        !db.prepare('DELETE FROM memory_relations WHERE source=? AND target=?').run(op.source,op.target).changes)
+        return fail(409,'memory_stale');
+    }
+    const [from,to]=op.reverse?[op.target,op.source]:[op.source,op.target];
     if(op.remove)db.prepare('DELETE FROM memory_relations WHERE source=? AND target=?').run(op.source,op.target);
     else{
       if(db.prepare(`SELECT id FROM memory_entities WHERE space=? AND id IN (?,?) AND json_extract(value,'$.authorized')=1
         AND NOT json_extract(value,'$.archived') AND NOT coalesce(json_extract(value,'$.hidden'),0)
         AND NOT coalesce(json_extract(value,'$.quote'),0)`).all(op.space,op.source,op.target).length!==2)
         return fail(403,'memory_forbidden');
-      db.prepare('INSERT OR IGNORE INTO memory_relations VALUES(?,?,?)').run(op.source,op.target,owner);
+      db.prepare('INSERT OR IGNORE INTO memory_relations VALUES(?,?,?)').run(from,to,owner);
       if(op.type||op.weight!==undefined||op.description!==undefined)
         db.prepare('INSERT OR REPLACE INTO memory_space_edges VALUES(?,?,?,?,?,?)')
-          .run(op.source,op.target,owner,op.type??'related',op.weight??1,op.description??'');
+          .run(from,to,owner,op.type??'related',op.weight??1,op.description??'');
     }
     return;
   }
@@ -256,13 +264,23 @@ export function vectorStore(w:MemoryWriter){
       AND json_extract(value,'$.authorized') AND NOT json_extract(value,'$.archived')`).get(m.id,m.space,m.version))return;
     return m;
   };
+  function stored(role:string,row:Bucket):{vector:Float32Array;key:string}|undefined{
+    const m=allowed(role,row);
+    if(!m)return;
+    const record=w.db.prepare('SELECT vector,fingerprint FROM memory_vectors WHERE entity=? AND ordinal=? AND role_id IS ?')
+      .get(m.id,m.chunkIndex??-1,spaceOwner(m.space!,role));
+    if(!record||typeof record.vector!=='string'||record.vector.length>21848)return;
+    const bytes=Buffer.from(record.vector,'base64');
+    if(!bytes.length||bytes.length%4||bytes.length>16384||bytes.toString('base64')!==record.vector)return;
+    const vector=new Float32Array(Uint8Array.from(bytes).buffer);
+    if(!vector.every(Number.isFinite)||Math.abs(Math.hypot(...vector)-1)>0.001)return;
+    return {vector,key:String(record.fingerprint)};
+  }
   return {
+    stored,
     load(role:string,row:Bucket,key:string){
-      const m=allowed(role,row);
-      if(!m)return;
-      const bytes=w.db.prepare('SELECT vector FROM memory_vectors WHERE entity=? AND ordinal=? AND fingerprint=?')
-        .get(m.id,m.chunkIndex??-1,key)?.vector;
-      if(typeof bytes==='string')return new Float32Array(Uint8Array.from(Buffer.from(bytes,'base64')).buffer);
+      const record=stored(role,row);
+      return record?.key===key?record.vector:undefined;
     },
     save(role:string,row:Bucket,key:string,vector:Float32Array){
       const m=allowed(role,row);

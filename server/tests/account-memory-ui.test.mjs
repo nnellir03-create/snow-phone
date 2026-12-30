@@ -42,8 +42,10 @@ test('account memory uses scoped space operations, persists notes and never offe
   await page.mouse.up();
   await page.locator('[data-mem="dock:catalog"][aria-current=page]').waitFor();
   await fit();
-  await page.locator('[data-mem=noteForm]').waitFor();
-  await click('noteForm');
+  await page.locator('[data-mem=documents]').waitFor();
+  await click('dock:library');
+  await page.locator('[data-mem=addMenu]').waitFor();
+  await click('addMenu');await click('noteForm');
   await page.fill('[data-fact=title]','Snow route');
   await page.fill('[data-fact=content]','North coast');
   await click('catWrite');
@@ -55,6 +57,7 @@ test('account memory uses scoped space operations, persists notes and never offe
   assert.equal(await page.locator('[data-mem-field=pin],[data-mem-field=anchor],[data-mem-field=forget]').count(),0);
   await back();await click('filters');
   assert.equal(await page.locator('[data-mem="mode:1"],[data-mem="mode:2"]').count(),0);
+  await click('glassClose');
   await click('spaceGraph');
   await page.locator('.mem-map [data-node]').first().waitFor();
   await fit();
@@ -63,8 +66,8 @@ test('account memory uses scoped space operations, persists notes and never offe
   await page.locator('[data-mem^="detail:"]').filter({hasText:'Snow route'}).tap();
   await click('archive');
   await page.locator('[data-mem-query]').waitFor();
-  await click('dock:catalog');
-  await click('catSwitch');
+  await click('glassDirectory');
+  await click('archiveView');await click('batchView');
   await page.locator('[data-select-entry]').first().check();
   await click('catArchive');
   await page.waitForFunction(()=>!document.querySelector('[data-select-entry]'));
@@ -102,7 +105,7 @@ test('Round4 account gateway revalidates revisions and drops a previous role’s
   };
   await page.goto(origin,{waitUntil:'networkidle'});
   await page.tap('#dock [data-go=messages]');await open('a');
-  await click('dock:catalog');await click('noteForm');
+  await click('library');await click('addMenu');await click('noteForm');
   await page.fill('[data-fact=title]','Role A only');
   await page.fill('[data-fact=content]','First revision');await click('catWrite');
   await page.getByText('Role A only',{exact:true}).first().waitFor();

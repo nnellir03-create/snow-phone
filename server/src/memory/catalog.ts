@@ -1,7 +1,7 @@
 import {historyPlan,historyTarget} from './schema.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {createHash,randomUUID} from 'node:crypto';
-import {sharedSpace,spaceId,spaceOwner} from './spaces.ts';
+import {sharedSpace,spaceId,spaceOwner,spaceLinks} from './spaces.ts';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {factRows,groupSources,type SnapshotEvidence} from './facts.ts';
@@ -18,22 +18,27 @@ export const labels={folder:z.string().max(256),tags:z.array(z.string().min(1).m
 const note={space:z.string().optional(),title,content:z.string().min(1).max(16000).refine(s=>!!s.trim()),category,...labels};
 const document={space:z.string().optional(),title,content:z.string().min(1).refine(s=>!!s.trim()&&Buffer.byteLength(JSON.stringify(s))<=96*1024),...labels};
 const revision={id:key,version:z.int().positive()};
+const stamp=z.string().length(64);
+const selected=z.strictObject({id:key,stamp});
 export const catalogActions=[
+  z.strictObject({action:z.literal('mergeNotes'),...note,space:key,request:z.uuid(),sources:z.array(selected).min(2).max(100)}),
+  z.strictObject({action:z.literal('undoMerge'),space:key,id:key,stamp}),
   z.strictObject({action:z.literal('writeNote'),request:z.uuid(),...note}),
-  z.strictObject({action:z.literal('reviseNote'),...revision,...note}),
-  z.strictObject({action:z.literal('label'),ids,folder:labels.folder.optional(),tags:labels.tags.optional()})
+  z.strictObject({action:z.literal('reviseNote'),expected:stamp.optional(),...revision,...note}),
+  z.strictObject({action:z.literal('label'),ids,space:key.optional(),stamps:z.array(stamp).max(100).optional(),folder:labels.folder.optional(),tags:labels.tags.optional()})
     .refine(op=>op.folder!==undefined||op.tags!==undefined),
   z.strictObject({action:z.literal('archiveBatch'),ids,archived:z.boolean(),space:key.optional(),versions:z.array(z.int().positive()).max(100).optional()}),
   z.strictObject({action:z.literal('lockProfile'),bucket:key,locked:z.boolean()}),
   z.strictObject({action:z.literal('attachDocument'),request:z.uuid(),...document,authorized:z.literal(true)}),
   z.strictObject({action:z.literal('replaceDocument'),...revision,...document,authorized:z.literal(true)}),
-  z.strictObject({action:z.literal('readDocument'),...revision}),
+  z.strictObject({action:z.literal('readDocument'),manage:z.literal(true).optional(),...revision}),
   z.strictObject({action:z.literal('editChunk'),...revision,index:z.int().nonnegative(),content:document.content}),
   z.strictObject({action:z.literal('documentAccess'),...revision,authorized:z.boolean()}),
   z.strictObject({action:z.literal('removeDocument'),...revision,confirm:z.literal(true)})
 ] as const;
 type CatalogOp=z.infer<typeof catalogActions[number]>;
 export type Material={
+  manualMerge?:{role:string;sources:{id:string;stamp:string}[];createdStamp:string};
   identity?:{entity:string;aliases:string[]};
   details?:z.infer<typeof import('./facts.ts').detailsSchema>;locked?:boolean;quote?:boolean;quoteJob?:string;noteRequest?:string;history?:boolean;historyJob?:string;anchor?:boolean;pinned?:boolean;credibility?:number;extracted?:boolean;space?:string;chunks?:{paragraph:number;start:number;end:number;chunkIndex:number}[];
   id:string;kind:'written'|'imported'|'document';title:string;content:string;domain:string;importance:number;
@@ -325,12 +330,67 @@ export function documentInfo(m:Material,meta:Catalog){
   return {id:m.id,...m.space&&{space:m.space},title:m.title,version:m.version,authorized:m.authorized,updated:m.updated,
     parts:m.authorized?passages(m.content).length:0,...meta.get(m.id)};
 }
+// Only compare the selected records and their incident edges. Unrelated edits do not block a save.
+export function editStamps(w:MemoryWriter,role:string,all:Material[],meta=catalog(w,role)){
+  const links=new Map<string,string[]>();
+  for(const edge of spaceLinks(w,spaceId(w,role)))for(const id of [edge.source,edge.target]){
+    const list=links.get(id)??[];list.push(JSON.stringify(edge));links.set(id,list);
+  }
+  return new Map(all.map(m=>{
+    const {manualMerge,chunks,...value}=m;
+    return [m.id,createHash('sha256').update(JSON.stringify([role,value,meta.get(m.id),links.get(m.id)?.sort()])).digest('hex')];
+  }));
+}
+
 export function applyCatalog(w:MemoryWriter,role:string,rows:Bucket[],op:Exclude<CatalogOp,{action:'archiveBatch'}>,
     domains:readonly string[],invalidateReviews:(versions:string[])=>void){
   if('space' in op&&op.space!==undefined&&op.space!==spaceId(w,role))return fail(409,'memory_stale');
   const all=materials(w,role);
   const meta=catalog(w,role);
+  if(op.action==='mergeNotes'||op.action==='undoMerge'){
+    const policy=w.permissions(role);
+    if(!w.account||!policy.read||!policy.value.retrieve)return fail(403,'memory_forbidden');
+    return w.repo.transaction(()=>{
+      const pool=materials(w,role),byId=new Map(pool.map(m=>[m.id,m])),current=editStamps(w,role,pool);
+      const now=Date.now();
+      const archive=(m:Material,archived:boolean)=>{
+        invalidateReviews([m.content]);
+        saveMaterial(w,role,{...m,archived,updated:now,version:m.version+1});
+      };
+      if(op.action==='undoMerge'){
+        const result=byId.get(op.id),plan=result?.manualMerge;
+        if(!result||!plan||plan.role!==role||result.archived||result.locked||plan.createdStamp!==op.stamp||
+          current.get(op.id)!==op.stamp||plan.sources.some(x=>current.get(x.id)!==x.stamp||!byId.get(x.id)?.archived))
+          return fail(409,'memory_stale');
+        for(const x of plan.sources)archive(byId.get(x.id)!,false);
+        archive(result,true);
+        return;
+      }
+      const id='material-'+op.request;
+      if(new Set(op.sources.map(x=>x.id)).size!==op.sources.length||w.db.prepare('SELECT 1 FROM memory_entities WHERE id=?').get(id))
+        return fail(409,'memory_stale');
+      for(const x of op.sources){
+        const m=byId.get(x.id);
+        if(!m||current.get(x.id)!==x.stamp||m.archived)return fail(409,'memory_stale');
+        if(m.kind!=='written'||!m.authorized||m.locked||w.filteredDomain(materialRows([m],true)[0])||m.quote||m.history||m.extracted||m.manualMerge||
+          ['fiction','inference'].includes(m.domain)||w.db.prepare('SELECT 1 FROM memory_write_records WHERE bucket=?').get(x.id))
+          return fail(403,'memory_forbidden');
+      }
+      for(const x of op.sources)archive(byId.get(x.id)!,true);
+      const merged:Material={id,space:op.space,kind:'written',title:op.title,content:op.content,created:now,updated:now,
+        archived:false,version:1,authorized:true,domain:domains[op.category-1],importance:6};
+      invalidateReviews([op.content]);
+      saveMaterial(w,role,merged);setLabel(w,role,id,op);
+      const after=editStamps(w,role,materials(w,role));
+      merged.manualMerge={role,createdStamp:after.get(id)!,sources:op.sources.map(x=>({id:x.id,stamp:after.get(x.id)!}))};
+      saveMaterial(w,role,merged);
+    });
+  }
   if(op.action==='label'){
+    if(w.account&&op.stamps){
+      const stamps=editStamps(w,role,all,meta);
+      if(!op.space||op.stamps.length!==op.ids.length||op.ids.some((id,i)=>stamps.get(id)!==op.stamps![i]))return fail(409,'memory_stale');
+    }
     for(const id of op.ids){
       if(!rows.some(r=>r.id===id&&w.clearance(role,r)==='native')&&!all.some(m=>m.id===id&&(m.kind!=='imported'||m.authorized)))return fail(404,'memory_missing');
     }
@@ -371,10 +431,15 @@ export function applyCatalog(w:MemoryWriter,role:string,rows:Bucket[],op:Exclude
   if(!current||current.version!==op.version)return fail(409,'memory_stale');
   const updated={...current,updated:now,version:current.version+1};
   if(op.action==='reviseNote'){
+    if(w.account&&op.expected!==undefined&&op.expected!==editStamps(w,role,all,meta).get(op.id))return fail(409,'memory_stale');
     if(current.kind!=='written')return fail(403,'memory_forbidden');
     return put({...updated,extracted:false,identity:undefined,title:op.title,content:op.content,domain:domains[op.category-1]},op);
   }
   if(current.kind!=='document')return fail(403,'memory_forbidden');
+  if(op.action==='readDocument'&&w.account&&!op.manage){
+    const {read,value}=w.permissions(role);
+    if(!read||!value.retrieve||!current.authorized||current.archived||current.hidden)return fail(403,'memory_forbidden');
+  }
   if(op.action==='readDocument')return {...documentInfo(current,meta),content:current.content,
     ranges:current.authorized?passages(current.content):[]};
   if(op.action==='editChunk'){
