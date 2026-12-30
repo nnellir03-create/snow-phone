@@ -244,6 +244,7 @@ test('contact rows omit private profile prose and chat rows retain previews',asy
 test('favorite gives immediate feedback and reads back social data without the full chat',async t=>{
   const page=await fixture(t),paths=[];
   page.on('request',r=>{if(r.method()==='GET')paths.push(new URL(r.url()).pathname)});
+  const social=page.waitForRequest(r=>r.method()==='GET'&&new URL(r.url()).pathname.endsWith('/social'));
   const busy=await page.evaluate(()=>{
     const f=fixture;
     f.go('chat','a');
@@ -253,6 +254,7 @@ test('favorite gives immediate feedback and reads back social data without the f
     return button.disabled;
   });
   await page.locator('.message-dialog').waitFor({state:'detached'});
+  await social;
   assert.deepEqual([busy,paths.some(p=>p.endsWith('/social')),paths.some(p=>p.endsWith('/messages'))],[true,true,false]);
   await page.reload({waitUntil:'networkidle'});
   assert.equal(await page.evaluate(()=>Object.keys(fixture.state.couples.a.keepsakes).length),1);

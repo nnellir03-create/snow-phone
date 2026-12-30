@@ -848,6 +848,7 @@ body .book-chat{background:color-mix(in srgb,var(--book-paper,#fff) calc(var(--f
 }
 .turn-memory-dialog [data-turn-memory]{padding:10px 0 12px}
 .turn-memory-dialog [data-turn-memory] p{margin:5px 0 0}
+.turn-memory-dialog .turn-contribution{font-size:12px;line-height:1.5;margin-top:4px;font-variant-numeric:tabular-nums}
 .turn-memory-dialog [data-turn-memory]+:is(article,details){border-top:1px solid rgb(76 76 87 / .14)}
 .turn-memory-dialog .message-status{margin:12px 0 16px;text-align:center;color:var(--ink)}
 .message-dialog .turn-memory-panel .turn-recall-details{font-size:13px;line-height:1.5;white-space:normal}

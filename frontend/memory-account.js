@@ -62,11 +62,15 @@ function createAccountMemory({glass,who,accessLost,view,esc,tr,btn,group,row,sta
     }
   }
   const message=p=>p.working?status(tr('处理中…','Working…')):p.error?status(p.error):p.notice?status(p.notice):'';
-  const toolName=k=>tr(({recall_character_memory:'查询记忆',move_memory:'移动目录',link_memories:'建立关系',update_memory_link:'修改关系',delete_memory_link:'删除关系',update_user_profile:'修改档案',delete_memory:'归档记忆',get_memory_by_title:'按标题查找',query_memory_links:'查询关系',remember_character_memory:'写入记忆',update_character_memory:'更正记忆'})[k]||'记忆操作',k.replaceAll('_',' '));
+  const toolName=k=>tr(({link_duplicates:'标记重复提取',merge_duplicates:'合并重复记忆',recall_character_memory:'查询记忆',move_memory:'移动目录',link_memories:'建立关系',update_memory_link:'修改关系',delete_memory_link:'删除关系',update_user_profile:'修改档案',delete_memory:'归档记忆',get_memory_by_title:'按标题查找',query_memory_links:'查询关系',remember_character_memory:'写入记忆',update_character_memory:'更正记忆'})[k]||'记忆操作',k.replaceAll('_',' '));
   const paramName=k=>tr(({folderPath:'目录路径',startTime:'开始时间',endTime:'结束时间',chunkIndex:'分块序号',chunkRange:'分块范围',linkType:'关系类型',snapshotId:'翻页凭据',query:'查询词',limit:'数量上限',entity_ref:'条目临时引用',source_ref:'起点临时引用',target_ref:'终点临时引用',source_title:'起点标题',target_title:'终点标题',target_folder_path:'目标目录',folder_path:'目录',title:'标题',link_type:'关系类型',new_link_type:'新关系类型',weight:'权重',description:'关系说明',markdown:'档案正文',content:'正文',tags:'标签',category:'类别',direction:'方向',entity_title:'条目标题',cursor:'翻页位置',reason:'原因',include_links:'包含关联',threshold:'阈值',offset:'起始位置',mode:'模式',depth:'深度',page_size:'每页条数',memory_title:'记忆标题',new_content:'更新正文',new_title:'新标题'})[k]||'可选条件',k.replaceAll('_',' '));
   function changePreview({name,detail:{endpoints,edge,profile,args}}){
     const root=tr('根目录','Root folder');
     const nodes=endpoints.map(m=>raw(m.title)+' · v'+m.version+' · '+raw(m.folder||root)).join('<br>↓<br>');
+    if(name==='link_duplicates')return '<p>'+nodes+'</p>'+row(tr('相同正文','Identical content'),raw(args.content))+
+      status(tr('确认后标记重复关系，两条记忆和各自的原文来源都会保留。','Mark these as duplicates and retain both records and their original sources.'));
+    if(name==='merge_duplicates')return '<p>'+nodes+'</p>'+row(tr('保留标题','Keep title'),raw(args.title))+
+      row(tr('相同正文','Identical content'),raw(args.content))+status(tr('确认后将归档两条原文。可在新记忆中撤销合并。','Approval archives both originals. Undo the merge from the new note.'));
     const relation=e=>raw([e.type,e.weight,e.description].filter(x=>x!==undefined&&x!=='').join(' · '));
     return '<p>'+nodes+'</p>'+(name==='move_memory'?row(tr('移至','Move to'),raw(args.target_folder_path||root)):
       name==='delete_memory'?status(tr('归档后可在已归档中恢复。','You can restore this item from the archive.')):

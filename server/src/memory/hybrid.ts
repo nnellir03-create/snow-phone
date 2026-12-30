@@ -157,9 +157,10 @@ export class LocalIndex{
     if(this.store&&!this.closed&&rows.some(r=>r.material?.space)){
       const keys=encoder?rows.map(r=>this.key(encoder,r)):[];
       if(encoder)index??=this.prepare(role,keys);
+      const records=this.store.batch(role,rows,index);
       for(const [i,row] of rows.entries()){
         if(!row.material?.space)continue;
-        const saved:ReturnType<typeof this.store.stored>=this.store.stored(role,row);
+        const saved=records.get(i);
         const current=encoder&&saved&&saved.key===keys[i]&&saved.vector.length===encoder.dimensions;
         if(current)index!.set(keys[i],saved.vector);
         else if(encoder)index!.delete(keys[i]);

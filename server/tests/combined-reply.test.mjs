@@ -149,7 +149,7 @@ test('A single authorized media choice needs no emoji permission or discovery',a
 test('Only a validated reply can suggest a review category, with no model-authored memory or extra request',async t=>{
   const suggested=[];
   const memory={prepare:()=> 'a',current:()=> 'a',recall:async()=>()=>{},
-    openTools:()=>({definitions:[],verify(){},available:()=>[],has:()=>false,canCorrect:()=>false,
+    openTools:()=>({definitions:[],verify(){},sent(){},available:()=>[],has:()=>false,canCorrect:()=>false,
       canSuggest:()=>true,suggest:category=>suggested.push(category)})};
   const args={...prompt,memoryCandidate:'preference'};
   const {end,packets}=await turn(t,'openai-compatible',args,{memory,text:'我喜欢清茶。'});

@@ -14,8 +14,18 @@ const policySchema=z.strictObject({
 });
 export function spacePolicy(w:MemoryWriter,space:string){
   const row=w.db.prepare('SELECT revision,value FROM memory_space_policy WHERE space=?').get(space);
-  const value=policySchema.parse(row?JSON.parse(String(row.value)):{interval:5,rules:'',weights:spaceDefaults});
+  const value=policySchema.parse({weights:spaceDefaults,...(row?JSON.parse(String(row.value)):{interval:5,rules:''})});
   return {...value,revision:Number(row?.revision??0)};
+}
+// Stored weights, including a zero, are authoritative. Only automatic chat
+// gets a semantic default. Manual ranking and organizer behavior do not change.
+function savedWeights(w:MemoryWriter,space:string){
+  return !!w.db.prepare("SELECT 1 FROM memory_space_policy WHERE space=? AND json_type(value,'$.weights')='object'").get(space);
+}
+export function automaticWeights(w:MemoryWriter,role:string){
+  const shared=sharedSpace(w,role);
+  const weights=shared&&!savedWeights(w,shared)?undefined:w.permissions(role).value.hybrid;
+  return weights??{...spaceDefaults,semantic:10};
 }
 // Both the role lookup and its inverse use the same effective binding.
 // No binding row means the role owns a private space, even before its first write.
@@ -207,8 +217,10 @@ export function applySpace(w:MemoryWriter,role:string,op:z.infer<typeof spaceAct
     if(op.revision!==revision)return fail(409,'memory_stale');
     const {action,space,revision:expected,...changes}=op;
     const next=policySchema.parse({...prior,...changes});
+    // Saving a schedule or an embedding endpoint does not express a ranking choice.
+    const stored=changes.weights||savedWeights(w,space)?next:{...next,weights:undefined};
     db.prepare('INSERT OR REPLACE INTO memory_space_policy VALUES(?,?,?,?)')
-      .run(space,owner,expected+1,JSON.stringify(next));
+      .run(space,owner,expected+1,JSON.stringify(stored));
     if(next.interval!==prior.interval)spaceClock(w,space).advance(Date.now());
     return;
   }
@@ -269,15 +281,42 @@ export function vectorStore(w:MemoryWriter){
     if(!m)return;
     const record=w.db.prepare('SELECT vector,fingerprint FROM memory_vectors WHERE entity=? AND ordinal=? AND role_id IS ?')
       .get(m.id,m.chunkIndex??-1,spaceOwner(m.space!,role));
+    return decode(record as {vector:unknown;fingerprint:unknown}|undefined);
+  }
+  const encoded=new WeakMap<Float32Array,string>();
+  function decode(record:{vector:unknown;fingerprint:unknown}|undefined,prior?:Float32Array){
     if(!record||typeof record.vector!=='string'||record.vector.length>21848)return;
+    if(prior&&encoded.get(prior)===record.vector)return {vector:prior,key:String(record.fingerprint)};
     const bytes=Buffer.from(record.vector,'base64');
     if(!bytes.length||bytes.length%4||bytes.length>16384||bytes.toString('base64')!==record.vector)return;
     const vector=new Float32Array(Uint8Array.from(bytes).buffer);
     if(!vector.every(Number.isFinite)||Math.abs(Math.hypot(...vector)-1)>0.001)return;
+    encoded.set(vector,record.vector);
     return {vector,key:String(record.fingerprint)};
   }
   return {
     stored,
+    // Keep the authorization join and vector read in the same SQLite snapshot.
+    // This path never populates missing vectors or submits a passage.
+    batch(role:string,rows:Bucket[],index?:Map<string,Float32Array>){
+      const space=spaceId(w,role);
+      const refs=rows.flatMap((row,i)=>{
+        const m=row.material;
+        return m?.space===space?[[i,m.id,m.chunkIndex??-1,m.version]]:[];
+      });
+      const records=new Map<number,NonNullable<ReturnType<typeof decode>>>();
+      const query=w.db.prepare(`SELECT j.value ->> 0 AS pos,v.vector,v.fingerprint FROM json_each(?) j
+        CROSS JOIN memory_vectors v ON v.entity=(j.value ->> 1) AND v.ordinal=(j.value ->> 2)
+        CROSS JOIN memory_entities e ON e.id=v.entity AND e.space=? AND (e.role_id IS NULL OR e.role_id=?)
+        WHERE v.role_id IS ? AND json_extract(e.value,'$.version')=(j.value ->> 3)
+          AND NOT coalesce(json_extract(e.value,'$.hidden'),0)
+          AND json_extract(e.value,'$.authorized') AND NOT json_extract(e.value,'$.archived')`);
+      for(const row of query.iterate(JSON.stringify(refs),space,role,spaceOwner(space,role))){
+        const record=decode({vector:row.vector,fingerprint:row.fingerprint},index?.get(String(row.fingerprint)));
+        if(record)records.set(Number(row.pos),record);
+      }
+      return records;
+    },
     load(role:string,row:Bucket,key:string){
       const record=stored(role,row);
       return record?.key===key?record.vector:undefined;

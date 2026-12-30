@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {memoryFixture,extractClaim} from './memory-15-fixture.mjs';
-import {materials,storeSharedExtraction,saveMaterial} from '../dist/memory/catalog.js';
+import {materials,saveMaterial} from '../dist/memory/catalog.js';
 import {factRows,detailsFor,persistProposal} from '../dist/memory/facts.js';
 
 function setup(t,produce){
@@ -11,9 +11,14 @@ function setup(t,produce){
   }}});
   f.configure({organize:true,read:true,retrieve:true,structure:true,write:true,review:false});
   const live=()=>materials(f.writer,'A').filter(m=>m.authorized&&!m.archived&&!m.hidden);
-  const seed=(content,identity)=>{const {id}=storeSharedExtraction(f.writer,'A','private:A',
-    {title:'Cedar',content,importance:6,domain:'event'},[],identity);
-    return live().find(m=>m.id===id)};
+  const seed=async(content,identity)=>{
+    const message=f.add(content);
+    const {id}=await f.writer.rememberFromChat('A',message,message,{title:'Cedar',content,domain:'event'},()=>{});
+    const stored=live().find(m=>m.id===id);
+    assert.ok(stored);
+    if(identity)saveMaterial(f.writer,'A',{...stored,identity});
+    return live().find(m=>m.id===id);
+  };
   return {...f,live,seed,
     revoke:id=>f.db.prepare("UPDATE messages SET revision=revision+1,payload=json_set(payload,'$.revoked',1) WHERE id=?").run(id)};
 }
@@ -72,7 +77,7 @@ test('Account updates bind a prior alias, require approval and retain the earlie
     assert.deepEqual(scope.related[0].details.aliases,['Pine']);
     return [entry(m,{update:scope.related[0].reference})];
   });
-  const old=f.seed('Cedar train schedule for Monday',{entity:'Cedar',aliases:['Pine']});
+  const old=await f.seed('Cedar train schedule for Monday',{entity:'Cedar',aliases:['Pine']});
   f.add('Pine train schedule changed to Sunday');
   const review=(await extractClaim(f)).logs.find(l=>l.type==='review');
   assert.equal(review.review[0].update,old.id);
@@ -87,7 +92,7 @@ test('Account updates bind a prior alias, require approval and retain the earlie
 });
 test('Unlisted merge references cannot change the library',async t=>{
   const f=setup(t,([m])=>[entry(m,{merge:['prior1','prior2']})]);
-  f.seed('Cedar train schedule');
+  await f.seed('Cedar train schedule');
   f.add('Cedar train schedule changed to Sunday');
   await assert.rejects(extractClaim(f),/memory_stale/);
   assert.equal(f.live().length,1);
@@ -98,8 +103,8 @@ for(const action of ['approve','reject','changed','locked'])test('Multi-record e
     assert.equal(scope.related.length,2);
     return [entry(m,{merge:scope.related.map(r=>r.reference),details:{entity:'Cedar'}})];
   });
-  const first=f.seed('Cedar train departure time');
-  const second=f.seed('Cedar train schedule');
+  const first=await f.seed('Cedar train departure time');
+  const second=await f.seed('Cedar train schedule');
   f.add('Cedar train departure time and schedule moved to Sunday');
   const response=await extractClaim(f);
   const review=response.logs.find(l=>l.type==='review');

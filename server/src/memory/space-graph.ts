@@ -1,4 +1,5 @@
 import {fail} from '../contracts.ts';
+import {currentMemories} from './automatic.ts';
 import {z} from 'zod';
 import {materialRows,saveMaterial,setLabel,storeSharedExtraction,type Material} from './catalog.ts';
 import type {Prior,Proposed} from './facts.ts';
@@ -123,14 +124,19 @@ function aliasEvidence(evidence:string[],canonical:string[],alias:string){
   return complete&&matched;
 }
 
-function nodes(w:MemoryWriter,role:string,space:string){
+function nodes(w:MemoryWriter,role:string,space:string,uncommitted:readonly string[]=[]){
   const {read,value}=w.permissions(role);
   if(!read||!value.retrieve||value.structure===false||!w.account||spaceId(w,role)!==space)return invalid();
   const rows=w.db.prepare(`SELECT id,json_remove(value,'$.anchor','$.pinned') AS value,tags,folder FROM memory_entities WHERE space=? AND kind='written'
     AND json_extract(value,'$.extracted')=1 AND json_extract(value,'$.authorized')=1
     AND json_extract(value,'$.archived')=0 AND NOT coalesce(json_extract(value,'$.hidden'),0)`).all(space);
-  return rows.map((r):Node=>({...JSON.parse(String(r.value)),id:String(r.id),kind:'written',space,
+  const records=rows.map((r):Node=>({...JSON.parse(String(r.value)),id:String(r.id),kind:'written',space,
     tags:JSON.parse(String(r.tags)),folder:String(r.folder)})).filter(m=>!memoryPrivacyBoundary(m.content)&&!w.filteredDomain({domain:[m.domain]}));
+  // The same proof is required for an excerpt, a follow-up lookup and
+  // a reviewed edit. Only earlier creations in this very write transaction
+  // can be referenced by an alias before their receipts have been inserted.
+  const current=new Set(currentMemories(w,role,materialRows(records)).map(r=>r.id));
+  return records.filter(n=>current.has(n.id)||uncommitted.includes(n.id));
 }
 
 // Resolve both endpoints against one authorized snapshot. A batch position may
@@ -199,23 +205,27 @@ export function graphContext(w:MemoryWriter,role:string,space:string,messages:Ev
   const counts=new Map<string,number>();
   for(const n of pool)counts.set(normal(n.title),(counts.get(normal(n.title))??0)+1);
   const related:Prior[]=[],refs=new Map<string,Node>();
-  function rank(semantic:SemanticHit[]=[]){
-    related.length=0;
-    refs.clear();
-    const byId=new Map(pool.map(node=>[node.id,node]));
-    const candidates=materialRows(pool).map(r=>({...r,tags:byId.get(r.id)!.tags}));
-    const ranked=rankSpace(candidates,searchText,configured,semantic,spaceLinks(w,space),
-      candidates.filter(r=>names(byId.get(r.id)!).some(n=>query.includes(normal(n)))),spaceThreshold(configured));
+  const byId=new Map(pool.map(node=>[node.id,node]));
+  const candidates=materialRows(pool).map(r=>({...r,tags:byId.get(r.id)!.tags}));
+  function rank(semantic:SemanticHit[]=[],phrase?:string,limit=budget){
+    if(!phrase){
+      related.length=0;
+      refs.clear();
+    }
+    const terms=phrase?normal(phrase):query;
+    const ranked=rankSpace(candidates,phrase??searchText,configured,semantic,spaceLinks(w,space),
+      candidates.filter(r=>names(byId.get(r.id)!).some(n=>terms.includes(normal(n)))),spaceThreshold(configured));
     // Distinct entity references are required for merge review, even for equal text.
     // A graph neighbor alone is insufficient evidence for editing a prior entity.
     for(const hit of ranked.diagnostics){
       if(!hit.passed||!Object.keys(hit.parts).some(k=>k!=='links'))continue;
       const node=byId.get(hit.id)!;
+      if(related.length>=15||[...refs.values()].includes(node))continue;
       const reference='prior'+(related.length+1);
       const entry={reference,title:node.title,content:selected?'':Array.from(node.content).slice(0,150).join(''),domain:[node.domain],
         importance:node.importance,credibility:node.credibility,duplicateCount:counts.get(normal(node.title)),
-        details:node.identity,folder:node.folder,tags:node.tags};
-      if(Buffer.byteLength(JSON.stringify([...related,entry]))>budget)continue;
+        details:!selected&&'organizerAgent' in policy&&policy.organizerAgent?node.details??node.identity:node.identity,folder:node.folder,tags:node.tags};
+      if(Buffer.byteLength(JSON.stringify([...related,entry]))>limit)continue;
       related.push(entry);refs.set(reference,node);
       if(related.length===15)break;
     }
@@ -246,7 +256,33 @@ export function graphContext(w:MemoryWriter,role:string,space:string,messages:Ev
     const fresh=new Map(nodes(w,role,space).map(n=>[n.id,digest(n)]));
     for(const n of refs.values())if(fresh.get(n.id)!==digest(n))invalid();
   };
-  return {related,refs,verify,semantic};
+  function lookup(phrase:string,limit=budget){
+    verify();
+    const before=related.length;
+    rank([],phrase,Math.min(budget,limit));
+    verify();
+    return related.length-before;
+  }
+  // Audit one bounded page with each eligible space cycle. A page can surface
+  // an older duplicate or a changed plan, never authorize an unrelated rewrite.
+  function maintain(){
+    const last=w.db.prepare(`SELECT json_extract(candidates,'$.extras.cursor') AS cursor FROM memory_current_jobs
+      WHERE role_id=? AND destination=? AND state IN ('done','review','rejected')
+      AND json_extract(candidates,'$.extras.cursor') IS NOT NULL ORDER BY created DESC,id DESC LIMIT 1`).get(role,space);
+    const ordered=pool.filter(n=>!n.locked).sort((a,b)=>a.id.localeCompare(b.id));
+    const index=ordered.findIndex(n=>n.id.localeCompare(String(last?.cursor??''))>0);
+    const start=index<0?0:index;
+    const page=ordered.slice(start,start+6);
+    const titles=new Set([...refs.values()].flatMap(n=>names(n).map(normal)));
+    const terms=new Set<string>();
+    for(const node of page){
+      const phrase=names(node).find(n=>n.trim().length>=2&&(titles.has(normal(n))||query.includes(normal(n))));
+      if(phrase&&!memoryPrivacyBoundary(phrase)&&!/[|*]/.test(phrase))terms.add(phrase);
+    }
+    if(terms.size)lookup([...terms].join('|'));
+    return {examined:page.length,cursor:page.at(-1)?.id};
+  }
+  return {related,refs,verify,semantic,lookup,maintain};
 }
 
 export function folderPath(raw:string){
@@ -439,7 +475,7 @@ export function writeGraph(w:MemoryWriter,role:string,space:string,items:GraphIt
     if(!node||digest(node)!==ref.digest)invalid();
   }
   const redirect=new Map<string,string>();
-  const result:string[]=[];
+  const result:string[]=[],created:string[]=[];
   for(const item of items){
     const prior=(item.graph?.refs??[]).map(ref=>{
       const n=byId.get(ref.id);
@@ -448,7 +484,7 @@ export function writeGraph(w:MemoryWriter,role:string,space:string,items:GraphIt
     });
     if(item.aliasFor){
       const id=item.aliasFor.startsWith('new')?result[Number(item.aliasFor.slice(3))-1]:item.aliasFor;
-      const live=nodes(w,role,space);
+      const live=nodes(w,role,space,created);
       const target=live.find(n=>n.id===id);
       if(!target||protectedTarget(target)||live.some(n=>n.id!==id&&names(n).some(name=>normal(name)===normal(item.title))))return invalid();
       const {tags,folder,...old}=target;
@@ -470,7 +506,9 @@ export function writeGraph(w:MemoryWriter,role:string,space:string,items:GraphIt
     const identity=entity?{entity,aliases}:undefined;
     const tags=[...new Set([...item.tags??[],...replaced.flatMap(n=>n.tags),...identity?[identity.entity,...identity.aliases]:[]])];
     if(tags.length>32)invalid();
-    const {id,status}=storeSharedExtraction(w,role,space,{...item,credibility:item.credibility??replaced[0]?.credibility},tags,identity,!!replaced.length);
+    const {id,status}=storeSharedExtraction(w,role,space,{...item,details:extras?.batch?item.details:undefined,credibility:item.credibility??replaced[0]?.credibility},tags,identity,!!replaced.length);
+    if(status==='unchanged'&&extras?.batch)extras.batch.reused++;
+    if(status==='saved')created.push(id);
     if(status==='saved')setLabel(w,role,id,{folder:replaced.find(n=>n.folder)?.folder||item.folder||defaultFolder(item.domain)});
     for(const {tags,folder,...old} of replaced){
       redirect.set(old.id,id);

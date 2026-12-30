@@ -22,7 +22,9 @@ const plan=z.strictObject({
 }).refine(p=>p.merge.length+p.update.length+p.new.length+Number(!!p.main)<=6);
 export const analysis=z.union([plan,z.strictObject({}).transform(()=>({main:null,new:[],merge:[],update:[],links:[]}))]);
 export type BoundEdge=Omit<z.infer<typeof edge>,'source'|'target'>&{source:string;target:string;refs:{id:string;digest:string}[]};
-export type Extras={semanticUnavailable?:boolean;links:BoundEdge[];profile?:number[];revision?:number};
+export const decision=z.union([analysis,z.strictObject({lookup:text(80).refine(q=>q.trim().length>=2&&!/[|*\x00-\x1f]/.test(q))})]);
+export type Batch={proposed:number;written:number;reused:number;links:number;lookups:number;examined:number};
+export type Extras={sensitive?:boolean;batch?:Batch;cursor?:string;semanticUnavailable?:boolean;links:BoundEdge[];profile?:number[];revision?:number};
 
 // References are local to their group. Persist positions only after ordering the entire batch.
 export function unpack(raw:unknown,revision:number){

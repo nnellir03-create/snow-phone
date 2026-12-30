@@ -1,7 +1,7 @@
-export const memoryTables=['memory_runtime_registry','memory_settings','memory_space_policy','memory_space_clock','memory_jobs','memory_job_origins','memory_source_map','memory_write_records','memory_recall_logs','memory_clearance','memory_intents',
+export const memoryTables=['memory_runtime_registry','memory_settings','memory_space_policy','memory_space_clock','memory_jobs','memory_job_origins','memory_source_map','memory_write_records','memory_recall_logs','memory_recall_diagnostics','memory_clearance','memory_intents',
   'memory_detached_receipts','memory_facts','memory_edges','memory_versions','memory_stages','memory_stage_revisions','memory_concerns','memory_visible_sources',
   'memory_catalog','memory_materials','memory_rebuilds','memory_transfers','memory_detached_replies','memory_candidates','memory_schedule','memory_native_jobs',
-  'memory_space_admin','memory_tool_reviews','memory_spaces','memory_bindings','memory_space_sources','memory_space_transfers','memory_space_jobs','memory_entities','memory_chunks','memory_vectors','memory_relations','memory_space_edges','memory_letters','memory_folders'];
+  'memory_space_admin','memory_maintenance','memory_tool_reviews','memory_spaces','memory_bindings','memory_space_sources','memory_space_transfers','memory_space_jobs','memory_entities','memory_chunks','memory_vectors','memory_relations','memory_space_edges','memory_letters','memory_folders'];
 // Keep only the identity of an obsolete response. A user can edit a message
 // before the memory service is enabled, so install this on the conversation
 // writer too. Recovery replays the row changes, never the temporary triggers.
@@ -98,6 +98,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS memory_active_space ON memory_spaces(active) W
 CREATE TABLE IF NOT EXISTS memory_space_admin(
   space TEXT PRIMARY KEY,role_id TEXT,revision INTEGER NOT NULL,retired INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS memory_maintenance(
+  role_id TEXT NOT NULL, space TEXT NOT NULL, bucket TEXT NOT NULL, version INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+  job TEXT, state TEXT, touched INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, required_bytes INTEGER NOT NULL DEFAULT 0, link_only INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(role_id,space,bucket)
+) STRICT;
+CREATE INDEX IF NOT EXISTS memory_maintenance_match ON memory_maintenance(role_id,space,fingerprint,bucket);
 CREATE TABLE IF NOT EXISTS memory_tool_reviews(
   id TEXT PRIMARY KEY,role_id TEXT NOT NULL,space TEXT NOT NULL,created INTEGER NOT NULL,value TEXT NOT NULL
 ) STRICT;
@@ -216,6 +222,11 @@ CREATE TABLE IF NOT EXISTS memory_recall_logs(
   ${role}, attempt TEXT NOT NULL, turn TEXT NOT NULL, message TEXT NOT NULL, created INTEGER NOT NULL,
   injected TEXT NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY(role_id,attempt),
   FOREIGN KEY(role_id,message) REFERENCES messages(role_id,id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS memory_recall_diagnostics(
+  role_id TEXT NOT NULL, attempt TEXT NOT NULL, space TEXT NOT NULL,
+  data TEXT NOT NULL CHECK(json_valid(data)), PRIMARY KEY(role_id,attempt),
+  FOREIGN KEY(role_id,attempt) REFERENCES memory_recall_logs(role_id,attempt) ON DELETE CASCADE
 ) STRICT;
 -- A read-only check may run before a writer has been constructed.
 ${account?'DROP VIEW IF EXISTS temp.memory_live_receipts;':''}

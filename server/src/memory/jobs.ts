@@ -1,3 +1,4 @@
+import {maintainNotes,needsMaintenance,type ExistingNote} from './maintenance.ts';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import type {ManagedBudget} from '../business/managed-budget.ts';
@@ -7,26 +8,27 @@ import {callModel,target} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import {EndpointPolicy,httpsTransport,type Transport} from '../upstream.ts';
 import {memoryPromptsV1} from '../prompts.ts';
-import {automaticMemoryBoundary,notePrivacyBoundary} from '../core/tool-selection.ts';
+import {automaticMemoryBoundary,notePrivacyBoundary,memoryPrivacyBoundary,scopedObject} from '../core/tool-selection.ts';
 import {safeSenseText} from '../core/sense-text.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {CharacterMemoryManager,contentFingerprint as fingerprintOf,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
 import {appendProfile,members,sharedSpace,spaceClock,spaceId,spaceProfile,spacePolicy} from './spaces.ts';
 import {ownerDigest} from './account-recall.ts';
-import {analysis,domains,unpack,type Extras} from './analysis.ts';
+import {analysis,decision,domains,unpack,type Extras,type Batch} from './analysis.ts';
 import {spaceWeightsSchema,weightsSchema} from './hybrid.ts';
 import {evidenceSchema} from './schema.ts';
 import {locked,materials,materialRows,receiptScope,saveMaterial,storeSharedExtraction} from './catalog.ts';
 import {folderPath,bindEdges,bindGraph,categoryBatch,categoryResult,checkAliases,graphContext,writeGraph,type CategoryInput,type GraphItem} from './space-graph.ts';
-import {protectedAutomaticSource,sourceWindow} from './source-window.ts';
+import {detachedReply,protectedAutomaticSource,sourceWindow} from './source-window.ts';
 import {bindProposal,detailsSchema,evidenceGuard,factRows,knownFacts,persistProposal,proposedLink,retired,reviewCorrections,saveVersion,staleReceipts,type Prior,type Proposed} from './facts.ts';
+import {currentLookup} from './proposals.ts';
 import {Stages,stageOptions,stageOutput,type StageInput,type StageScope} from './stages.ts';
 
 export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),interval:z.int().min(1).max(40),
   idle:z.int().min(1).max(60),count:z.int().min(1).max(10),retrieve:z.boolean(),write:z.boolean(),
   budget:z.int().min(1).max(8000),review:z.boolean(),retry:z.boolean(),hybrid:weightsSchema.optional(),structure:z.boolean().optional(),
   stage:stageOptions.optional(),selectionPreferences:z.string().max(800).optional(),advancedQueries:z.boolean().optional()});
-export const spaceSettings=settings.extend({recallRole:z.boolean().optional(),writeRole:z.boolean().optional(),hybrid:spaceWeightsSchema.optional()});
+export const spaceSettings=settings.extend({vectorPolicy:z.enum(['off','smart','always']).optional(),automaticRecall:z.boolean().optional(),organizerAgent:z.boolean().optional(),recallRole:z.boolean().optional(),writeRole:z.boolean().optional(),hybrid:spaceWeightsSchema.optional()});
 export const accountSettings=spaceSettings.omit({idle:true,interval:true});
 export const accountPolicy=(value:z.infer<typeof spaceSettings>)=>accountSettings.parse(
   Object.fromEntries(Object.entries(value).filter(([key])=>key!=='idle'&&key!=='interval')));
@@ -69,6 +71,10 @@ function consolidate(items:Candidate[]){
   return [...distinct.values()];
 }
 type Background={author:string;text:string};
+type Organizer={batch:Pick<Batch,'examined'|'lookups'>;lookup:(query:string,limit:number)=>number;cursor?:string};
+type Scope={role:string;job:string;check:()=>unknown;verifySend?:boolean;signal?:AbortSignal};
+type Extraction=Scope&{related?:Prior[];preferences?:string;native?:boolean;shared?:boolean;accountGraph?:boolean;
+  profileEnabled?:boolean;background?:Background[];organizer?:Organizer};
 const serialize=(messages:Source[],related?:Prior[],selectionPreferences?:string,background?:Background[])=>JSON.stringify({messages,
   ...(background?.length?{background}:{}),
   ...(selectionPreferences?{selectionPreferences}:{}),...(related?.length?{related}:{})});
@@ -86,7 +92,62 @@ export class MemoryExtractor {
       return !this.managed||snapshot.id===this.repository.snapshot(snapshot.revision).id;
     }catch{return false}
   }
-  async extract(messages:Source[],scope?:{role:string;job:string;check:()=>unknown;verifySend?:boolean;related?:Prior[];preferences?:string;native?:boolean;shared?:boolean;accountGraph?:boolean;profileEnabled?:boolean;background?:Background[];signal?:AbortSignal}){
+  async maintain(records:ExistingNote[],scope:Scope){
+    const snapshot=this.repository.snapshot(undefined,'memory-organize');
+    return this.generate('memory-organize',JSON.stringify({records}),memoryPromptsV1.maintenance,
+      z.strictObject({merge:z.boolean()}),{...scope,cap:128,check:()=>{
+        const now=this.repository.snapshot(undefined,'memory-organize');
+        if(now.id!==snapshot.id||now.revision!==snapshot.revision)throw Error('Stale maintenance configuration');
+        return scope.check();
+      }});
+  }
+  private async organize(messages:Source[],scope:Extraction,agent:Organizer){
+    const deadline=AbortSignal.timeout(30000);
+    const signal=scope.signal?AbortSignal.any([scope.signal,deadline]):deadline;
+    const snapshot=this.repository.snapshot(undefined,'memory-organize');
+    const check=()=>{
+      signal.throwIfAborted();
+      const current=this.repository.snapshot(undefined,'memory-organize');
+      if(snapshot.id!==current.id||snapshot.revision!==current.revision||scope.check()===false)throw Error('Stale organizer');
+      return true;
+    };
+    const seen=new Set<string>();
+    let lookup:{query:string;added:number}|undefined;
+    let remaining=inputLimit,tokens=Math.min(snapshot.parameters.tokens??2000,2000);
+    const base=memoryPromptsV1.analysis+memoryPromptsV1.organizer+
+      (scope.profileEnabled?memoryPromptsV1.analysisProfile:'')+(scope.preferences?memoryPromptsV1.preferences:'');
+    for(let step=0;step<3;step++){
+      check();
+      const packet=serialize(messages,scope.related,scope.preferences,scope.background);
+      const data=lookup?JSON.stringify({...JSON.parse(packet),lookup}):packet;
+      const bytes=Buffer.byteLength(data);
+      remaining-=bytes;
+      if(remaining<0||tokens<=0)throw Error('Organizer budget exhausted');
+      const search=step<2&&tokens>=512&&remaining>=bytes+560;
+      const cap=search?Math.floor(tokens/2):tokens;
+      tokens-=cap;
+      const task={...scope,signal,check,job:step?scope.job+'-lookup-'+step:scope.job,cap};
+      const result=search?
+        await this.generate('memory-organize',data,base+memoryPromptsV1.organizerLookup,decision,task):
+        await this.generate('memory-organize',data,base,analysis,task);
+      check();
+      if(!('lookup' in result))return result;
+      const query=result.lookup.trim();
+      const key=query.normalize('NFKC').toLowerCase();
+      if(seen.has(key)||memoryPrivacyBoundary(query)||
+        !messages.some(m=>m.author==='user'&&m.text.includes(query))&&
+        !scope.related?.some(r=>r.title.includes(query)||r.content.includes(query)))throw Error('Invalid organizer lookup');
+      seen.add(key);
+      // Keep old references stable. Admit only whole new excerpts that still
+      // fit beside the original evidence and the next lookup envelope.
+      const next=Buffer.byteLength(JSON.stringify({...JSON.parse(packet),related:[],lookup:{query,added:15}}));
+      lookup={query,added:agent.lookup(query,remaining-next)};
+      agent.batch.lookups++;
+    }
+    throw Error('Organizer budget exhausted');
+  }
+  async extract(messages:Source[],scope?:Extraction){
+    if(scope?.accountGraph&&scope.organizer)return this.organize(messages,scope,scope.organizer);
     if(scope?.accountGraph)return this.generate('memory-organize',serialize(messages,scope.related,scope.preferences,scope.background),
       memoryPromptsV1.analysis+(scope.profileEnabled?memoryPromptsV1.analysisProfile:'')+
         (scope.preferences?memoryPromptsV1.preferences:''),analysis,scope);
@@ -101,12 +162,13 @@ export class MemoryExtractor {
     return this.generate('memory-summary',JSON.stringify(packet),memoryPromptsV1.continuity+memoryPromptsV1.summarize,stageOutput,scope);
   }
   private async generate<T>(scene:'memory-organize'|'memory-summary',data:string,prompt:string,schema:z.ZodType<T>,
-    scope?:{role:string;job:string;check:()=>unknown;verifySend?:boolean;signal?:AbortSignal}){
+    scope?:Scope&{cap?:number}){
     if(this.managed===false||this.managed&&!scope)throw Error('Background extraction paused');
     if(Buffer.byteLength(data)>inputLimit)throw Error('Memory input exceeds its byte budget');
     const snapshot=this.repository.snapshot(undefined,scene);
     const {protocol,model,key,base,parameters}=snapshot;
-    const ticket=this.managed&&scope?this.managed.ticket(scope.role,'memory','memory-'+scope.job,snapshot,Math.min(parameters.tokens??2000,2000)):undefined;
+    const cap=Math.min(parameters.tokens??2000,scope?.cap??2000);
+    const ticket=this.managed&&scope?this.managed.ticket(scope.role,'memory','memory-'+scope.job,snapshot,cap):undefined;
     const meter=this.repository.bill?.task(scene,snapshot,{role:scope?.role,source:'memory'});
     const deadline=AbortSignal.timeout(30000);
     let transport=ticket?ticket.wrap(this.transport!):this.transport;
@@ -128,7 +190,7 @@ export class MemoryExtractor {
       },onHeaders(){},onProgress(){},
       messages:[{role:'system',content:prompt},{role:'user',content:data}],
       nativeParameters:{top_k:parameters.topK,stop:parameters.stop},
-      parameters:{temperature:parameters.temperature,max_tokens:Math.min(parameters.tokens??2000,2000),
+      parameters:{temperature:parameters.temperature,max_tokens:cap,
         top_p:parameters.topP,frequency_penalty:parameters.frequency,presence_penalty:parameters.presence}});
     if(ticket&&!ticket.current())throw Error('Stale extraction');
     try{
@@ -214,7 +276,7 @@ export class MemoryWriter{
     await this.standalone?.shutdown();
   }
   private prepared=false;
-  constructor(readonly repo:ProfileRepository,private config:RuntimeConfig|undefined,private extractor:Pick<MemoryExtractor,'extract'>&Partial<Pick<MemoryExtractor,'summarize'|'categorize'>>,
+  constructor(readonly repo:ProfileRepository,private config:RuntimeConfig|undefined,private extractor:Pick<MemoryExtractor,'extract'>&Partial<Pick<MemoryExtractor,'summarize'|'categorize'|'maintain'>>,
     private aliases:ReadonlyMap<string,typeof domains[number]>=config?.domainAliases??new Map(),readonly account=false){
     this.db=repo.enableMemory(account);
     // Reopened stores can verify a prior receipt or resume a job before the
@@ -231,9 +293,12 @@ export class MemoryWriter{
         ['app_records','UPDATE OF payload',"NEW.domain='remaining-app' AND NEW.id='settings' AND (json_extract(NEW.payload,'$.behavior0') IS NOT json_extract(OLD.payload,'$.behavior0') OR json_extract(NEW.payload,'$.behavior1') IS NOT json_extract(OLD.payload,'$.behavior1'))"]
       ] as const)this.db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS expire_proposal_${table}_${event.split(' ')[0]}
         AFTER ${event} ON main.${table} BEGIN
+          UPDATE memory_maintenance SET state='cancelled' WHERE state='running' AND ${where};
           UPDATE memory_tool_reviews SET value=json_set(value,'$.expired',1) WHERE ${where};
         END`);
     }
+    if(account)this.db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS forget_maintenance AFTER DELETE ON main.memory_entities
+      BEGIN DELETE FROM memory_maintenance WHERE bucket=OLD.id AND space=OLD.space; END;`);
     // Capture consent at message creation, never retrospectively on bind,
     // retry or review. Imported messages and unbound roles have no grant.
     if(account)this.db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS memory_space_source AFTER INSERT ON main.messages
@@ -543,12 +608,14 @@ export class MemoryWriter{
     this.db.function('memory_source_time',{deterministic:true,directOnly:true},sourceTime);
     filteredConnections.add(this.db);
   }
-  source(role:string,id:string,automatic=false){
+  source(role:string,id:string,automatic:boolean|'scoped-read'=false){
     if(automatic)this.ensureSourceFilter();
-    return this.db.prepare(`SELECT id,revision,author,json_extract(payload,'$.text') text FROM messages m
+    const filter=automatic==='scoped-read'&&this.account?"m.author!='user' OR "+detachedReply('m'):protectedAutomaticSource;
+    const source=this.db.prepare(`SELECT id,revision,author,json_extract(payload,'$.text') text FROM messages m
       WHERE role_id=? AND id=? AND NOT ${this.eventSourceSql('m')} AND source_ordinal IS NULL AND author IN ('user','char','assistant') AND deleted=0 AND replaced_by_attempt IS NULL
-      ${automatic?'AND NOT '+protectedAutomaticSource+this.provenClaims():''}
+      ${automatic?'AND NOT ('+filter+')'+this.provenClaims():''}
       AND NOT COALESCE(json_extract(payload,'$.revoked'),0) AND length(trim(json_extract(payload,'$.text')))>0`).get(role,id) as Source|undefined;
+    return automatic==='scoped-read'&&source&&!scopedObject(source.text)?undefined:source;
   }
   private pendingFilter(recent=false,exceptJob=false){
     this.ensureSourceFilter();
@@ -736,9 +803,11 @@ export class MemoryWriter{
       if(this.busySpaces.has(space))continue;
       const clock=spaceClock(this,space);
       if(clock.due!==undefined&&clock.due>now)continue;
-      const count=this.plans(space,allowed,now).reduce((n,c)=>n+c.rows.length,0);
-      if(clock.due!==undefined&&count>=5)due.add(space);
-      else if(count||clock.due!==undefined)this.repo.transaction(()=>clock.advance(now));
+      const plans=this.plans(space,allowed,now);
+      const count=plans.reduce((n,c)=>n+c.rows.length,0);
+      const work=!!this.extractor.maintain&&plans.some(c=>needsMaintenance(this,c.role));
+      if(clock.due!==undefined&&(count>=5||work))due.add(space);
+      else if(count||work||clock.due!==undefined)this.repo.transaction(()=>clock.advance(now));
     }
     return due;
   }
@@ -783,7 +852,18 @@ export class MemoryWriter{
     try{
       const valid=(role:string)=>!signal?.aborted&&this.active(role)&&spaceId(this,role)===space&&allowed(role);
       if(!valid(anchor))return;
+      const due=spaceClock(this,space).due;
       const jobs=this.claimSpace(anchor,scheduled,valid);
+      if(!jobs.length&&scheduled&&due!==undefined&&due<=Date.now()&&this.extractor.maintain&&this.modelReady('memory-organize',true)){
+        const candidate=this.plans(space,valid,Date.now()).find(c=>needsMaintenance(this,c.role));
+        if(candidate){
+          const {role}=candidate;
+          const current=()=>valid(role)&&this.mayAutoWrite(role)&&this.mayExtract(role)&&this.modelReady('memory-organize',true);
+          try{
+            await maintainNotes(this,role,current,(records,job,check)=>this.extractor.maintain!(records,{role,job,check,signal,verifySend:true}));
+          }catch(error){if(!signal?.aborted)throw error}
+        }
+      }
       let failure:unknown;
       for(const {role,job,selected,expires} of jobs){
         // Retain the original deadline across waits and state changes. This
@@ -1176,6 +1256,7 @@ export class MemoryWriter{
     };
     // Do not acquire an OB lease or consume an attempt for a paused extraction.
     const current=checkExtraction();
+    const revision=this.revision(role);
     if(current&&this.jobState(current)!==current.state)return;
     let entered=false;
     return this.run(role,job,async ob=>{
@@ -1218,9 +1299,11 @@ export class MemoryWriter{
       let background:Source[]=[];
       const priorRows=new Map<string,Bucket>();
       let graph:ReturnType<typeof graphContext>|undefined;
+      const agentEnabled=!!spaceBatch&&!selected&&extracting&&
+        (this.permissions(role).value as z.infer<typeof accountSettings>).organizerAgent;
       const mayCompare=()=>{
         const policy=this.permissions(role);
-        return policy.read&&policy.value.retrieve&&policy.value.structure!==false;
+        return policy.read&&policy.value.retrieve&&policy.value.structure!==false&&(!agentEnabled||currentLookup(this,role));
       };
       const check=()=>{
         verifyBinding();
@@ -1229,6 +1312,7 @@ export class MemoryWriter{
           sources.some(s=>(grant(String(s.message))??'private:'+role)!==destination.space)||
           background.some(m=>grant(m.id)!==destination.space)))
           throw Error('Memory space changed');
+        if(agentEnabled&&(revision!==this.revision(role)||graph&&!mayCompare()))throw Error('Organizer permission revoked');
         graph?.verify();
         if(!this.active(role)||selected&&!this.permissions(role).read||organize&&(!this.permissions(role).auto||!authorize&&!this.mayAutoWrite(role)))throw Error('Disabled');
         if(background.length){
@@ -1322,7 +1406,7 @@ export class MemoryWriter{
         phase='storage';
         if(ob)await ob.health();
         const first=messages[0];
-        let related:Prior[]|undefined;
+        let related:Prior[]|undefined,organizer:Organizer|undefined;
         let semanticUnavailable=false;
         const refs=new Map<string,Bucket>();
         if(extracting&&!selected&&destination){
@@ -1339,7 +1423,11 @@ export class MemoryWriter{
           const weights=this.permissions(role).value.hybrid;
           const semantic=await graph.semantic(check,signal);
           semanticUnavailable=semantic===false&&weights?.lexical===0&&!weights.tags;
-          if(graph.related.length)related=graph.related;
+          if(agentEnabled){
+            const {examined,cursor}=graph.maintain();
+            organizer={lookup:graph.lookup,cursor,batch:{examined,lookups:0}};
+          }
+          if(graph.related.length||organizer)related=graph.related;
         }
         if(ob&&!selected&&!this.account&&!signal?.aborted&&organize&&!row.candidates&&mayCompare()&&remaining>100&&
            this.db.prepare('SELECT 1 FROM memory_write_records WHERE role_id=? LIMIT 1').get(role)){
@@ -1363,13 +1451,18 @@ export class MemoryWriter{
         extractionStarted=extracting;
         const raw=row.candidates?JSON.parse(String(row.candidates)):row.mode==='manual'?
           [{title:Array.from(first.text.trim()).slice(0,10).join(''),content:first.text,importance:6,domain:'event',sources:[first.id]}]:
-          await this.extractor.extract(messages,{role,job,check,verifySend:this.account,related,preferences,signal,
+          await this.extractor.extract(messages,{role,job,check,verifySend:this.account,related,preferences,signal,organizer,
             native:this.account&&organize&&mayCompare(),accountGraph:!!spaceBatch&&organize,profileEnabled:!!graph&&profile?.automatic&&!profile.locked,
             background:background.map(({author,text})=>({author,text}))});
         const structured=spaceBatch&&!Array.isArray(raw);
         const batch=structured?(row.candidates?raw:unpack(raw,destination!.revision)):undefined;
         const extras:Extras|undefined=batch?.extras;
         if(extras&&semanticUnavailable)extras.semanticUnavailable=true;
+        if(extras&&agentEnabled){
+          extras.batch={examined:organizer?.batch.examined??0,lookups:organizer?.batch.lookups??0,
+            proposed:batch.items.length,links:extras.links.length,written:0,reused:0};
+          extras.cursor=organizer?.cursor;
+        }
         const proposed:Candidate[]=batch?batch.items:row.candidates?raw:candidates.parse(raw);
         signal?.throwIfAborted();
         phase='source';
@@ -1402,6 +1495,12 @@ export class MemoryWriter{
         }
         if(!spaceBatch&&!row.candidates&&proposed.some(item=>item.aliasFor||item.folder||item.link?.weight!==undefined)&&!graph)
           throw Error('Unexpected graph fields');
+        // Classify before a restricted read removes structured fields. An
+        // absent comparison graph must never turn a review into a direct write.
+        const sensitive=spaceBatch&&organize&&(extras?.sensitive||items.some(item=>item.domain==='relationship'||
+          item.details?.state&&['completed','cancelled','changed'].includes(item.details.state))||
+          (agentEnabled||extras?.batch)&&(extras?.links.length||items.some(item=>item.link)));
+        if(sensitive&&extras)extras.sensitive=true;
         if(spaceBatch&&destination&&organize&&!row.candidates){
           if(items.length!==proposed.length&&proposed.some(i=>i.link||i.aliasFor||i.merge||i.update))throw Error('Ambiguous batch references');
           for(const item of items){
@@ -1480,6 +1579,7 @@ export class MemoryWriter{
         }
         // A cached replacement may predate the current subject checks or have
         // become ambiguous while waiting for a retry. Never replay it silently.
+        if(sensitive&&!approved)throw new ReviewRequired();
         if(spaceBatch&&!approved&&(extras?.links.some(e=>e.type==='samePerson')||items.some(i=>i.graph?.review||row.candidates&&i.update)))throw new ReviewRequired();
         // Resolve ambiguity before writing any part of the batch.
         if((history||selected||merges.length)&&!approved&&(items.length||extras?.links.length))throw new ReviewRequired();
@@ -1537,6 +1637,11 @@ export class MemoryWriter{
           for(const [i,item] of items.entries()){
             this.db.prepare('INSERT INTO memory_write_records VALUES(?,?,?,?,?)')
               .run(role,job,fingerprintOf(item.content),ids[i],JSON.stringify(item.sources));
+          }
+          if(extras?.batch){
+            extras.batch.written=ids.length-extras.batch.reused;
+            this.db.prepare('UPDATE memory_jobs SET candidates=? WHERE role_id=? AND id=?')
+              .run(JSON.stringify({items,extras}),role,job);
           }
           if(history){
             // Bind every approved result to its step before the transaction

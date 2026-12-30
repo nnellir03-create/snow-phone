@@ -255,6 +255,9 @@ function withdrawSelection(dialog,m){
     if(route.page==='chat'&&route.roleId===id)render();
   };
 }
+function recallChannels(t){
+  return {lexical:t('关键词','Keywords'),semantic:t('语义','Semantic'),tags:t('标签','Tags'),links:t('关联','Links')};
+}
 function recallDetails(data){
   const t=voiceAddressText;
   const lookup={
@@ -283,6 +286,37 @@ function recallDetails(data){
       list.append(term,result);
     }
     details.append(heading,list);
+  }
+  if(data.policy&&data.hits&&data.adopted){
+    const channels=recallChannels(t);
+    const mode={off:t('关闭','Off'),smart:t('智能','Smart'),always:t('每轮','Every turn')}[data.policy];
+    const reason={
+      local_only:t('按本轮要求仅限本地','Local only by request'),
+      budget:t('剩余容量不足','Insufficient space'),count:t('本轮条数已满','Item limit reached'),
+      off:t('已关闭向量检索','Vector retrieval off'),disabled:t('本轮未启用','Not enabled'),
+      privacy:t('按隐私要求跳过','Skipped for privacy'),no_topic:t('缺少适合的检索主题','No suitable topic'),
+      empty:t('无可检索记忆','No eligible memories'),strong:t('本地匹配充分，跳过向量','Strong local match'),
+      unconfigured:t('未配置可用向量服务','Provider unavailable'),unindexed:t('暂无就绪向量','No ready vectors'),
+      timeout:t('超时，已回退到本地','Timed out, local fallback'),failed:t('服务失败，已回退到本地','Failed, local fallback'),
+      always:t('按每轮策略查询','Every-turn policy'),weak:t('本地匹配较弱，追加向量','Weak local match'),
+      ambiguous:data.semantic==='skipped'?t('候选存在歧义，跳过向量','Conflicting candidates'):t('匹配相近，追加向量','Ambiguous local match'),no_match:t('本地无匹配，追加向量','No local match')
+    }[data.vectorReason];
+    summary.textContent=[t('召回详情','Recall details'),data.lookup==='ok'?t('语义','Semantic ')+semantic:lookup,data.elapsedMs+' ms'].join(' · ');
+    group(t('本轮检索','Retrieval'),[
+      [t('向量策略','Vector policy'),mode],[t('语义检索','Semantic search'),semantic],
+      [t('执行原因','Reason'),reason],
+      ...(['ready','partial','timeout','unavailable'].includes(data.semantic)&&data.vectorReason!=='unconfigured'?
+        [[t('就绪向量','Ready vectors'),data.vectorReady]]:[]),
+      [t('主动追加','Tool additions'),data.tools],
+      ...(data.toolCalls?[[t('主动查询','Tool lookups'),data.toolCalls+t(' 次 · ',' × · ')+data.toolElapsedMs+' ms']]:[]),
+      ...(data.toolLimited?[[t('额度不足跳过','Skipped for limits'),data.toolLimited]]:[])
+    ]);
+    group(t('自动召回 · 命中 / 采用','Automatic · hits / included'),
+      Object.entries(channels).map(([key,label])=>[label,data.hits[key]+' / '+data.adopted[key]]));
+    const excluded=[[t('相关性筛除','Relevance filter'),data.filtered],[t('重复内容','Duplicates'),data.duplicate],[t('已在对话中','Already present'),data.present],
+      [t('超出容量','Over budget'),data.budget],[t('条数已满','Item limit'),data.count]].filter(([,n])=>n>0);
+    if(excluded.length)group(t('未选入','Not included'),excluded);
+    return details;
   }
   group(t('本轮使用','Used this turn'),[
     [t('普通长期记忆','Long-term memories'),data.regular],
@@ -359,12 +393,30 @@ async function showTurnMemory(m){
     }[cause];
     status.textContent=data.items.length?'':!data.recorded?(en?'No recall log.':'没有本轮召回记录。'):
       reason?reason[en?1:0]:(en?'The original sources cannot be verified.':'已无法核实本轮记忆的原始来源。');
-    for(const item of data.items){
+    for(const [index,item] of data.items.entries()){
       const block=document.createElement('article');
       block.dataset.turnMemory='';
       block.dataset.keepLanguage='';
       block.className='mem-card';
       block.innerHTML='<strong>'+esc(item.title)+'</strong><p>'+esc(item.text)+'</p>';
+      const source=data.sources?.[index];
+      if(source){
+        const label=source.extracted?['自动整理','Organized from chat']:
+          source.origin==='document'?['参考资料','Reference']:source.origin==='imported'?['导入记录','Import']:['记忆库','Memory library'];
+        const detail=document.createElement('small');
+        detail.textContent=label[en?1:0]+' · v'+source.version;
+        block.append(detail);
+      }
+      const parts=data.contributions?.[index];
+      if(parts){
+        const line=document.createElement('div');
+        line.className='turn-contribution';
+        const scores=Object.entries(recallChannels(voiceAddressText)).filter(([key])=>parts[key]>0)
+          .map(([key,label])=>label+' '+Number(parts[key].toPrecision(3)));
+        line.textContent=parts.tool?voiceAddressText('主动追加','Added by tool'):
+          voiceAddressText('排序贡献','Ranking contributions')+' · '+scores.join(' · ');
+        if(parts.tool||scores.length)block.append(line);
+      }
       memories.append(block);
     }
     if(data.recorded&&data.diagnostics)memories.append(recallDetails(data.diagnostics));

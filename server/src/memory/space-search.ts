@@ -41,13 +41,32 @@ function matches(value:string,token:string){
   }
   return offset>0;
 }
+// A tool may intentionally browse a complete ranking. An unsolicited
+// suggestion needs an independently credible winner. Keep lower English
+// cosine scores only when they separate from both runner-up and background.
+function automaticHits(hits:SemanticHit[],text:string,rows:Bucket[]){
+  const first=hits[0];
+  if(!first)return [];
+  const latin=/\p{Script=Latin}/u.test(text)&&!/[\p{Script=Han}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text);
+  const target=rows.find(r=>r.id===first.id)?.content??'';
+  const cross=latin?/\p{Script=Han}/u.test(target):/\p{Script=Han}/u.test(text)&&/\p{Script=Latin}/u.test(target)&&!/\p{Script=Han}/u.test(target);
+  const lead=first.score-(hits[1]?.score??first.score);
+  const minimum=cross&&lead>.035 ? .78 : latin ? .79 : .86;
+  if(first.score<minimum)return [];
+  if(hits.length>1&&first.score-hits[1].score<.012)return [];
+  if(hits.length>=6&&first.score-hits[Math.floor(hits.length/2)].score<(latin ? .035 : .022))return [];
+  return [first];
+}
+
 export async function spaceSemantic(index:LocalIndex|undefined,role:string,rows:Bucket[],text:string,
-    weights:Weights,signal:AbortSignal,verify:()=>void,branches?:SearchBranch[]){
+    weights:Weights,signal:AbortSignal,verify:()=>void,branches?:SearchBranch[],wholeTurn?:{ready:number}){
   if(!weights.enabled||!weights.semantic)return [];
-  const {keywords}=spaceQuery(text);
+  // A conversation is one query. Preserve its word order, negation and
+  // qualifiers instead of treating whitespace or pipes as alternatives.
+  const keywords=wholeTurn?[text]:spaceQuery(text).keywords;
   if(!keywords.length||!topical(text)||keywords.some(memoryPrivacyBoundary))return [];
   verify();
-  if(!index?.encoder||!index.status(role,rows).ready)return;
+  if(!index?.encoder||!(wholeTurn?.ready??index.status(role,rows).ready))return;
   const targets=keywords.map((keyword,term)=>{
     const branch=branches?.find(b=>clean(b.text)===clean(keyword));
     return {keyword,term,scope:branch?rows.filter(row=>branch.ids.has(row.id)):rows};
@@ -57,7 +76,7 @@ export async function spaceSemantic(index:LocalIndex|undefined,role:string,rows:
   const encoder=index.encoder,{version,dimensions}=encoder;
   const guard=()=>{
     verify();
-    if(version!==encoder.version||dimensions!==encoder.dimensions||scopes.some(scope=>!index.status(role,scope).ready))
+    if(version!==encoder.version||dimensions!==encoder.dimensions||!wholeTurn&&scopes.some(scope=>!index.status(role,scope).ready))
       throw Error('Incompatible memory index');
   };
   try{
@@ -66,7 +85,8 @@ export async function spaceSemantic(index:LocalIndex|undefined,role:string,rows:
     guard();
     return queries.flatMap((q,i)=>{
       const {scope,term}=targets[i];
-      return index.readySearch(role,scope,q,verify,true).map(hit=>({...hit,term}));
+      const hits=index.readySearch(role,scope,q,verify,true);
+      return (wholeTurn?automaticHits(hits,text,scope):hits).map(hit=>({...hit,term}));
     });
   }catch{verify()}
 }

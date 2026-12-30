@@ -98,8 +98,19 @@ function createMemorySettings({glass,tr,group,row,esc,toggle,btn,status,nativeSt
     const saveButton=btn('apply',tr('保存','Save'),'primary');
     if(glass&&p.key==='advanced')return glass.cap(tr('查询','Read'))+
       glass.box(glass.field('retrieve',tr('扩展记忆检索','Extended search'),d.retrieve,'')+
+      glass.field('automaticRecall',tr('私聊每轮召回','Recall on each private turn'),d.automaticRecall,
+        tr('需允许读取、唤起回忆和扩展检索。每轮将当前空间匹配的记忆发给聊天模型，与主动查询共用额度。','Requires access, recall and extended search. Send matching memories from this space to the chat model within the same budget as tool queries.'))+
+      select('vectorPolicy',tr('每轮向量检索','Per-turn vector search'),d.vectorPolicy??'smart',[
+        ['off',tr('关闭','Off')],['smart',tr('智能','Smart')],['always',tr('始终','Always')]])+
+      glass.sub(tr('开启每轮召回后，智能模式仅在本地线索不足或有歧义时查询。始终模式会尝试每个允许的查询。仅在索引就绪且空间已授权时，将本轮查询发给向量服务，可能计费。关闭后，自动召回和同轮主动补查都只在本地检索。',
+        'With per-turn recall on, Smart queries when local evidence is weak or ambiguous. Always tries every eligible query. Only a ready, authorized space can send the current query to its embedding provider. Charges may apply. Off keeps automatic and follow-up tool searches local.'))+
+      (s.automaticWeights?glass.sub(!s.automaticWeights.enabled||!s.automaticWeights.semantic?
+        tr('混合检索已关闭或语义权重为零，本轮召回只使用本地线索。','Hybrid search is off or semantic weight is zero. Automatic recall stays local.'):
+        tr('每轮召回的语义权重为 ','Automatic semantic weight is ')+s.automaticWeights.semantic):'')+
       glass.field('advancedQueries',tr('高级只读查询','Advanced read-only queries'),d.advancedQueries,tr('按标题、目录、时间、关系或资料段落查找。','Find by title, folder, date, link or passage.')))+
       glass.cap(tr('写入与整理','Writing and organization'))+glass.box(glass.field('write',tr('允许写入','Allow writes'),d.write,'')+
+      glass.field('organizerAgent',tr('自动查证与维护','Check and maintain memories'),d.organizerAgent,
+        tr('需开启自动整理、角色读写和扩展检索。允许整理模型分批查看旧记忆并追加查询，可能计费。每批最多 3 次请求，共用 30 秒、20,000 字节输入和 2,000 个输出 token。','Requires automatic organization, character read and write access, and extended search. The organizer can review older memories and request related records. Charges may apply. Each batch shares 30 seconds, 20,000 input bytes and 2,000 output tokens across up to three requests.'))+
       glass.field('review',tr('写入前审核','Review before saving'),d.review,tr('关闭后可直接保存整理结果。手选、历史重整、合并和工具变更仍需批准。','Turn off to save automatic extractions directly. Selections, history, merges and tool changes still require approval.'))+
       glass.field('retry',tr('失败重试','Retry failures'),d.retry,''))+
       group('<label class="field"><span>'+tr('记忆预算（字节，含格式）','Memory budget in bytes, including formatting')+'</span><input type="number" min="1" max="8000" required data-mem-field="budget" value="'+d.budget+'"></label>'+

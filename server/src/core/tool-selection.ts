@@ -150,8 +150,39 @@ export function automaticMemoryBoundary(text:string){
     noRetelling(text)||declinesMemoryRecording(text)||restrictDisclosure.test(words)||
     /(?<![特分区區识識])(?:[别別勿]|不要|不许|不准)(?:再|帮我|替我)?[记記](?!得)/u.test(text);
 }
+// A local search is still permitted. Evaluate this on the saved user turn,
+// not just a provider's abbreviated or translated tool arguments.
+export function localMemoryOnly(text:string){
+  const words=text.normalize('NFKC').toLowerCase().replace(/[’‘]/gu,"'").replace(/[\t _‐‑–—-]+/gu,' ');
+  return words.split(/[。！？；,.!?;\n]/u).some(clause=>{
+    // Scope and action must belong to the same instruction. A phone or a
+    // provider mentioned as a topic is not a restriction by itself.
+    const keepHere=/\b(?:keep|leave|store|retain) (?:this|it|everything|all data|my data)\b/u.test(clause);
+    const search=/查|搜|[检檢]索|[记記][忆憶]|[读讀]取|[处處]理|\b(?:search\w*|look ?ups?|look up|quer(?:y|ies)|retriev\w*|memor(?:y|ies)|embeddings?|processing)\b/u.test(clause);
+    const limit=/只|[仅僅]|限定|限于|限於|[纯純]|留在|保持|\b(?:only|just|strictly|solely|exclusively|restrict|limit)\b/u.test(clause);
+    const local=/本地|本[机機端]|[离離][线線]|\b(?:local|locally|on device)\b/u.test(clause);
+    const device=/手机|手機|[设設][备備]|本[机機]|平板|[电電][脑腦]|\b(?:on|in|from) (?:this |my |the |our )?(?:phone|device|handset|tablet|computer|laptop)\b/u.test(clause);
+    if(/\b(?:off ?line|off (?:of )?(?:the )?(?:cloud|internet|network))\b/u.test(clause))return true;
+    if(local&&(limit||search||/留在|保存在|[离離][线線]|\b(?:keep|stay|remain|process|store|save|run)\b/u.test(clause)))return true;
+    if(device&&(limit||keepHere||search&&/(?:在|[从從]|留|用)|\b(?:keep|stay|run|perform|process|search|check|use|read)\b/u.test(clause)))return true;
+    const ban=/[别別勿]|不|禁止|[无無]需|避免|\b(?:no|never|not|without|avoid|skip|cannot|\w+n't)\b/u.test(clause);
+    if(!ban)return false;
+    const remote=/[云雲]|[联聯上][网網]|外部|第三方|[远遠]程|在[线線]|向量|嵌入|\b(?:cloud|online|internet|network|external|remote|outside|third part(?:y|ies)|embedding\w*|vectors?)\b/u.test(clause);
+    const transfer=/上[传傳]|[发發]送|外[发發]|[传傳][输輸]|交[给給]|[发發][给給到]|分享|提交|\b(?:send|upload|share|forward|transmit|submit|pass|disclose)\w*\b/u.test(clause);
+    const payload=search||/问题|問題|内容|[资資]料|[数數][据據]|消息|文本|原文|\b(?:this|it|anything|data|questions?|text|prompt|messages?|requests?)\b/u.test(clause);
+    return remote&&(transfer||search||/联网|聯網|上[网網]|用|走|[访訪][问問]|\b(?:use|access|call|go|no|without)\b/u.test(clause))||
+      transfer&&payload||/上[传傳]|外[发發]|\bupload\b/u.test(clause);
+  });
+}
 export function memoryPrivacyBoundary(text:string){
   return /\bprivate\b/iu.test(text)||automaticMemoryBoundary(text);
+}
+// A bare scope normally restricts the audience. Only an unambiguous object
+// phrase may narrow an already authorized automatic read, never a tool or write.
+export function scopedObject(text:string){
+  const phrase=/^(?:仅限|只限) +([A-Za-z]{2,24}(?: [a-z]{2,24}){1,2})[.。]?$/u.exec(text.trim())?.[1];
+  if(!phrase||memoryPrivacyBoundary(phrase)||/\b(?:my|your|his|her|our|their|me|you|us|them|local|offline|internal|personal|family|teams?|groups?|staff|members?|friends?|admin|people|users?|employees?|readers?|audience|recipients?|colleagues?|guests?|managers?|partners?|parents?|children|adults?|public|company|department|community|office|school|everyone|no|not|never|only)\b/iu.test(phrase))return;
+  return phrase;
 }
 export function notePrivacyBoundary(text:string){
   // Short refusals can refer back to an earlier turn without naming Notes again.
@@ -569,10 +600,18 @@ export function profilePrivacyBoundary(text:string){
     .replace(/[“「『"‘'](?:请|請)?(?:别|別|不要|禁止|勿)(?:查|查询|搜索|检索|查看|读取|使用|调用)(?:我的|你的)?(?:长期)?记忆(?:查询|搜索|检索)?(?:工具)?[。！]?[”」』"’']/gu,' … '));
 }
 function memorySpeech(value:string){
-  return lookupWording(speech(value.normalize('NFKC'))).replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’|(?<!\w)'[^'\n]+'(?!\w)/gu,
-    // Quoted words cannot give or withdraw permission. Keep their subject
-    // so an outer prohibition still governs a quoted operation or tool name.
-    quote=>memoryObject.test(quote)&&lookupAction.test(quote)?' [memory lookup] ':quote)
+  // Mask only the denied lookup verb. Keep its attribution and any later
+  // objection, so this can neither lift a veto nor become a fresh grant.
+  const own=lookupWording(speech(value.normalize('NFKC')))
+    .replace(/(我(?:没|沒有|没有|从未)(?:[说說]|让|要求)(?:你)?)(?:别|別|不要|禁止|勿)(?:查询|搜索|检索|查看|读取|查)/gu,'$1 … ');
+  return own.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’|(?<!\w)'[^'\n]+'(?!\w)/gu,
+    (quote,offset:number)=>{
+      // Preserve the subject when an outer prohibition governs a quoted tool.
+      if(memoryObject.test(quote)&&lookupAction.test(quote))return ' [memory lookup] ';
+      if(/(?:翻[译譯]|[他她][说說]|[转轉]述)\s*:?\s*$/u.test(own.slice(Math.max(0,offset-32),offset)))
+        return quote.replace(/^(.\s*(?:请|請)?)(?:别|別|不要|禁止|勿)(?:查询|搜索|检索|查看|读取|查)/u,'$1 … ');
+      return quote;
+    })
     .replace(/’/gu,"'").replace(/\s+/gu,' ')
     .replace(/\bI(?: have|'ve) never (?=used|searched|accessed|consulted|queried|looked up|checked|retrieved)/giu,'I ')
     .replace(/\bI (?:never|did not|didn't) (?:say|said|ask|tell|told|mean) (?:that )?(?:you )?(?:must not |should not |do not |don't |not to )(?:search|read|check) (?:my |your )?memor(?:y|ies)\b/giu,' … ');

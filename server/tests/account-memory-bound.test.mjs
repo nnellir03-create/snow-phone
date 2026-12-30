@@ -46,7 +46,7 @@ test('facts reject intervening edits including label changes',async t=>{
   await f.action({action:'describe',bucket,expected:fresh.facts.stamp,details:{entity:'Train'}});
 });
 
-test('account phone stores role switches, intersects tags and merges through Fastify',async t=>{
+test('account phone stores role switches, sorts by update, intersects topic and source, and merges through Fastify',async t=>{
   const {page,failures}=await openAccount(t,{roles:[{id:'a',name:'Person',permissions:{}}],user:{name:'User'},
     messages:[],settings:{systemLanguage:'zh-CN',behavior0:true,behavior1:true}});
   page.setDefaultTimeout(5500);
@@ -74,9 +74,41 @@ test('account phone stores role switches, intersects tags and merges through Fas
     await page.fill('[data-fact=tags]',tags);await tap('catWrite');
     await page.locator('.record b').filter({hasText:title}).first().waitFor();
   }
+  const titles=()=>page.locator('[data-mem-results] .record b').allTextContents();
+  const order=page.locator('[data-mem=sortTime]');
+  assert.equal(await order.count(),1);
+  assert.deepEqual(await titles(),['Coast','Train']);
+  assert.match(await order.getAttribute('aria-label'),/最近更新|Newest/);
+  await tap('sortTime');
+  assert.deepEqual(await titles(),['Train','Coast']);
+  assert.match(await order.getAttribute('aria-label'),/最早更新|Oldest/);
+  await tap('sortTime');
+  assert.deepEqual(await titles(),['Coast','Train']);
+  assert.match(await page.locator('.record').filter({hasText:'Train'}).innerText(),/#travel.*#window/);
+  await page.locator('.record').filter({hasText:'Train'}).tap();
+  await page.locator('[data-mem^="noteForm:"]').tap();
+  await page.fill('[data-fact=content]','Updated train note');
+  await tap('catWrite');
+  await page.locator('[data-mem^="noteForm:"]').waitFor();
+  await page.tap('#snow-space [data-action=back]');
+  await page.locator('.record').filter({hasText:'Updated train note'}).waitFor();
+  assert.deepEqual(await titles(),['Train','Coast']);
+  await page.setViewportSize({width:320,height:680});
+  const bounds=await page.locator('#snow-space .toolbar').evaluate(el=>[...el.children].map(child=>{
+    const {left,right,width,height}=child.getBoundingClientRect();return {left,right,width,height};
+  }));
+  assert.equal(bounds.length,3);
+  assert.ok(bounds[0].left>=0&&bounds[0].right<=bounds[1].left&&bounds[1].right<=bounds[2].left&&bounds[2].right<=320);
+  assert.ok(bounds[1].width>=40&&bounds[1].height>=40);
+  if(process.env.SNOW_LIBRARY_EVIDENCE)await page.screenshot({path:process.env.SNOW_LIBRARY_EVIDENCE+'/library.png'});
   await tap('filters');
-  await page.check('[data-tag-filter=travel]');await page.check('[data-tag-filter=window]');
+  if(process.env.SNOW_LIBRARY_EVIDENCE)await page.screenshot({path:process.env.SNOW_LIBRARY_EVIDENCE+'/filters.png',animations:'disabled'});
+  assert.equal(await page.locator('[data-tag-filter],[name=tagSearch]').count(),0);
+  await tap('facetOrigin:written');
+  await page.selectOption('[data-facet=topic]','Train');
+  assert.deepEqual(await titles(),['Train']);
   assert.equal(await page.locator('[data-mem-results] [data-mem^="detail:"]').count(),1);
+  await page.setViewportSize({width:390,height:844});
   await tap('clearFacets');await tap('batchView');
   await page.locator('[data-select-entry]').first().check();
   await page.locator('[data-select-entry]').last().check();

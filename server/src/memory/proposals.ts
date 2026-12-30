@@ -1,7 +1,8 @@
+import {reviewMaintenance} from './maintenance.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
-import {automaticMemoryBoundary,declinesLookup,profilePrivacyBoundary} from '../core/tool-selection.ts';
+import {automaticMemoryBoundary,declinesLookup,profilePrivacyBoundary,scopedObject} from '../core/tool-selection.ts';
 import {catalog,materials,materialRows,saveMaterial,setLabel} from './catalog.ts';
 import {applySpace,spaceId,spaceLinks,spaceProfile} from './spaces.ts';
 import {folderPath} from './space-graph.ts';
@@ -33,20 +34,21 @@ export const reviewActions=[
   z.strictObject({action:z.literal('toolReview'),id:z.uuid(),approve:z.boolean(),confirm:z.literal(true)})
 ] as const;
 
-export function sourceAllowed(w:MemoryWriter,role:string,message:string,permitted?:boolean){
-  const source=w.source(role,message,true);
-  if(!source||source.author!=='user'||automaticMemoryBoundary(source.text))return false;
+export function sourceAllowed(w:MemoryWriter,role:string,message:string,permitted?:boolean,scope?:'scoped-read'){
+  const source=w.source(role,message,scope??true);
+  if(!source||source.author!=='user'||automaticMemoryBoundary(source.text)&&!(scope&&scopedObject(source.text)))return false;
   const space=spaceId(w,role);
   const origin=w.db.prepare('SELECT space FROM memory_space_sources WHERE role_id=? AND message=?').get(role,message);
   if((origin?.space??'private:'+role)!==space)return false;
   return (permitted??currentLookup(w,role))&&!declinesLookup({current:{text:source.text},history:[]},['memory']);
 }
-export function currentLookup(w:MemoryWriter,role:string){
+export function currentLookup(w:MemoryWriter,role:string,empty=false){
   const history=w.db.prepare(`SELECT id FROM messages WHERE role_id=? AND author='user'
     AND deleted=0 AND replaced_by_attempt IS NULL ORDER BY ordinal DESC LIMIT 100`).all(role)
     .map(r=>w.source(role,String(r.id))).filter(s=>s!==undefined);
   const latest=history.shift();
-  return !!latest&&!declinesLookup({current:{text:latest.text},history:history.reverse().map(s=>({role:'user',text:s.text}))},['memory']);
+  if(!latest)return empty;
+  return !declinesLookup({current:{text:latest.text},history:history.reverse().map(s=>({role:'user',text:s.text}))},['memory']);
 }
 export function mayPropose(w:MemoryWriter,role:string,name:Name){
   if(!w.account)return false;
@@ -136,27 +138,33 @@ export function reviewTools(service:MemoryService,role:string,op:z.infer<typeof 
     if(!row||!op.confirm)return fail(409,'memory_stale');
     w.repo.transaction(()=>{
       if(op.approve){
-        const {request,nodes,profile,edge}=read(row);
-        const {args,name,ids}=request;
-        if(profile)applySpace(w,role,{action:'spaceProfile',...profile,markdown:String(args.markdown)});
-        else if(name==='delete_memory'){
-          const m=nodes[0];
-          saveMaterial(w,role,{...m,archived:true,version:m.version+1,updated:Date.now()});
-          w.stages.invalidateRecord(role,m.id);
-        }else if(name==='move_memory'){
-          const m=nodes[0];
-          saveMaterial(w,role,{...m,version:m.version+1,updated:Date.now()});
-          setLabel(w,role,m.id,{folder:args.target_folder_path?folderPath(String(args.target_folder_path)):''});
-        }else applySpace(w,role,{action:'spaceLink',space,source:ids[0],target:ids[1],remove:name==='delete_memory_link',
-          type:String(args.new_link_type??args.link_type),weight:Number(args.weight??edge?.weight??1),
-          description:String(args.description??edge?.description??'')});
+        const value=JSON.parse(String(row.value));
+        if(['merge_duplicates','link_duplicates'].includes(value.request.name))reviewMaintenance(w,role,value,true);
+        else{
+          const {request,nodes,profile,edge}=read(row);
+          const {args,name,ids}=request;
+          if(profile)applySpace(w,role,{action:'spaceProfile',...profile,markdown:String(args.markdown)});
+          else if(name==='delete_memory'){
+            const m=nodes[0];
+            saveMaterial(w,role,{...m,archived:true,version:m.version+1,updated:Date.now()});
+            w.stages.invalidateRecord(role,m.id);
+          }else if(name==='move_memory'){
+            const m=nodes[0];
+            saveMaterial(w,role,{...m,version:m.version+1,updated:Date.now()});
+            setLabel(w,role,m.id,{folder:args.target_folder_path?folderPath(String(args.target_folder_path)):''});
+          }else applySpace(w,role,{action:'spaceLink',space,source:ids[0],target:ids[1],remove:name==='delete_memory_link',
+            type:String(args.new_link_type??args.link_type),weight:Number(args.weight??edge?.weight??1),
+            description:String(args.description??edge?.description??'')});
+        }
       }
+      w.db.prepare("UPDATE memory_maintenance SET state=?,touched=?,version=coalesce((SELECT json_extract(e.value,'$.version') FROM memory_entities e WHERE e.id=bucket AND e.space=memory_maintenance.space),version) WHERE role_id=? AND space=? AND job=? AND state='review'")
+        .run(op.approve?'approved':'rejected',Date.now(),role,space,op.id);
       w.db.prepare('DELETE FROM memory_tool_reviews WHERE role_id=? AND id=?').run(role,op.id);
     });
     if(op.approve)service.invalidate(role);
   }
   return {items:rows().map(r=>{
     const base={id:String(r.id),created:Number(r.created),name:JSON.parse(String(r.value)).request.name};
-    try{return {...base,detail:read(r).detail}}catch{return {...base,stale:true}}
+    try{return {...base,detail:['merge_duplicates','link_duplicates'].includes(base.name)?reviewMaintenance(w,role,JSON.parse(String(r.value))):read(r).detail}}catch{return {...base,stale:true}}
   })};
 }
