@@ -1,5 +1,5 @@
 function createBubbles({state,systemLocale,systemText,esc,pic,name,walletMoney,amber,withdrawnLabel,messageQuotes,
-    chatDeliveryStatus,displayChatMessage,uiIcon,voiceAddressText,sttMicIcon,deliveryOrder,
+    chatDeliveryStatus,displayChatMessage,activeVoiceReceipts,uiIcon,voiceAddressText,sttMicIcon,deliveryOrder,
     giftLid,deliveryChatCard,player,musicTracks,musicIcon,musicCardCover,musicCardTrack,
     shopData,shopChatCard,toysInviteCard,trailCard,chatGiftMedia,formatCallDuration}){
 // During a save, redraws must keep the last confirmed state, including an unsaved removal.
@@ -118,6 +118,13 @@ function renderBubble(m,index=state.messages.indexOf(m)){
   if(typeof displayChatMessage==='function')m=displayChatMessage(m);
   if(!m)return '';
   if(m.revoked)return '<div class="archived-notice" data-keep-language>'+esc(withdrawnLabel(m))+'</div>';
+  if(m.author==='char'&&m.charMedia?.kind==='voice'&&m.charMedia.status==='pending'){
+    // An interrupted page may leave a pending receipt without a recoverable recording.
+    // Preserve access to that transcript without exposing it during a live synthesis.
+    if(activeVoiceReceipts.has(m.charMedia))return '';
+    return '<details class="bubble char-bubble"><summary>'+voiceAddressText('查看文字','Transcript')+
+      '</summary><span class="bubble-text" data-keep-language>'+esc(m.text)+'</span></details>';
+  }
   const isChar=m.author==='char'||m.author==='assistant',quotes=messageQuotes(m);
   const controls=' data-bubble="'+index+'" tabindex="0" aria-label="'+esc(systemText('消息操作'))+'"';
   if(m.author==='system')return '<div class="chat-status-item"'+controls+'><span data-keep-language>'+esc(m.text||'')+'</span></div>';

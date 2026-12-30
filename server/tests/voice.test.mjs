@@ -10,6 +10,7 @@ import {ConfigRepository} from '../dist/b2/repository.js';
 test('voice configuration and native STT/TTS use independent snapshots, credentials and validation',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'snow-phone-voice-'));
   const file=join(dir,'synthetic.sqlite3'),repo=new ConfigRepository(file);
+  repo.enableBill(id=>['speaker','other-role'].includes(id)?'Synthetic':undefined);
   const port=8765,origin='http://127.0.0.1:'+port,prefix='/api/v1/b2/voice';
   const bootstrap='synthetic_voice_session_1234567890';
   const seen=[];
@@ -30,7 +31,7 @@ test('voice configuration and native STT/TTS use independent snapshots, credenti
   t.after(async()=>{await app.close();rmSync(dir,{recursive:true,force:true});});
   const common={host:'127.0.0.1:'+port,origin};
   const session=await app.inject({method:'POST',url:'/api/v1/b2/session',headers:{...common,authorization:'Bearer '+bootstrap}});
-  const headers={...common,cookie:session.headers['set-cookie'].split(';')[0],'x-snow-csrf':session.json().csrf};
+  const headers={...common,cookie:session.headers['set-cookie'].split(';')[0],'x-snow-csrf':session.json().csrf,'x-sp-bill-role':'speaker'};
   const invoke=(method,path,payload,override={})=>app.inject({method,url:prefix+path,headers:{...headers,...override},payload});
   const ok=async(method,path,body)=>{
     const response=await invoke(method,path,body);
@@ -89,6 +90,33 @@ test('voice configuration and native STT/TTS use independent snapshots, credenti
   assert.equal(result.detail.calls,1);
   assert.match(seen.at(-1).url.pathname,/char-voice$/);
   assert.deepEqual(JSON.parse(Buffer.from(seen.at(-1).request.body)),{text:'你好',model_id:'tts-model',voice_settings:{stability:0}});
+  const diag=()=>repo.bill.list()[0].speech;
+  const first=diag();
+  assert.ok(first?.voice&&first.settings&&first.scope);
+  await ok('POST','/tts',speak({...explicit,attemptId:randomUUID(),text:'PRIVATE English sample'}));
+  assert.deepEqual(diag(),first);
+  await ok('POST','/tts',speak());
+  assert.notEqual(diag().voice,first.voice);
+  assert.equal(diag().settings,first.settings);
+  await invoke('POST','/tts',speak(),{'x-sp-bill-role':'other-role'});
+  assert.notEqual(diag().scope,first.scope);
+  for(const role of ['', 'not-a-role']){
+    await invoke('POST','/tts',speak(),{'x-sp-bill-role':role});
+    assert.equal(diag().scope,undefined);
+  }
+  await ok('PATCH','/settings/'+a.id,make('tts','speech',undefined,{voiceId:'default-voice',parameters:{stability:0.7}}));
+  await ok('POST','/tts',speak());
+  assert.notEqual(diag().settings,first.settings);
+  await ok('PATCH','/settings/'+a.id,make('tts','speech',undefined,{voiceId:'default-voice',parameters:{stability:0}}));
+  rejection=JSON.stringify({detail:{status:'missing_permissions',message:'PRIVATE synthetic-tts-key',param:'voice_id'}});
+  await invoke('POST','/tts',speak());
+  assert.equal(diag().code,'missing_permissions');
+  assert.equal(diag().field,'voice_id');
+  rejection=JSON.stringify({error:{code:'PRIVATE',param:'PRIVATE',message:'PRIVATE'}});
+  await invoke('POST','/tts',speak());
+  assert.equal(diag().code,'unclassified');
+  assert.doesNotMatch(JSON.stringify(repo.bill.list()),/PRIVATE|synthetic-tts-key|char-voice|default-voice|speech\.example/);
+  rejection=undefined;
   assert.equal((await invoke('POST','/tts',explicit)).json().error,'duplicate_attempt');
   assert.equal((await invoke('POST','/tts',speak({voiceId:'unbound'}))).json().error,'voice_id_binding_required');
   const audio={attemptId:randomUUID(),mime:'audio/webm',audio:Buffer.from([26,69,223,163,1,2]).toString('base64')};

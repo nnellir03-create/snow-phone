@@ -275,8 +275,25 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     void client.billResult?.(result.requestId,'saved');
     job.pendingBill=undefined;
     draft.notify();
-    const presentation=presentChatReplies(job,replies,temporary,session);
     if(session?.aborted)return;
+    // Synthesis belongs to the saved message. A new turn may replace the chat job
+    // while the audio is in flight, but must never inherit its status or autoplay.
+    let voiceTask,mediaError;
+    if(mediaMessage?.charMedia?.kind==='voice'&&state.messages.includes(mediaMessage)){
+      const signal=session?AbortSignal.any([session,controller.signal]):controller.signal;
+      voiceTask=completeCharMedia(mediaMessage,char,signal,()=>!mediaMessage.revoked).then(error=>{
+        if(signal.aborted||!state.messages.includes(mediaMessage)||mediaMessage.revoked)return;
+        mediaError=error;
+        const current=chatResults.get(id);
+        const sameTurn=current?.message===message&&current.requestId===result.requestId;
+        if(sameTurn)current.mediaError=error;
+        if(route.page!=='chat'||route.roleId!==id)return;
+        const thread=view.querySelector('#thread');
+        if(thread)chatPlaybackApi.refreshChatThread(thread);
+        if(!error&&sameTurn)playCompletedVoice(id,mediaMessage);
+      }).catch(()=>{ /* The text was committed. Never replay a synthesis request. */ });
+    }
+    const presentation=presentChatReplies(job,replies,temporary,session);
     if(body.personal?.voiceCall&&result.reply.voiceCall===true&&mayOfferAgentCall(id)&&route.page==='chat'&&route.roleId===id&&!controller.signal.aborted)
       showAgentVoiceCall(id,attemptId);
     const {reply:completedReply,avatarSession,...detail}=result;
@@ -287,8 +304,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
         trailGames.set(id,confirmed);
       }catch{job.notices.push(voiceAddressText('游戏邀请保存未确认，请在大厅核对。','Invitation unconfirmed. Check Games.'));}
     }
-    let mediaError;
-    if(mediaMessage?.charMedia){
+    if(mediaMessage?.charMedia?.kind==='image'){
       // Keep the original session and cancel handle, but let a new turn interrupt playback.
       if(chatPlaybackApi.chatPlayback?.job===job){
         pending.delete(id);
@@ -313,6 +329,8 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     const feedback=agentNotice?.(job.agentState);
     if(feedback)job.notices.push(feedback);
     chatResults.set(id,{notice:turnStatus(job),requestId:result.requestId,message,replaced,detail:completedReply?{...detail,...(music&&{musicShareSaved:Number(musicSaved)})}:undefined,mediaError});
+    // Returning the promise runs finally now, releasing the turn before audio arrives.
+    return voiceTask;
   }catch(error){
     if(managedTasks&&session?.aborted)return;
     if(job.pendingBill)void globalThis.SnowPhoneModelClient?.billResult?.(job.pendingBill,'discarded');

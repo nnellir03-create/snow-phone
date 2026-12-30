@@ -5,8 +5,8 @@ const hearts=new Map(),natural=new Set(),expanded=new Set();
 function heartContent(id){
   const h=hearts.get(id),en=systemLocale()==='en';
   const date=new Date(h.at);
-  const time=date.toLocaleString(en?'en-GB':'zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
-  return '<span>'+esc(h.first)+'</span><span>'+esc(h.third)+'</span><time datetime="'+date.toISOString()+'">'+
+  const time=date.toLocaleTimeString(en?'en-GB':'zh-CN',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  return '<span>'+esc(h.first)+'</span><time datetime="'+date.toISOString()+'">'+
     (en?'Updated ':'更新于 ')+esc(time)+'</time>';
 }
 function heartEnabled(r){
@@ -23,6 +23,14 @@ view?.addEventListener('toggle',event=>{
   const id=event.target.dataset?.heartRole;
   if(id)expanded[event.target.open?'add':'delete'](id);
 },true);
+function collapseHeart(id){
+  expanded.delete(id);
+  const bubble=view.querySelector('.wake-heart[open]');
+  if(bubble&&bubble.dataset.heartRole===id)bubble.open=false;
+}
+view?.addEventListener('click',event=>{
+  if(route.page==='chat'&&!event.target.closest('.wake-heart,.bubble,button,input,textarea,select,a,details,[role="button"],[contenteditable]'))collapseHeart(route.roleId);
+},true);
 function paintHeart(){
   const header=view.querySelector('.chat-header');
   if(!header)return;
@@ -37,7 +45,8 @@ function paintHeart(){
 }
 function storeHeart(id,heart){
   if(!Number.isSafeInteger(heart?.at)||heart.at>8640000000000000||heart.at<=(hearts.get(id)?.at??0))return false;
-  if(![heart.first,heart.third].every(text=>typeof text==='string'&&text.trim()))return false;
+  if(typeof heart.first!=='string'||!heart.first.trim()||
+    heart.third!==undefined&&(typeof heart.third!=='string'||!heart.third.trim()))return false;
   hearts.set(id,heart);
   return true;
 }
@@ -109,5 +118,5 @@ function chat(){
   '<div id="extraStatus" class="extra-status" role="status"></div>';
 }
 
-  return {acceptHeart,syncHearts,heartSettings,visibleInChat,messages,eligibleChatContext,modelConversation,chat};
+  return {acceptHeart,collapseHeart,syncHearts,heartSettings,visibleInChat,messages,eligibleChatContext,modelConversation,chat};
 }

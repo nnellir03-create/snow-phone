@@ -122,7 +122,7 @@ export function wakeAnswer(value:unknown,turn?:WakeTurn):{answer:unknown;command
 
 const line=contactText(200).refine(s=>safeSenseText(s)&&
   !/(?:chain.of.thought|system prompt|reasoning|analysis|思维链|推理过程|推理過程|系统提示|系統提示|分析[:：])/iu.test(s));
-const heartSchema=z.strictObject({first:line,third:line}).refine(h=>Array.from(h.first+h.third).length<=100);
+const heartSchema=z.strictObject({first:line,third:line.optional()}).refine(h=>Array.from(h.first+(h.third??'')).length<=100);
 export type WakeHeart=z.infer<typeof heartSchema>;
 
 export function readWakeReply(output:string,turn?:WakeTurn,allowHeart=true){

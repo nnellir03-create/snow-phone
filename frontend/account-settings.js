@@ -286,6 +286,7 @@ function createAccountSettings({phoneDialogs,state,pageWrites,systemLocale,syste
     test:tr('测试','Test'),chat:tr('聊天回复','Chat reply'),app:tr('应用请求','App')
   })[id]||tr('应用请求','App');
   const purpose=id=>({
+    'voice-preview':tr('语音试听','Voice preview'),
     'private-chat-image':tr('私聊配图','Chat image'),'private-chat-auto-image':tr('角色发图','Character image'),
     'character-avatar':tr('角色头像','Character avatar'),'moments-image':tr('动态配图','Moment image'),
     'garden-image':tr('花园配图','Garden image'),'peek-video-cover':tr('视频封面','Video cover'),
@@ -369,6 +370,27 @@ function createAccountSettings({phoneDialogs,state,pageWrites,systemLocale,syste
       [tr('缓存状态','Cache'),cache]
     ].map(([key,value])=>'<div><dt>'+key+'</dt><dd>'+value+'</dd></div>').join('')+'</dl>';
   }
+  function speechInfo(row){
+    if(row.scene!=='voice-tts')return '';
+    const info=row.speech,lines=[];
+    if(info?.code){
+      const reason=info.code==='unclassified'?tr('未识别拒绝原因','Unclassified rejection'):
+        [info.code,info.field].filter(Boolean).join(' / ');
+      lines.push(esc(reason));
+    }
+    if(row.purpose!=='voice-preview'){
+      const preview=requests.filter(r=>r.scene==='voice-tts'&&r.purpose==='voice-preview'&&r.status==='ok'&&
+        info?.scope&&r.speech?.scope===info.scope&&r.speech.voice&&r.speech.settings)
+        .sort((a,b)=>Math.abs(a.at-row.at)-Math.abs(b.at-row.at))[0];
+      if(preview&&info.voice&&info.settings){
+        const at=new Date(preview.at).toLocaleTimeString(systemLocale(),{hourCycle:'h23'});
+        lines.push(tr('对比 ','Compared with ')+esc(at)+tr(' 的试听',' preview'),
+          info.voice===preview.speech.voice?tr('音色一致','Same voice'):tr('音色不同','Different voice'),
+          info.settings===preview.speech.settings?tr('参数一致','Same settings'):tr('参数不同','Different settings'));
+      }else if(row.status==='failed')lines.push(tr('暂无可对比的成功试听','No comparable successful preview'));
+    }
+    return lines.length?'<p data-speech-diagnostic>'+lines.join(' · ')+'</p>':'';
+  }
   function card(row){
     const date=new Date(row.at),two=n=>String(n).padStart(2,'0');
     const stamp=two(date.getMonth()+1)+'/'+two(date.getDate())+' '+two(date.getHours())+':'+two(date.getMinutes());
@@ -378,7 +400,7 @@ function createAccountSettings({phoneDialogs,state,pageWrites,systemLocale,syste
     const report=Object.values(usage).some(known)?tr('接口用量','Reported usage'):tr('用量未知','Usage unknown');
     return '<article class="sp-card" data-bill-entry><header><h3>'+scene(row.scene)+'</h3><time datetime="'+date.toISOString()+'">'+stamp+'</time></header>'+
       '<p>'+sub.join(' · ')+'</p><div class="sp-chips">'+chips+'<span class="sp-'+color+'">'+status+'</span></div>'+
-      (notice?'<p data-bill-save-notice>'+notice+'</p>':'')+
+      (notice?'<p data-bill-save-notice>'+notice+'</p>':'')+speechInfo(row)+
       '<div class="sp-chips"><span>'+report+'</span><span>'+(known(row.duration)?(row.duration/1000).toFixed(1)+'s':unknown())+'</span>'+
       (row.http>=400?'<span>HTTP '+esc(row.http)+'</span>':'')+'</div>'+
       '<div class="sp-bytes">'+tr('请求体 ','Request size ')+size(row.bytes)+'</div>'+metrics(usage)+composition(row.parts,row.id,row.trace)+'</article>';

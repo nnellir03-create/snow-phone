@@ -30,7 +30,7 @@
 
 账号版[记忆空间](MEMORY.md#账号空间运行时)继续使用同源 POST `/api/v1/business/memory/bind` 与 `/api/v1/business/memory/action`。操作携带当前角色绑定 ref。spaceFolder 按 space、path 和可选 destination 或 remove 操作目录。spaceLink 指定有向 source、target、remove，可传 type、weight（0–1）、description。editChunk 校验资料版本与零起始段落 index。spaceGraph 返回当前空间的授权实体和有向关系，rankPreview 使用草稿权重，indexBatch 支持重建。设备密钥仅按操作和授权渠道传递，缺少语义服务时试算仍可返回其他通道。无空间绑定的旧提案审批返回 409 memory_legacy_unavailable，不回写旧库。
 
-账号版的主动联系结果可附带 [头像下的心声](WAKE_V2.md#头像下的心声) `heart: {first, third, at}`，与 `message` 同级。发送和沉默均可携带，`at` 为服务端毫秒时间戳。已有 `POST /api/v1/b2/timed-work` 通过 `hearts` 返回获准角色的 `role`、`natural` 和可选的 `heart`，供重新打开页面和后台同步使用。
+账号版的主动联系结果可附带 [头像下的心声](WAKE_V2.md#头像下的心声) `heart: {first, at}`，与 `message` 同级。旧数据可带 `third`，界面只显示 `first`。发送和沉默均可携带，`at` 为服务端毫秒时间戳。已有 `POST /api/v1/b2/timed-work` 通过 `hearts` 返回获准角色的 `role`、`natural` 和可选的 `heart`，供重新打开页面和后台同步使用。
 
 账号版[自主唤醒接口与版本校验](WAKE_V2.md#接口与存储)使用同源 `POST /api/v1/b2/wake-v2`。自然节律配置和角色授权分别校验版本，关页运行须另行授权。固定间隔单独保存。`POST /api/v1/b2/timed-work` 对走自然节律的 idle 和 sense 任务标记 `autonomous: true`，仅用于前台调度，执行时服务端重新检查角色授权。
 
@@ -86,6 +86,12 @@
 - 同轮先发后撤的文字仅在当次页面短暂显示，持久化结果只保留撤回提示。手动撤回正在生成回复的来源消息会取消该次生成。
 
 ### 语音错误诊断
+
+「设置 → 侧栏 → Token 账单」的语音合成明细保留可识别的上游拒绝码和字段名。朗读会与最近 30 条账单中时间最接近的同角色成功试听对比，分别显示音色、合成参数是否一致。参数包括服务地址、协议、模型、音色设置和输出格式，不含正文和密钥。账单只接收本账号运行期间生成的临时比对标记，不保存原始音色 ID 或服务地址。角色标识缺失或无效、账号服务重新载入、旧账单缺少标记或没有对应试听时，无法对比。不会为诊断发起额外语音请求。
+
+角色页可选择中英文固定短句试听，选择只对当前表单生效。普通文字朗读优先使用已保存的角色音色。供应商拒绝时，弹窗展示可用的 HTTP 状态和受限错误码，点「重试」才会再次请求。不会改用其他音色或供应商。
+
+自动语音在回复保存后与气泡展示并行合成，后续文字和下一轮对话可继续。合成期间隐藏正文，成功后在原位置显示语音条并提供「查看文字」。失败时保留文字和手动播放入口。
 
 合成、识别、模型目录和音色目录的操作标记分别是 `tts`、`stt`、`models`、`voices`。供应商 HTTP 错误仅返回白名单原因 `upstreamCode` 和可识别的字段名 `upstreamParam`。未识别的原因显示 `unclassified`。不回显供应商原文、请求文本、音色 ID 或密钥。不会自动重试。目录请求不计入模型请求账单。
 

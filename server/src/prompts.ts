@@ -388,4 +388,4 @@ export function contactFormatV1(limit:number,texting:boolean,kinds:string[],stic
     (stickers?' Without media, you may add stickerIndex from the supplied list.':'');
 }
 
-export const wakeHeartV1=' On send or skip, include "heart":{"first":"first-person feeling","third":"third-person gesture"}. At most 100 characters combined. No reasoning or private details.';
+export const wakeHeartV1=' On send or skip, include "heart":{"first":"a brief first-person feeling"}. Use at most 100 characters. Omit gestures, actions, stage directions, reasoning and private details.';

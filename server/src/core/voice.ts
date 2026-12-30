@@ -1,4 +1,5 @@
 import {request as httpRequest} from 'node:http';
+import {createHmac,randomBytes} from 'node:crypto';
 import {Readable} from 'node:stream';
 import {z} from 'zod';
 import {mediaBill,type TokenBill,type BillRound} from './token-bill.ts';
@@ -23,7 +24,9 @@ const speechErrors:Record<string,string>={
   invalid_voice_settings:'voice_request_rejected',invalid_stability:'voice_request_rejected',
   rate_limit_exceeded:'voice_rate_limited',too_many_concurrent_requests:'voice_rate_limited',
   text_too_long:'voice_text_too_long',voice_not_allowed:'voice_permission_denied',
-  permission_denied:'voice_permission_denied',missing_permissions:'voice_permission_denied'
+  permission_denied:'voice_permission_denied',missing_permissions:'voice_permission_denied',
+  insufficient_permissions:'voice_permission_denied',subscription_required:'voice_permission_denied',
+  detected_unusual_activity:'voice_permission_denied',content_policy_violation:'voice_request_rejected'
 };
 const speechFields=new Set(['model','model_id','voice_id','text','voice_settings','stability',
   'similarity_boost','speed','style','use_speaker_boost','output_format','language_code','file']);
@@ -110,6 +113,9 @@ const privateQwen:Transport=async(url,input)=>{
 export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:VoiceRepository,
   transport?:Transport,approveAddress?:(url:URL,signal:AbortSignal)=>Promise<unknown>,timeout?:number,remoteOnly=false,qwenLinked=false,bill?:TokenBill){
   const send=transport??httpsTransport(policy);
+  // Compare only within this account runtime. Neither the salt nor request text goes into the bill.
+  const salt=randomBytes(32);
+  const tag=(parts:unknown[])=>createHmac('sha256',salt).update(JSON.stringify(parts)).digest('hex').slice(0,24);
   function endpoint(form:Pick<z.infer<typeof voiceConfig>,'base'|'protocol'|'capability'>){
     const base=canonical(form.base,form.protocol,form.capability);
     if(remoteOnly&&!qwenLinked&&base.protocol!=='https:')return fail(422,'voice_cloud_endpoint_required');
@@ -203,6 +209,7 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
             groupDenied=message.includes('令牌')&&message.includes('分组');
           }
         }catch{pending.signal.throwIfAborted();}
+        if(options.synthesis)options.round?.speechRejection(groupDenied?'token_group_denied':rejection.upstreamCode,rejection.upstreamParam);
         if(groupDenied)throw new ServiceError(502,'voice_token_group_denied');
         const code=speechErrors[rejection.upstreamCode]??
           ({401:'voice_authentication_failed',403:'voice_permission_denied',404:'voice_upstream_not_found',
@@ -257,7 +264,11 @@ export function registerVoice(app:FastifyInstance,access:LocalAccess,repository:
     const url=new URL('text-to-speech/'+encodeURIComponent(voice)+'?output_format=mp3_44100_128',cfg.base);
     const bytes=Buffer.from(JSON.stringify({text:body.text,model_id:cfg.model,
       voice_settings:Object.keys(cfg.parameters).length?cfg.parameters:undefined}));
-    const round=bill?.task('voice-tts',cfg,mediaBill(req,'voice-tts')).round([{role:'user',content:body.text}]);
+    const meta=mediaBill(req,'voice-tts');
+    const round=bill?.task('voice-tts',cfg,{...meta,speech:{
+      scope:meta.role?tag(['role',meta.role]):'',voice:tag(['voice',cfg.base,voice]),
+      settings:tag(['settings',cfg.base,cfg.protocol,cfg.model,Object.entries(cfg.parameters).sort(),url.search])
+    }}).round([{role:'user',content:body.text}]);
     return request(req,reply,{round,url,key:cfg.key,model:cfg.model,bytes,contentType:'application/json',attempt:owner+':'+body.attemptId,synthesis:true,
       consume:async(response,signal)=>{
         if(response.headers.get('content-type')?.split(';')[0]!=='audio/mpeg')return fail(502,'voice_invalid_audio');

@@ -147,6 +147,7 @@ view.addEventListener('change',event=>{
 });
 function roleVoice(){
   return heading('角色语音配置')+'<form id="roleVoiceForm" class="glass">'+field('ElevenLabs Voice ID','voiceId',role().voiceId)+
+    '<label class="line">'+forumText('试听语言','Preview language')+'<select name="sampleLanguage"><option value="zh">中文</option><option value="en">English</option></select></label>'+
     '<div class="row"><button type="button" class="soft" data-action="testRoleVoice">测试语音</button><button class="primary">保存</button></div>'+
     '<p id="modelStatus" role="status"></p><div id="audioResult"></div></form>';
 }

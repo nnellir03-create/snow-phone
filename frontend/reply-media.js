@@ -1,5 +1,5 @@
 function createReplyMedia({coreModelRequest,legacyStore,state,pageWrites,route,pic,save,managedTasks,chatJobs,avatarAttempts,
-    avatarChangeEnabled,modelClient,textRequestFailure,taskTextHash,saveRecoveredTask,
+    avatarChangeEnabled,modelClient,textRequestFailure,activeVoiceReceipts,taskTextHash,saveRecoveredTask,
     refreshRecoveredChat,generateAppImage,voiceAPI,requestVoice,voiceUpload,uuid}){
 async function completeCharAvatar(action,char,job,avatarSession){
   if(action.type!=='change_avatar'||avatarAttempts.has(job.message))return;
@@ -117,6 +117,7 @@ async function recoverCharMedia(kind,context,result,body,signal){
 async function completeCharMedia(message,char,signal,permitted=()=>true){
   const session=globalThis.snowAccount?.signal;
   const media=message.charMedia;
+  if(media.kind==='voice')activeVoiceReceipts.add(media);
   const speaker={id:char.id,voiceId:char.voiceId,voiceBase:char.voiceBase,text:message.text};
   const current=()=>state.messages.includes(message)&&message.charMedia===media;
   const check=()=>{
@@ -163,6 +164,8 @@ async function completeCharMedia(message,char,signal,permitted=()=>true){
     media.status=signal.aborted||error.message==='request_cancelled'?'cancelled':'failed';
     await save();
     if(media.status==='failed')return (media.kind==='voice'?'语音生成失败 · ':'配图失败 · ')+textRequestFailure(error);
+  }finally{
+    if(media.kind==='voice')activeVoiceReceipts.delete(media);
   }
 }
 

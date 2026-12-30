@@ -102,7 +102,7 @@ function musicCardTrack(message){
 function musicChatPreview(message){
   if(message?.revoked)return withdrawnLabel(message);
   const share=message?.musicShare;
-  if(!share?.song||message.author!=='user')return message?.text;
+  if(!share?.song||message.author!=='user')return;
   return ['♫ '+share.song.title,share.song.artist,share.note].filter(Boolean).join(' · ');
 }
 // The memory service checks the persisted text against the chat input, including on later turns.

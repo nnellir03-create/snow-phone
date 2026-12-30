@@ -43,6 +43,30 @@ for(const kind of ['image','voice'])test('active wake commits '+kind+' once thro
   assert.deepEqual(failures,[]);
 });
 
+test('wake heart closes on a blank tap and a delivered proactive message, even without a new heart',async t=>{
+  const {page,failures}=await openAccount(t,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}}],
+    messages:[],settings:{toggle0:true,interval:1440}},html=>probePhone(html,
+    "globalThis.tryWake=()=>checkAccountContact({scheduled:true,tasks:[{kind:'idle',role:'a'}]});globalThis.openHeart=()=>{state.settings.systemLanguage='zh-CN';go('chat','a');syncHearts([{role:'a',heart:{first:'I feel hopeful.',third:'He waves.',at:Date.UTC(2026,11,30,7,29,13)}}])}"));
+  await page.route('**/api/v1/b2/account-wake',route=>route.fulfill({json:{message:{
+    id:randomUUID(),role:'a',author:'char',kind:'proactive',text:'Hello there',createdAt:Date.now()}}}));
+  await page.goto(origin,{waitUntil:'networkidle'});
+  await page.evaluate(()=>globalThis.openHeart());
+  const bubble=page.locator('.wake-heart'),summary=bubble.locator('summary');
+  await summary.tap();
+  await page.locator('#chatForm textarea[name=message]').tap();
+  assert.equal(await bubble.evaluate(el=>el.open),true,'the composer is not blank chat space');
+  await page.locator('#thread').tap({position:{x:10,y:260}});
+  const blankClosed=await bubble.evaluate(el=>!el.open);
+  if(blankClosed)await summary.tap();
+  await page.evaluate(()=>globalThis.tryWake());
+  await page.locator('#thread').getByText('Hello there',{exact:true}).waitFor();
+  assert.deepEqual([blankClosed,await bubble.evaluate(el=>!el.open)],[true,true]);
+  await summary.tap();
+  assert.equal(await bubble.locator('time').innerText(),'更新于 15:29');
+  assert.doesNotMatch(await bubble.textContent(),/He waves/);
+  assert.deepEqual(failures,[]);
+});
+
 test('wake heart bubble updates in place, collapses and follows contact settings',async t=>{
   const {page}=await openAccount(t,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}},{id:'b',name:'Another',permissions:{0:true}}],
     messages:['user','char'].map((author,i)=>({author,role:'a',id:randomUUID(),text:'Original '+author,createdAt:Date.now()-60000+i})),
@@ -112,7 +136,9 @@ test('wake heart bubble updates in place, collapses and follows contact settings
   assert.doesNotMatch(await bubble.innerText(),/I miss you 1/);
   assert.equal(await draft.inputValue(),'Unsent');
   assert.deepEqual(await styles(),original);
-  assert.equal(await card.locator(':scope > span').last().innerText(),'He smiles.');
+  assert.deepEqual(await card.locator(':scope > span').allInnerTexts(),['I miss you 2']);
+  assert.doesNotMatch(await card.textContent(),/He smiles\./);
+  assert.match(await card.locator('time').innerText(),/^Updated \d{2}:\d{2}$/);
   assert.equal(await bubble.locator('time').count(),1);
   await bubble.locator('summary').click();
   await bubble.locator('time').waitFor({state:'hidden'});
@@ -131,7 +157,7 @@ test('wake heart bubble updates in place, collapses and follows contact settings
   assert.equal(await bubble.count(),1);
   await page.evaluate(()=>globalThis.syncTestHeart());
   assert.match(await bubble.textContent(),/I miss you 2/);
-  await page.evaluate(()=>globalThis.syncTestHeart({first:'I feel better.',third:'He smiles.',at:Date.now()+1000}));
+  await page.evaluate(()=>globalThis.syncTestHeart({first:'I feel better.',at:Date.now()+1000}));
   assert.match(await bubble.textContent(),/I feel better/);
   await page.evaluate(()=>globalThis.syncTestHeart(undefined,false));
   await page.evaluate(()=>globalThis.disableHeart());

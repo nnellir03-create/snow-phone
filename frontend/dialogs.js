@@ -102,6 +102,6 @@ globalThis.SnowPhoneDialogs=(()=>{
     event.stopImmediatePropagation();
     dismiss(dialog);
   },true);
-  return {show,dismiss,top,alert:text=>question('alert',text),confirm:text=>question('confirm',text),
+  return {show,dismiss,top,alert:text=>question('alert',text),confirm:(text,label)=>question('confirm',text,label),
     prompt:text=>question('prompt',text)};
 })();
