@@ -9,7 +9,9 @@ export const chatFormat=z.strictObject({
   stickers:z.array(z.tuple([z.int().nonnegative(),z.string().trim().min(1).max(32)])).max(64).optional()
 });
 export type ChatFormat=z.infer<typeof chatFormat>;
-const line=contactText(16000);
+// Preserve line breaks inside a bubble while applying the same safety checks to its text.
+const safeLine=contactText(16000);
+const line=z.string().trim().min(1).max(16000).refine(text=>safeLine.safeParse(text.replace(/\r?\n/g,' ')).success);
 export const contactFields={
   text:z.union([line,z.array(line).min(1).max(100)]),
   media:mediaAction.optional(),stickerIndex:z.int().nonnegative().optional()

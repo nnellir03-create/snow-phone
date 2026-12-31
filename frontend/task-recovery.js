@@ -31,7 +31,7 @@ function mergeChatInsights(previous,patch){
 function applyChatQuotes(replies,chatActions,sticker){
   if(replies.length&&stickerAllowed(state.settings,sticker))replies.at(-1).stickerIndex=sticker.index;
   for(const {index,refs} of chatActions?.quotes||[]){
-    replies[index].quotes=refs.map(({id,archived,attemptId})=>({id,...(archived&&{archived}),...(attemptId&&{attemptId})}));
+    replies[index].quotes=refs.map(({id,archived,attemptId,bubbleId})=>({id,...(bubbleId&&{bubbleId}),...(archived&&{archived}),...(attemptId&&{attemptId})}));
     if(refs.some(r=>r.archived))replies[index].quotePreviews=refs.map(r=>r.archived?r.preview:null);
   }
 }
@@ -219,7 +219,7 @@ async function recoverContact({path,context,body,type},signal){
       const row=data.messages.find(m=>m.id===message.id);
       return allowed(data)&&row&&!row.revoked&&Object.keys(message).every(key=>row[key]===message[key])&&
         following.every((text,index)=>data.messages.some(m=>m.role===role&&m.author==='char'&&m.kind==='proactive'&&
-          !m.revoked&&m.text===text&&m.createdAt===message.createdAt+index+1));
+          !m.revoked&&m.deliveryId===message.id&&m.text===text&&m.createdAt===message.createdAt+index+1));
     };
     return legacyStore.withConfirmedPage(saved=>{
       if(signal?.aborted||!delivered(state)||!delivered(saved))return false;
@@ -242,6 +242,7 @@ async function recoverContact({path,context,body,type},signal){
   };
   const replies=[message,...following.map((text,index)=>({id:uuid(),role,author:'char',kind:'proactive',
     text,createdAt:message.createdAt+index+1}))];
+  if(following.length)for(const reply of replies)reply.deliveryId=message.id;
   if(!await saveRecoveredTask(signal,data=>allowed(data)&&!data.messages.some(m=>m.id===message.id)&&
       (!following.length||data.settings?.replies2&&following.length<(data.settings.maxReplies??3)),
     data=>{

@@ -17,6 +17,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
   if(pending.has(id)||session?.aborted)return;
   const controller=new AbortController();
   const siblings=replaced?.attemptId?state.messages.filter(item=>item.role===id&&item.attemptId===replaced.attemptId):
+    replaced?.deliveryId?state.messages.filter(item=>item.role===id&&item.deliveryId===replaced.deliveryId):
     replaced?[replaced]:[];
   if(message.revoked||siblings.some(m=>m.revoked))return;
   const originalReplies=siblings.map(item=>({item,text:item.text}));

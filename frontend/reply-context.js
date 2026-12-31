@@ -1,6 +1,6 @@
 // Snapshot preceding messages before the turn id is saved. Later inputs are sampled
 // separately to preserve the original order of avatar, weather and character-life reads.
-function createReplyContext({state,messages,eligibleChatContext,worldbookContext,chatPersona,
+function createReplyContext({legacyStore,state,messages,eligibleChatContext,worldbookContext,chatPersona,
     chatReplyLanguages,savedReactions,hasForegroundTools,habitChatContext,
     sharedReadingContext,authorizedPhonePreview,readCharacterActivity,sampleLocalTime,localDay}){
   const projection=object=>Object.fromEntries(Object.entries(object).filter(([,value])=>typeof value==='string'&&value.length<=4000));
@@ -12,7 +12,8 @@ function createReplyContext({state,messages,eligibleChatContext,worldbookContext
     const prior=[...preceding,...hidden].sort((a,b)=>(a.createdAt||0)-(b.createdAt||0))
       .filter(item=>item.text&&(!item.kind||item.kind==='voiceMessage')&&String(item.text).length<=16000).slice(-100);
     // Only the server knows which complete history turns fit this request.
-    const memories=state.settings.behavior0?[...preceding,...hidden].filter(item=>item.remembered&&item.text&&String(item.text).length<=500)
+    const earlier=state.settings.behavior0?legacyStore?.earlierMemories?.(id)??[]:[];
+    const memories=state.settings.behavior0?[...earlier,...preceding,...hidden].filter(item=>item.remembered&&item.text&&String(item.text).length<=500)
       .slice(-12).map(item=>String(item.text)):[];
     const allowReaction=state.settings.behavior8===true&&!conversation.slice(-5).some(item=>item.aiReaction);
     const parameters=Object.fromEntries(['history','maxReplies']

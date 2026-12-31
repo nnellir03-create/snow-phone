@@ -133,6 +133,9 @@ function secureRequest(policy?:EndpointPolicy,socketPath?:string):Transport {
   };
 }
 
+const interrupted=new WeakSet<Response>();
+export const bodyInterrupted=(response:Response)=>interrupted.has(response);
+
 export async function readBody(response: Response, max: number, signal: AbortSignal) {
   if (!response.body) return Buffer.alloc(0);
   const reader = response.body.getReader();
@@ -140,7 +143,10 @@ export async function readBody(response: Response, max: number, signal: AbortSig
   let size = 0;
   try {
     for (;;) {
-      const {done, value} = await abortable(reader.read(), signal);
+      const {done, value} = await abortable(reader.read(), signal).catch(error=>{
+        interrupted.add(response);
+        throw error;
+      });
       if (done) return Buffer.concat(chunks, size);
       size += value.byteLength;
       if (size > max) return fail(502, 'provider_output_too_large');

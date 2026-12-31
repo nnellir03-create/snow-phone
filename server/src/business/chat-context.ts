@@ -6,13 +6,13 @@ import {hasAccountHistory} from './account-history.ts';
 import {canWithdraw,quotePreview} from './chat-actions.ts';
 import {record,validId} from './conversation-import.ts';
 
-export type ChatRef={id:string;archived?:true;attemptId?:string;revision:number;author:string;withdrawable:boolean;preview:string};
-export type ChatEntry={role:'user'|'assistant';text:string;bubbleParts?:string[];ref?:ChatRef;withdrawn?:true};
+export type ChatRef={id:string;bubbleId?:string;archived?:true;attemptId?:string;revision:number;author:string;withdrawable:boolean;preview:string};
+export type ChatEntry={deliveryId?:string;bubbleIds?:string[];role:'user'|'assistant';text:string;bubbleParts?:string[];ref?:ChatRef;withdrawn?:true};
 export type OrderPriceTool='read_shopping_orders'|'read_takeout_orders';
 type OrderPrice={tool:OrderPriceTool;title:string;cents:number;verify:()=>boolean};
 export type LocalMemoryRef={call:string|null;id:string;revision:number};
 export type SummaryBoundary={ordinal:number;bubble:number;id:string};
-export type ChatContext={spaceProfile?:string;summary?:string;dialogueReview?:string;history:ChatEntry[];historyLimited?:true;hasEarlierTurn?:true;current:ChatRef;currentParts?:string[];quotes:(ChatRef|null)[];
+export type ChatContext={spaceProfile?:string;summary?:string;dialogueReview?:string;history:ChatEntry[];historyLimited?:true;hasEarlierTurn?:true;current:ChatRef;currentIds?:string[];currentParts?:string[];quotes:(ChatRef|null)[];
   recentOrderPrice?:(allowed:(tool:OrderPriceTool)=>boolean,visible?:ReadonlyMap<string,ChatRef>)=>OrderPrice|undefined;
   localMemoryRefs?:ReadonlyMap<string,LocalMemoryRef>;
   localMemories?:(submitted:readonly string[])=>string[];verify?:()=>boolean};
@@ -92,7 +92,8 @@ function dialogueWindow(db:DatabaseSync,role:string,ordinal:number,stamp:number|
       // Notices next to the first included message do not consume an extra turn.
       if(!needed){hasEarlierTurn=true;break;}
       openReply=author==='assistant';
-      rows.push({role:author,text:content,...(author==='user'&&!isCall&&item.bubbleParts&&{bubbleParts:messageParts(item)}),...(!isCall&&{ref:reference(row,item,old)})});
+      rows.push({role:author,text:content,...(!isCall&&item.kind==='proactive'&&item.deliveryId&&{deliveryId:item.deliveryId}),
+        ...(author==='user'&&!isCall&&item.bubbleParts&&{bubbleParts:messageParts(item),...(item.bubbleIds&&{bubbleIds:item.bubbleIds})}),...(!isCall&&{ref:reference(row,item,old)})});
       if(author==='user')needed--;
       bytes+=Buffer.byteLength(content)+12;
     }
@@ -138,8 +139,13 @@ export function contactSources(history:readonly {author:string;text:string}[]){
 export function contactHistory(db:DatabaseSync,role:string,turns:number,before=Number.MAX_SAFE_INTEGER){
   if(!turns)return [];
   const {rows}=dialogueWindow(db,role,before,null,turns,32000,dialogueSource(db));
-  return rows.reverse().filter(entry=>!entry.withdrawn).flatMap(entry=>
-    contactBubbles(entry.role==='user'?'user':'char',userBubbles(entry.text,entry.bubbleParts)));
+  let prior:string|undefined;
+  return rows.reverse().filter(entry=>!entry.withdrawn).flatMap(entry=>{
+    const bubbles=contactBubbles(entry.role==='user'?'user':'char',userBubbles(entry.text,entry.bubbleParts));
+    if(entry.deliveryId&&prior===entry.deliveryId)Object.defineProperty(bubbles[0],'continuation',{value:true});
+    prior=entry.deliveryId;
+    return bubbles;
+  });
 }
 
 export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnId:string,text:string,
@@ -161,13 +167,20 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
     const old=quote.archived===true;
     const row=(old?archived&&archived.get(role,quote.id):live.get(role,quote.id,current.ordinal)) as Row|undefined;
     const item=row&&JSON.parse(row.payload);
+    if(row&&quote.bubbleId!==undefined){
+      const part=Array.isArray(item.bubbleParts)&&typeof quote.bubbleId==='string'?
+        item.bubbleParts.findIndex((_:unknown,i:number)=>(item.bubbleIds?.[i]??'part-'+i)===quote.bubbleId):-1;
+      quotes.push(part>=0&&!item.revoked&&typeof quote.bubbleId==='string'&&(old||quote.attemptId===(row.attempt_id??undefined))?
+        {...reference(row,item,old),bubbleId:quote.bubbleId,preview:item.bubbleParts[part]}:null);
+      continue;
+    }
     quotes.push(row&&!item.revoked&&['user','char','assistant'].includes(item.author)&&
       (old||quote.attemptId===(row.attempt_id??undefined))?reference(row,item,old):null);
   }
 
   const stamp=Number.isFinite(message.createdAt)?message.createdAt:null;
   const {rows,hasEarlierTurn,bytes}=dialogueWindow(db,role,ordinal,stamp,history,inputLimit,sourceRows,after);
-  const result:ChatContext={current:reference(current,message),...(message.bubbleParts&&{currentParts:messageParts(message)}),history:rows.reverse(),quotes,...(hasEarlierTurn&&{hasEarlierTurn:true}),...(bytes>inputLimit&&{historyLimited:true})};
+  const result:ChatContext={current:reference(current,message),...(message.bubbleIds&&{currentIds:message.bubbleIds}),...(message.bubbleParts&&{currentParts:messageParts(message)}),history:rows.reverse(),quotes,...(hasEarlierTurn&&{hasEarlierTurn:true}),...(bytes>inputLimit&&{historyLimited:true})};
   const refs=[result.current,...rows.map(item=>item.ref),...quotes].filter((ref):ref is ChatRef=>!!ref);
   // Only the submitted subset is eligible, including on hosts without MemoryService.
   // Pin the backing record so a later edit, withdrawal or permission change invalidates the send.

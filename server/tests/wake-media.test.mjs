@@ -235,3 +235,44 @@ test('a late older proactive message cannot resurrect a delivered heart on re-en
   assert.equal(await page.locator('.wake-heart').count(),1);
   assert.deepEqual(failures,[]);
 });
+
+test('one delivery counts once after SQLite refresh regardless of bubble count',async t=>{
+  const roles=['a','b','c'].map(id=>({id,name:id,permissions:{0:true}}));
+  const {page,authority}=await openAccount(t,{user:{name:'User'},roles,messages:[],
+    settings:{toggle0:true,interval:1440,replies2:true,maxReplies:3}},html=>probePhone(html,
+    "globalThis.deliver=role=>checkAccountContact({scheduled:true,tasks:[{kind:'idle',role}]});"));
+  const now=Date.now(),createdAt=now-7200000;
+  await page.route('**/api/v1/b2/account-wake',route=>{
+    const {role}=route.request().postDataJSON();
+    return route.fulfill({json:{message:{id:randomUUID(),role,author:'char',kind:'proactive',text:'First',createdAt},
+      following:['Second\nline','Third'].slice(0,'abc'.indexOf(role))}});
+  });
+  await page.goto(origin,{waitUntil:'networkidle'});
+  for(const {id} of roles)await page.evaluate(role=>globalThis.deliver(role),id);
+  await page.reload({waitUntil:'networkidle'});
+  const rows=roles.map(({id})=>authority.repo.conversations.list(id,10).items.map(row=>row.profile));
+  assert.deepEqual(rows.map(group=>group.length),[1,2,3]);
+  const scores=roles.map(({id})=>authority.repo.wakeInput(id,'UTC',now).signals.interaction);
+  assert.ok(scores[0]>.49);
+  assert.deepEqual(scores,[scores[0],scores[0],scores[0]]);
+  assert.equal(rows[0][0].deliveryId,undefined);
+  for(const group of rows.slice(1))assert.ok(group.every(row=>row.deliveryId===group[0].id));
+});
+
+test('two due roles start independently while the first provider is held',async t=>{
+  const {page}=await openAccount(t,{user:{name:'User'},roles:['a','b'].map(id=>({id,name:id,permissions:{0:true}})),
+    messages:[],settings:{toggle0:true,interval:1440}},html=>probePhone(html,
+    "globalThis.both=()=>checkAccountContact({scheduled:true,tasks:['a','b'].map(role=>({kind:'idle',role}))});"));
+  const started=[],held=Promise.withResolvers();
+  await page.route('**/api/v1/b2/account-wake',async route=>{
+    const {role}=route.request().postDataJSON();started.push(role);
+    if(role==='a')await held.promise;
+    await route.fulfill({json:{}});
+  });
+  await page.goto(origin,{waitUntil:'networkidle'});
+  const pending=page.evaluate(()=>globalThis.both());
+  try{
+    await new Promise(resolve=>setTimeout(resolve,500));
+    assert.deepEqual([...started].sort(),['a','b']);
+  }finally{held.resolve();await pending}
+});

@@ -112,8 +112,24 @@ async function refreshDailyInvitation(now=Date.now(),{automatic=false}={}){
     if(route.page==='app'&&route.appName==='情侣空间'&&togetherSpace.togetherTab==='invites'&&state.togetherRoleId===char.id)render();
   }
 }
+const exchanges=new Map();
 function invitationHistory(char,space){
-  const rows=state.messages.filter(m=>m.role===char.id&&m.kind==='togetherInvite');
+  const live=state.messages.filter(m=>m.role===char.id&&m.kind==='togetherInvite');
+  const version=accountMode?legacyStore.readVersion?.():undefined;
+  let entry=exchanges.get(char.id);
+  if(accountMode&&legacyStore.invitationMessages&&legacyStore.hasEarlierMessages?.(char.id)&&entry?.version!==version){
+    entry={version,rows:[],pending:true};
+    exchanges.set(char.id,entry);
+    legacyStore.invitationMessages(char.id).then(rows=>{entry.rows=rows;}).catch(()=>{entry.failed=true;}).finally(()=>{
+      entry.pending=false;
+      if(exchanges.get(char.id)===entry&&route.page==='app'&&route.appName==='情侣空间'&&
+        togetherSpace.togetherTab==='invites'&&state.togetherRoleId===char.id&&legacyStore.readVersion()===version){
+        const history=view.querySelector('.together-invite-history');
+        if(history)history.outerHTML=invitationHistory(char,state.couples[char.id]);
+      }
+    });
+  }
+  const rows=[...new Map([...(entry?.version===version?entry?.rows??[]:[]),...live].map(m=>[m.id??m,m])).values()];
   const byId=new Map(rows.filter(m=>m.id).map(m=>[m.id,m]));
   const entries=[];
   for(const [index,reply] of rows.entries()){
@@ -136,7 +152,7 @@ function invitationHistory(char,space){
       line(esc(name(char)),esc(reply.text))+'</div></details>');
   }
   return '<section class="together-invite-history"><h2>'+gardenText('邀请记录','Invitation history')+'</h2>'+
-    (entries.length?entries.reverse().join(''):'<small>'+gardenText('暂无回复','No replies yet')+'</small>')+'</section>';
+    (entries.length?entries.reverse().join(''):'<small>'+(entry?.pending?gardenText('加载中','Loading'):entry?.failed?gardenText('邀请记录加载失败','Invitation history unavailable'):gardenText('暂无回复','No replies yet'))+'</small>')+'</section>';
 }
 function togetherInvitationHTML(space,char){
   const invitation=togetherInvitation(space),history=invitationHistory(char,space);
@@ -145,7 +161,8 @@ function togetherInvitationHTML(space,char){
     gardenText('今天的互动已收录在下方。','Today’s exchange is saved below.')+'</p></section>'+history;
   if(!invitation.question&&!legacyGuess){
     const waiting=dailyInvitationPending||invitation.generationAttempted;
-    const action=new Date().getHours()>=17&&!waiting?
+    if(accountMode&&!waiting&&!invitation.generationError)return history;
+    const action=!accountMode&&new Date().getHours()>=17&&!waiting?
       '<button type="button" class="soft" data-action="requestInvitation">'+gardenText('更新邀请','Get invitation')+'</button>':'';
     // A local reservation without a running request must not imply a live generation.
     const inactive=!accountMode&&invitation.generationAttempted&&!dailyInvitationPending;

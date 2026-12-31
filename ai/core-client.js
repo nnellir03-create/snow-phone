@@ -63,15 +63,24 @@
     }
     return response;
   }
-  async function openSession(original){
-    if(openingSettings)return openingSettings;
+  async function openSession(original,signal){
+    if(openingSettings){
+      if(!signal)return openingSettings;
+      signal.throwIfAborted();
+      const pending=openingSettings;
+      return new Promise((resolve,reject)=>{
+        const cancel=()=>reject(signal.reason);
+        signal.addEventListener('abort',cancel,{once:true});
+        pending.then(resolve,reject).finally(()=>signal.removeEventListener('abort',cancel));
+      });
+    }
     const negotiate=async()=>{
       const started=Date.now();
       const response=await fetch(prefix+'/settings-session',{
         // WebKit otherwise sends an opaque Origin under the page's no-referrer policy.
         // Keep the same-origin checks and omit the current page path and query.
         method:'POST',mode:'same-origin',redirect:'error',referrer:'/',referrerPolicy:'same-origin',
-        headers:{'X-Snow-Phone-Settings':'1'}
+        signal,headers:{'X-Snow-Phone-Settings':'1'}
       });
       if(!response.ok)throw original;
       const session=await response.json();
@@ -81,7 +90,7 @@
     // Two new account tabs share one cookie. Let the second resume the first
     // session instead of issuing a competing cookie with a different CSRF token.
     const pending=businessGeneration&&globalThis.navigator?.locks?
-      navigator.locks.request('snow-phone-settings-'+businessGeneration,negotiate):negotiate();
+      navigator.locks.request('snow-phone-settings-'+businessGeneration,{signal},negotiate):negotiate();
     openingSettings=pending.finally(()=>{openingSettings=undefined;});
     return openingSettings;
   }
@@ -314,12 +323,17 @@
     if(browser)return browser;
     const query=(path,role,params)=>{
       const values=new URLSearchParams({role});
-      for(const [key,value] of Object.entries(params))if(value!==undefined)values.set(key,key==='after'?JSON.stringify(value):value);
+      for(const [key,value] of Object.entries(params))if(value!==undefined)values.set(key,(key==='after'||key==='through')?JSON.stringify(value):value);
       return path+'?'+values;
     };
     const saveMessages=(body,signal)=>put('/messages',body,signal);
     return {
       bulkMessagePages:true,
+      pageUpdates:(since,signal)=>json('/page-updates?since='+since,{signal}),
+      desktopRole:(role,signal)=>json(query('/desktop-role',role,{}),{signal}),
+      replacedMessages:(role,ids,signal)=>post('/replaced-messages',{role,ids},signal),
+      invitationMessages:(role,after,signal)=>json(query('/invitation-messages',role,{after}),{signal}),
+      recentMessages:(role,{limit,after,through,signal}={})=>json(query('/conversation-window',role,{limit,after,through}),{signal}),
       importBackup:(backup,signal)=>post('/conversation-import',backup,signal),
       messages:(role,{limit,after,signal}={})=>json(query('/messages',role,{limit,after}),{signal}),
       archivedMessages:(role,{limit,after,signal}={})=>json(query('/archived-messages',role,{limit,after}),{signal}),
@@ -366,7 +380,7 @@
   function socialStore(options={}){
     return browserStore('social',options)??{
       importBackup:(backup,signal)=>post('/social-import',backup,signal),
-      read:(role,signal)=>json('/social'+(role===undefined?'':'?role='+encodeURIComponent(role)),{signal}),
+      read:(role,signal,desktop=false)=>json('/social'+(role===undefined?desktop?'?view=desktop':'':'?role='+encodeURIComponent(role)),{signal}),
       toolRead:(reference,tool,signal,event)=>post('/social-tool-read',{reference,tool,connectionId:event?.connectionId,operationId:event?.operationId},signal),
       saveForumTool:(body,signal)=>put('/social-forum-tool',body,signal),
       project:({forum,moments,couples,keepsakes,settings,reels})=>({
@@ -426,7 +440,8 @@
   function remainingAppsStore(options={}){
     return browserStore('remaining_apps',options)??{
       importBackup:(body,signal)=>post('/apps-import',body,signal),
-      read:signal=>json('/remaining-apps',{signal}),
+      read:(signal,desktop=false)=>json('/remaining-apps'+(desktop?'?view=desktop':''),{signal}),
+      inspection:signal=>json('/inspection-page',{signal}),
       save:(body,signal)=>put('/remaining-apps',body,signal),
       project:({apps,notes,worldbooks,playlists,orders,wallet})=>{
         const fields=Object.fromEntries(apps.map(row=>[row.id,row.value]));
@@ -535,10 +550,10 @@
       return response.json();
     },
     amber:(body,signal)=>post('/amber',body,signal),
-    async startBusinessPage(generation){
+    async startBusinessPage(generation,signal){
       if(businessGeneration&&businessGeneration!==generation)throw Error('business_generation_conflict');
       businessGeneration=generation;
-      await openSession(Error('session_required'));
+      await openSession(Error('session_required'),signal);
     },
     async pageTransaction(body,signal,{retry=false,checkOnly=false}={}){
       const options={base:'/api/v1/business',signal,autoConnect:false};

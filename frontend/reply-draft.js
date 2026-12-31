@@ -20,6 +20,7 @@ function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQ
       createdAt:replyTime,turnId,attemptId}));
     for(const reply of replies){
       if(reply.charMedia?.kind==='image')delete reply.photo;
+      delete reply.deliveryId;
       delete reply.stickerIndex;
       delete reply.quotes;
       delete reply.quotePreviews;

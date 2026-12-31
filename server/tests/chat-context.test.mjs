@@ -549,3 +549,26 @@ test('bubble metadata cannot alter text or expose part of an over-budget send',a
   assert.equal(built.messages.at(-1).content,'source');
   assert.equal(built.tokens.history,0);
 });
+
+test('one proactive delivery keeps all bubbles and one recall source in a one-turn window',()=>{
+  const chat=candidate(['First','Second\nline','Third'].map(text=>({...entry(text),deliveryId:'one'})));
+  const result=build(chat,1);
+  assert.deepEqual(result.messages.filter(m=>m.role==='assistant').map(m=>m.content),['First','Second\nline','Third']);
+  assert.deepEqual([...result.dialogueSources.values()].map(m=>m.content),['First\nSecond\nline\nThird']);
+});
+
+test('model references identify separate source bubbles with identical text',()=>{
+  const chat=candidate([{...entry('same\nsame','user'),bubbleParts:['same','same'],bubbleIds:['one','two']}]);
+  const result=build(chat,1);
+  assert.deepEqual([...result.chatRefs.values()].filter(r=>r.bubbleId).map(r=>r.bubbleId).sort(),['one','two']);
+});
+
+test('current bubble references map in dialogue order including identical text',()=>{
+  const currentParts=['One','Same','Same'],currentIds=['one','two','three'];
+  const chat={...candidate([]),currentParts,currentIds};
+  const result=new ContextBuilder().build('private-chat',scene,{current:{id:'turn',text:currentParts.join('\n')},history:[]},
+    {input:24000,settings:{history:1},chat});
+  const index=result.messages.find(m=>m.content.startsWith('Message references in dialogue order'));
+  const labels=JSON.parse(index.content.split('\n')[1]);
+  assert.deepEqual(labels.map(label=>result.chatRefs.get(label.split(':')[0]).bubbleId),currentIds);
+});

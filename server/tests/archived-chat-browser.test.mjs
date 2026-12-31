@@ -170,6 +170,7 @@ async function exerciseAccount(t,promote){
     await page.click('#dock [data-go=messages]');
     assert.equal(await page.locator('.grouped-row[data-role=a] small').innerText(),'Archive only 5085');
     await page.click('.grouped-row[data-role=a]');
+    await thread.locator('[data-older]').waitFor();
     assert.equal(await rows.count(),0);
     assert.equal(await thread.locator('[data-older]').count(),1);
     assert.equal(await thread.locator('[data-bubble]').filter({hasText:/^Archive only 1$/}).count(),0);
@@ -177,9 +178,10 @@ async function exerciseAccount(t,promote){
     assert.match(await thread.innerText(),/12\.05/);
     assert.equal(await thread.locator('.chat-quote[data-quote-id=h2]').innerText(),'Archive only 2');
     assert.equal(await thread.locator('.bubble img.photo').count(),1);
-    assert.equal(await thread.locator('[data-bubble="5078"] [data-play-voice]').count(),1);
+    assert.equal(await thread.locator('[data-bubble][data-message-id="h5079"] [data-play-voice]').count(),1);
     assert.doesNotMatch(await thread.innerText(),/Withdrawn body|Archive only 4977/);
     await older.click();
+    await thread.getByText('Archive only 4977',{exact:true}).waitFor({state:'attached'});
     assert.match(await thread.innerText(),/Archive only 4977/);
     await diaryAfter('2024-03-08',4977);
     await thread.locator('[data-bubble].mine').filter({hasText:'Archive only 5085'}).first().click();

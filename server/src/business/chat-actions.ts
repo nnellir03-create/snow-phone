@@ -9,7 +9,7 @@ import type {ConversationRepository} from './conversation-repository.ts';
 
 type Profile=Record<string,unknown>;
 type Target={id:string;revision:number};
-const link=z.strictObject({id:z.string().refine(validId),archived:z.literal(true).optional(),
+const link=z.strictObject({bubbleId:z.string().refine(validId).optional(),id:z.string().refine(validId),archived:z.literal(true).optional(),
   attemptId:z.string().refine(validId).optional()});
 type Link=z.infer<typeof link>;
 type Choice={
@@ -41,6 +41,11 @@ export function resolveQuote(db:DatabaseSync,role:string,ref:Link){
   if(!row)return;
   const data=JSON.parse(String(row.payload));
   if(!['char','user','assistant'].includes(data.author)||data.revoked||(!ref.archived&&data.attemptId!==ref.attemptId))return;
+  if(ref.bubbleId){
+    if(!Array.isArray(data.bubbleParts))return;
+    const i=data.bubbleParts.findIndex((_:unknown,i:number)=>(data.bubbleIds?.[i]??'part-'+i)===ref.bubbleId);
+    return i>=0&&typeof data.bubbleParts[i]==='string'?data.bubbleParts[i]:undefined;
+  }
   return quotePreview(data);
 }
 export function validateQuotes(db:DatabaseSync,role:string,m:Profile){
@@ -49,11 +54,11 @@ export function validateQuotes(db:DatabaseSync,role:string,m:Profile){
   if(!refs.success||refs.data.some(ref=>!resolveQuote(db,role,ref)))return denied();
 }
 // Derive archive previews at read time. They never become a second copy in a live message.
-export function withPreviews(db:DatabaseSync,role:string,m:Profile){
+export function withPreviews(db:DatabaseSync,role:string,m:Profile,includeLive=false){
   if(!Array.isArray(m.quotes)||m.revoked)return m;
   const refs=z.array(link).safeParse(m.quotes);
-  if(!refs.success||!refs.data.some(r=>r.archived))return m;
-  return {...m,quotePreviews:refs.data.map(r=>r.archived?resolveQuote(db,role,r)??null:null)};
+  if(!refs.success||!includeLive&&!refs.data.some(r=>r.archived))return m;
+  return {...m,quotePreviews:refs.data.map(r=>includeLive||r.archived?resolveQuote(db,role,r)??null:null)};
 }
 export function withdrawn(m:Profile){
   const {id,role,author,turnId,attemptId,createdAt}=m;

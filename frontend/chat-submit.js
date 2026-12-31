@@ -7,7 +7,8 @@ async function submitChat(f,data){
       const staged=chatStaged.get(id)||[];
       const parts=[...staged.map(item=>item.text),data.get('message').trim()].filter(Boolean);
       const caption=parts.join('\n');
-      const msg=[caption,data.get('dictation').trim()].filter(Boolean).join('\n');
+      const dictation=data.get('dictation').trim();
+      const msg=[caption,dictation].filter(Boolean).join('\n');
       const recording=chatRecordingDrafts.get(f);
       if(pending.has(id)||sendingChat.has(id)||f.dataset.saving)return;
       if(staged.reduce((sum,item)=>sum+(item.stickers?.length||0),0)>6)return;
@@ -26,7 +27,10 @@ async function submitChat(f,data){
         if(parts.length>1)message.quoteParts=drafts.map(d=>d.part);
         if(drafts.some(d=>d.ref.archived))message.quotePreviews=drafts.map(d=>d.preview??null);
       }
-      if(parts.length>1)message.bubbleParts=parts;
+      if(parts.length>1){
+        message.bubbleParts=dictation&&!recording?[...parts,dictation]:parts;
+        message.bubbleIds=message.bubbleParts.map(()=>uuid());
+      }
       if(staged.some(item=>item.stickers?.length))message.stickerParts=staged.map(item=>item.stickers||[]);
       if(recording)Object.assign(message,{kind:'voiceMessage',recording,voiceCaption:caption});
       state.messages.push(message);

@@ -78,6 +78,20 @@ export class WakeService{
   workerStarted(at:number){this.started=Math.min(this.started,at);}
   private memoryKey?:Buffer;
   private foregroundAt=0;
+  private pagePriorityUntil=0;
+  private handoffs=new Map<string,{opportunity:NonNullable<ReturnType<typeof advanceWake>>;valid:()=>boolean;expire:()=>void}>();
+  private offers=new Map<string,{tick:number;until:number}>();
+  offer(role:string,now:number){
+    const tick=this.read(role)?.state.lastTick;
+    if(tick!==undefined&&this.offers.get(role)?.tick!==tick)this.offers.set(role,{tick,until:now+15000});
+  }
+  workerReady(role:string,now:number){
+    if(this.handoffs.has(role))return true;
+    if(!this.ready(role,now))return false;
+    if(now-this.foregroundAt>=75000)return true;
+    const offer=this.offers.get(role);
+    return !!offer&&offer.tick===this.read(role)?.state.lastTick&&offer.until<=now;
+  }
   private pageSince=0;
   constructor(private repo:ProfileRepository,private models:ConfigRepository,private file=':memory:',
     private keyFile?:string,private changed?:(enabled:boolean)=>void){
@@ -251,9 +265,15 @@ export class WakeService{
       !clock(Date.now(),cfg.settings).quiet&&!this.repo.contactPausedAt(role,Date.now(),cfg.independent);
   }
   observePage(now:number,openedAt=now){
-    if(!this.pageSince||now-this.foregroundAt>75000)this.pageSince=openedAt;
+    if(!this.pageSince||now-this.foregroundAt>75000){
+      this.pageSince=openedAt;
+      this.pagePriorityUntil=now+75000;
+    }
     else this.pageSince=Math.min(this.pageSince,openedAt);
     this.foregroundAt=now;
+  }
+  invitationReady(now:number){
+    return now-this.foregroundAt>=75000;
   }
   backgroundEnabled(){
     const cfg=this.config();
@@ -261,7 +281,7 @@ export class WakeService{
   }
   background(){
     const cfg=this.config();
-    if(!cfg.settings.enabled||!cfg.settings.background||!cfg.secret||!cfg.binding||this.foregroundAt+75000>Date.now())return;
+    if(!cfg.settings.enabled||!cfg.settings.background||!cfg.secret||!cfg.binding||this.pagePriorityUntil>Date.now()&&!this.handoffs.size)return;
     const target=this.target();
     if(!target||target.binding!==cfg.binding||!this.models.device)return;
     const bytes=Buffer.from(cfg.secret,'base64');
@@ -269,13 +289,15 @@ export class WakeService{
     decipher.setAAD(Buffer.from(target.binding));decipher.setAuthTag(bytes.subarray(-16));
     const key=Buffer.concat([decipher.update(bytes.subarray(12,-16)),decipher.final()]).toString('utf8');
     const {id,base,protocol}=target;
-    const current=(sent=false)=>this.config().revision===cfg.revision&&(sent||this.foregroundAt+75000<=Date.now())&&this.target()?.binding===cfg.binding;
+    const returned=new Set(this.handoffs.keys());
+    const current=(sent=false,role?:string)=>this.config().revision===cfg.revision&&
+      (sent||this.pagePriorityUntil<=Date.now()||!!role&&returned.has(role))&&this.target()?.binding===cfg.binding;
     return {zone:cfg.settings.zone,current,run:<T>(work:()=>Promise<T>)=>this.models.device!.run([{key,id,base,protocol}],work)};
   }
   ready(role:string,now:number){
     const row=this.read(role);
     if(!row?.grants.enabled||!this.config().settings.enabled)return;
-    return now>=row.state.lastTick&&(now-row.state.lastTick>=30000||row.state.pending.some(p=>p.at<=now));
+    return this.handoffs.has(role)||now>=row.state.lastTick&&(now-row.state.lastTick>=30000||row.state.pending.some(p=>p.at<=now));
   }
   private withinLimits(cfg:Options,day:string){
     if(cfg.dailyRequests===null&&cfg.dailyTokens===null)return true;
@@ -396,6 +418,8 @@ export class WakeService{
       row.heart=fresh.heart;
       state.sequence=fresh.state.sequence;
       state.history=fresh.state.history;
+      state.dispatch=fresh.state.dispatch;
+      state.evaluation=fresh.state.evaluation;
       if(cmd){
         if(delivered||(cancelOnly?cmd.action!=='cancel':restricted||(['schedule','cancel'].includes(cmd.action)?!plan:!rhythm)))return false;
         // A valid reply still stands if the optional transition is no longer
@@ -433,12 +457,22 @@ export class WakeService{
   take(role:string,now:number,openedAt:number,background:boolean,preciseOnly=false){
     const cfg=this.config(),row=this.read(role);
     if(!row?.grants.enabled||!cfg.settings.enabled||background&&!cfg.settings.background)return;
+    const transfer=this.handoffs.get(role);
+    if(transfer){
+      if(!transfer.valid()){
+        this.handoffs.delete(role);transfer.expire();return;
+      }
+      if(!background)return;
+      this.handoffs.delete(role);
+    }
     if(!background&&!preciseOnly)this.settleSense(role,openedAt,row,cfg);
     const {day}=clock(now,cfg.settings);
     const active=this.allowedAt(now,cfg,role);
     const data=this.repo.wakeInput(role,cfg.settings.zone,now,Math.min(now-120000,row.state.lastTick+1));
-    const since=Math.max(this.started,row.enabledSince??0,cfg.settings.background?0:Math.max(openedAt,this.pageSince));
-    const opportunity=advanceWake(row.state,now,{...data,active,since,combine:true,deferRun:true,preciseOnly,allowedAt:at=>this.allowedAt(at,cfg,role)});
+    const resumed=cfg.previous?.findLast(period=>!period.settings.enabled)?.until??0;
+    const since=Math.max(this.started,resumed,row.enabledSince??0,cfg.settings.background?0:Math.max(openedAt,this.pageSince));
+    const opportunity=transfer?.opportunity??advanceWake(row.state,now,{...data,active,since,combine:true,deferRun:true,preciseOnly,allowedAt:at=>this.allowedAt(at,cfg,role)});
+    row.state.evaluation={at:now,kind:opportunity?'selected':active?'not_selected':'suppressed'};
     const triggers=opportunity?[opportunity,...opportunity.companions??[]]:[];
     const plans=triggers.flatMap(({kind,id,at,note})=>kind==='self'&&note?[{id,at,note}]:[]);
     if(plans.length)row.pendingDispatch=plans;
@@ -447,11 +481,21 @@ export class WakeService{
     const turn=this.turn(role,opportunity);
     if(!turn)return;
     const sourcesCurrent=this.repo.wakeSourceCurrent(role,cfg.settings.zone,now,triggers);
-    const budget=this.budget(role,opportunity.id);
+    let owns=true;
+    const timely=()=>triggers.every(trigger=>Date.now()-trigger.at<=120000);
+    const budget=this.budget(role,opportunity.id,background,()=>owns&&timely());
     if(!budget)return;
     const finish=(result:string)=>{
       const fresh=this.read(role);
       if(!fresh||!fresh.state.claimed.includes(opportunity.id))return;
+      if(result==='not_sent'&&!background&&!preciseOnly&&cfg.settings.background&&cfg.secret&&cfg.binding&&
+         !budget.reserved()&&timely()&&current()){
+        owns=false;
+        this.handoffs.set(role,{opportunity,valid:()=>timely()&&sourcesCurrent()&&turn.current()&&
+          this.config().revision===cfg.revision&&this.allowedAt(Date.now(),cfg,role),expire:()=>finish('missed')});
+        return;
+      }
+      owns=false;
       if(fresh.pendingDispatch&&fresh.grants.plan){
         fresh.state.missed.push(...fresh.pendingDispatch);
         result='missed';
@@ -460,11 +504,11 @@ export class WakeService{
       finishWake(fresh.state,opportunity.id,Date.now(),result);
       this.put(role,fresh);
     };
-    const current=()=>sourcesCurrent()&&turn.current()&&!clock(Date.now(),cfg.settings).quiet&&
+    const current=()=>owns&&(budget.reserved()||timely())&&sourcesCurrent()&&turn.current()&&!clock(Date.now(),cfg.settings).quiet&&
       (budget.reserved()||clock(Date.now(),cfg.settings).day===day);
     return {turn,opportunity,finish,current,outcome:'discarded',...budget};
   }
-  budget(role:string,claim?:string){
+  budget(role:string,claim?:string,background=false,valid=()=>true){
     if(!this.enabled(role))return;
     const cfg=this.config(),{day}=clock(Date.now(),cfg.settings);
     let reserved=0,sent=false,charge=0;
@@ -483,12 +527,16 @@ export class WakeService{
     // at the final transport check. A refused connection never reaches this point.
     const dispatch=()=>{
       if(sent)return true;
-      if(!reserved||!available())return false;
+      if(!reserved||!valid()||!available())return false;
       const db=this.db!;
       db.exec('BEGIN IMMEDIATE');
       try{
         if(claim){
-          if(!this.read(role)?.state.claimed.includes(claim)){db.exec('ROLLBACK');return false;}
+          const live=this.read(role);
+          if(!live?.state.claimed.includes(claim)){db.exec('ROLLBACK');return false;}
+          const dispatch={at:Date.now(),kind:background?'background':'foreground'};
+          db.prepare("UPDATE wake_roles SET value=json_set(value,'$.state.dispatch',json(?)) WHERE role=?")
+            .run(JSON.stringify(dispatch),role);
           db.prepare("UPDATE wake_roles SET value=json_set(json_remove(value,'$.pendingDispatch'),'$.state.lastRun',?) WHERE role=?")
             .run(Date.now(),role);
         }

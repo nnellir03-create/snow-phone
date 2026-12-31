@@ -21,9 +21,23 @@
 function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   // The first render and navigation occur only after all features have been composed.
   function render(){return display.render();}
-  function go(target,id,source){return navigation.go(target,id,source);}
-  function openPage(target){return navigation.openPage(target);}
-  function navigateBack(){return navigation.navigateBack();}
+  let navigationId=0;
+  function go(target,id,source){
+    const attempt=++navigationId;
+    view.removeAttribute('aria-busy');
+    const inspection=target==='查手机'&&legacyStore.needsInspection?.();
+    if(!inspection&&(target!=='chat'||!legacyStore.needsConversation?.(id)))return navigation.go(target,id,source);
+    const session=globalThis.snowAccount?.signal;
+    view.setAttribute('aria-busy','true');
+    const active=()=>attempt===navigationId&&!session?.aborted;
+    return (inspection?pageWrites.openInspection(active):pageWrites.openConversation(id,active)).then(()=>{
+      if(attempt===navigationId&&!session?.aborted)navigation.go(target,id,source);
+    }).catch(error=>{
+      if(attempt===navigationId&&!session?.aborted)reportSaveFailure(error);
+    }).finally(()=>{if(attempt===navigationId)view.removeAttribute('aria-busy');});
+  }
+  function openPage(target){navigationId++;view.removeAttribute('aria-busy');return navigation.openPage(target);}
+  function navigateBack(){navigationId++;view.removeAttribute('aria-busy');return navigation.navigateBack();}
   function returnToMusicChat(){return navigation.returnToMusicChat();}
 
   const pageWrites=createPersistence({legacyStore,phoneDialogs,legacy:SnowPhoneLegacyStore,role:(...args)=>role(...args),
@@ -258,7 +272,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     if(!plant||plant.days.length>=plants.goal)return [];
     return [{task:'care',goal:1,completed:Number(!!plants.today(plant,localDay(new Date(now))))}];
   }
-  const phoneAccessApi=createPhoneAccess({state:fields('settings posts forum'),apps,systemText,view,esc,save,walletBalance,
+  const phoneAccessApi=createPhoneAccess({legacyStore,state:fields('settings posts forum'),apps,systemText,view,esc,save,walletBalance,
     upcomingCalendar:(...args)=>upcomingCalendar(...args),hasForegroundTools,toolBindingApi,
     appToolGranted,canViewMoment:(...args)=>canViewMoment(...args),
     recentCharText:(...args)=>recentCharText(...args),
@@ -272,7 +286,10 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     imageSignature:(...args)=>imageSignature(...args),uuid});
   const {sceneRowIds,generateMessageImage,generateChatScene,generateAppImage,requestAppImage,
     compactAppImage,imageDataUrl,readImage}=imagesApi;
-  const chatHistoryApi=createChatHistory({legacyStore,phoneDialogs,state:fields('roles messages'),systemLocale,systemText,
+  const chatHistoryApi=createChatHistory({earlierMessages:id=>{
+    const attempt=navigationId;
+    return pageWrites.earlierMessages(id,()=>attempt===navigationId&&route.page==='chat'&&route.roleId===id);
+  },legacyStore,phoneDialogs,state:fields('roles messages'),systemLocale,systemText,
     showTemporaryDialog,route,view,esc,pic,role,name,cachedPictures,visibleInChat,messages,
     localDay,archiveClock,walletMoney,accountMode,currentCharacterSchedule,hasDailyEntry,
     dailyRetryButtons,renderBubble:(...args)=>renderBubble(...args),chatResults,modelClient,
@@ -335,7 +352,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     itemArt:(...args)=>itemArt(...args),itemChatCard:(...args)=>itemChatCard(...args),
     storeSearch:(...args)=>storeSearch(...args),storeHeader:(...args)=>storeHeader(...args),
     render,uuid});
-  const inspector=createInspection({phoneDialogs,
+  const inspector=createInspection({legacyStore,phoneDialogs,
     state:fields('shopping deliveryOrders wallet roles messages','inspectedPhones reelSaves inspectCards inspectLikes inspectSent bookNotes'),
     systemLocale,systemText,localizeUI,route,view,esc,pic,name,avatar,backIcon,heading,
     messages,eligibleChatContext,save,localDay,peekClock,
@@ -498,7 +515,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     managedTasks,chatJobs,avatarAttempts,avatarChangeEnabled,modelClient,textRequestFailure,activeVoiceReceipts,
     taskTextHash,saveRecoveredTask,refreshRecoveredChat,generateAppImage,voiceAPI,requestVoice,
     voiceUpload,uuid});
-  const {openChatBubble,messageMenu}=createMessageActions({phoneDialogs,legacyStore,state:fields('settings','messages'),systemLocale,systemText,
+  const {openChatBubble,messageMenu,messageForBubble}=createMessageActions({phoneDialogs,legacyStore,state:fields('settings','messages'),systemLocale,systemText,
     showTemporaryDialog,route,view,esc,pic,messages,save,walletMoney,newCalendarEvent,
     chatQuoteDrafts,quoteUnavailable,quoteText,draftQuotes,addChatQuote,readOnlyQuoteMenu,
     memoryPreview,savingFavorites,messageSavedByUser,savedHeart,savedReactions,reactionButtons,chatJobs,
@@ -579,7 +596,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const momentActionsApi=createMomentActions({phoneDialogs,state:fields('posts'),route,view,pic,name,cachedPictures,save,momentAuthor,
     normalizedComment,momentComments,refreshMoments,render});
   const {momentDeleteDialog,showMomentCommentActions,showMomentPhoto,clickMoment}=momentActionsApi;
-  const {heldVoiceButtons}=createPressEvents({state:fields('messages'),speechPlayer,view,stageChatText,openChatBubble,messageMenu,
+  const {heldVoiceButtons}=createPressEvents({messageForBubble,speechPlayer,view,stageChatText,openChatBubble,messageMenu,
     showForumDelete,momentDeleteDialog,momentActionsApi,showMomentCommentActions});
   const {chatGiftMedia,showChatGifts}=createChatGifts({state:fields('shopping messages'),systemLocale,systemText,route,esc,pic,cachedPictures,
     save,itemArt,shopDeliveredStage,shopDeliveryStage,render});
@@ -587,7 +604,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     name,avatar,modelConversation,save,accountMode,dailyChange,requestGlobalText,
     textRequestFailure,characterPersona,stopSpeech,uiIcon,voiceAPI,recordingApi,requestVoice,
     transcribeVoice,render,uuid,controlsApi,closeFloatingSelect});
-  const replyContext=createReplyContext({state:fields('settings callHistory'),messages,eligibleChatContext,worldbookContext,chatPersona,
+  const replyContext=createReplyContext({legacyStore,state:fields('settings callHistory'),messages,eligibleChatContext,worldbookContext,chatPersona,
     chatReplyLanguages,savedReactions,hasForegroundTools,habitChatContext,
     sharedReadingContext,authorizedPhonePreview,readCharacterActivity,sampleLocalTime,localDay});
   const stageReply=createReplyDraft({state:fields('settings','messages'),desktopNotesApi,amber,toolBindingApi,applyChatQuotes,mergeChatInsights,attachListeningChoice,
@@ -629,11 +646,11 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     requestCharacterDaily,toolBindingApi,appToolGranted,chatJobs,modelClient,declinesGarden,
     showIncomingMessage,coreModelRequest,commitAppToolFields,notesEntries,refreshRecoveredChat,render,
     mayOfferAgentCall,showAgentVoiceCall});
-  const {clickThread,clickCard,clickExtra,clickJob}=createChatClicks({phoneDialogs,state:fields('messages'),showTemporaryDialog,route,speechPlayer,view,role,
+  const {clickThread,clickCard,clickExtra,clickJob}=createChatClicks({phoneDialogs,showTemporaryDialog,route,speechPlayer,view,role,
     localDay,chatHistoryApi,draftQuotes,updateQuotes,locateChatQuote,archivedQuoteMenu,
     loadEarlierChat,historyDiagnostic,extendLiveChat,dailyFeedback,writeDailyManually,
     openCharacterDiary,dailyUnknown,refreshCharacterDaily,memoryPreview,chatResults,
-    stopChatJob,retryChat,openChatBubble,playMessageVoice,coreModelAction,voiceAddressText,
+    stopChatJob,retryChat,openChatBubble,messageForBubble,playMessageVoice,coreModelAction,voiceAddressText,
     voiceModelAction,imageModelAction,acceptListeningCard,playMusicCard,notesEntries,
     openNoteEditor,answerToysInvitation,trailClick,setChatExtras,closeMenus,heldVoiceButtons,
     openChatExtra});

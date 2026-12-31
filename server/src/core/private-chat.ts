@@ -212,8 +212,8 @@ function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,cha
   for(const ref of refs.values())if(ref.author==='user'&&!ref.archived)sources.add(ref);
   const correcting=!!selection.withdraw?.length;
   const quotes=(selection.quotes??[]).map(({index,refs:keys})=>({index,refs:keys.filter(key=>correcting||sources.has(refs.get(key)!)).map(key=>{
-    const {id,archived,attemptId,preview}=refs.get(key)!;
-    return {id,...(archived&&{archived}),...(attemptId&&{attemptId}),preview};
+    const {id,archived,attemptId,preview,bubbleId}=refs.get(key)!;
+    return {id,...(archived&&{archived}),...(attemptId&&{attemptId}),...(bubbleId&&{bubbleId}),preview};
   })})).filter(q=>q.refs.length);
   const withdraw=(selection.withdraw??[]).map(key=>{
     const {id,revision}=refs.get(key)!;

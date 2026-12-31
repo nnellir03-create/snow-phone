@@ -147,7 +147,12 @@ export class SocialRepository{
     return {...view(row),payload:{...payload(row),id:row.id,comments}};
   }
 
-  read(role?:string,area:'all'|'forum'|'garden'='all'){
+  reels(){
+    this.ready();
+    return (this.db.prepare("SELECT * FROM app_records WHERE domain='reel-save' AND deleted=0 ORDER BY ordinal,id")
+      .all() as Row[]).map(view);
+  }
+  read(role?:string,area:'all'|'forum'|'garden'='all',desktop=false){
     return readSnapshot(this.db,()=>{
       this.ready();
       if(role!==undefined&&!this.role(role))return fail(404,'business_role_missing');
@@ -168,8 +173,7 @@ export class SocialRepository{
           return {...view(row),id:JSON.parse(row.legacy_id??'null'),sourceMessageId:row.source_message_id??source?.get(row.role_id,row.id)?.id??null};
         }):undefined;
       const settings=area==='all'&&!role?this.appRecord('social-settings','selection'):undefined;
-      const reels=area==='all'&&!role?(this.db.prepare("SELECT * FROM app_records WHERE domain='reel-save' AND deleted=0 ORDER BY ordinal,id")
-        .all() as Row[]).map(view):undefined;
+      const reels=area==='all'&&!role&&!desktop?this.reels():undefined;
       // A new favorite of the same message must still match the last deletion revision.
       const removed=area==='all'&&role===undefined?this.db.prepare(
         "SELECT legacy_id,role_id,revision FROM app_records WHERE domain='keepsake' AND deleted=1"

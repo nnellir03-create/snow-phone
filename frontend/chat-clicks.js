@@ -1,8 +1,8 @@
-function createChatClicks({phoneDialogs,state,showTemporaryDialog,route,speechPlayer,view,role,localDay,
+function createChatClicks({phoneDialogs,showTemporaryDialog,route,speechPlayer,view,role,localDay,
     chatHistoryApi,draftQuotes,updateQuotes,locateChatQuote,archivedQuoteMenu,loadEarlierChat,
     historyDiagnostic,extendLiveChat,dailyFeedback,writeDailyManually,openCharacterDiary,
     dailyUnknown,refreshCharacterDaily,memoryPreview,chatResults,stopChatJob,retryChat,
-    openChatBubble,playMessageVoice,coreModelAction,voiceAddressText,voiceModelAction,
+    openChatBubble,messageForBubble,playMessageVoice,coreModelAction,voiceAddressText,voiceModelAction,
     imageModelAction,acceptListeningCard,playMusicCard,notesEntries,openNoteEditor,
     answerToysInvitation,trailClick,setChatExtras,closeMenus,heldVoiceButtons,openChatExtra}){
 function clickThread(e){
@@ -57,7 +57,8 @@ function clickThread(e){
   }
   const play=e.target.closest('[data-play-voice]');
   if(play){
-    if(e.detail===0||!heldVoiceButtons.delete(play))playMessageVoice(play,state.messages[Number(play.dataset.playVoice)]);
+    const source=messageForBubble(play.closest('[data-bubble]'),play.dataset.playVoice);
+    if(source&&(e.detail===0||!heldVoiceButtons.delete(play)))playMessageVoice(play,source);
     return;
   }
   const bubble=e.target.closest('[data-bubble],[data-staged]');

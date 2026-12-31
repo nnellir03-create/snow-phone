@@ -275,3 +275,41 @@ test('only a confirmed and still authorized care receipt provides a transient me
   db.exec("UPDATE memory_settings SET value=json_set(value,'$.stage.care',json('false'))");
   assert.equal(read().signals.memory,undefined);
 });
+
+test('deleting the first proactive bubble retains a single unanswered delivery',t=>{
+  const {repo,read}=fixture(t);
+  const messages=['first','second','third'].map(id=>({id,profile:{id,author:'char',kind:'proactive',
+    text:id,deliveryId:'first',createdAt:now-120*minute}}));
+  repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages});
+  const before=read().signals.interaction;
+  repo.conversations.saveMessages('a',randomUUID(),{action:'delete',target:{id:'first',revision:1}});
+  assert.equal(read().signals.interaction,before);
+});
+
+test('three deliveries decay independently and a new user message restores interaction',t=>{
+  const {repo,read}=fixture(t);
+  const at=now-120*minute;
+  for(let i=1;i<=3;i++){
+    const deliveryId='d'+i;
+    const messages=[deliveryId,'tail'+i].map(id=>({id,profile:{id,role:'a',author:'char',kind:'proactive',deliveryId,text:'same',createdAt:at}}));
+    repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages});
+    assert.ok(Math.abs(read().signals.interaction-2**-i)<.001);
+  }
+  repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:'reply',profile:{author:'user',text:'reply',createdAt:at+1}}]});
+  assert.ok(read().signals.interaction>.99);
+});
+
+test('regenerating a proactive delivery replaces all its rows and invalidates old references',t=>{
+  const {repo}=fixture(t),chat=repo.conversations;
+  const put=cmd=>chat.saveMessages('a',randomUUID(),cmd);
+  put({action:'append',messages:[{id:'u',profile:{author:'user',text:'Start',turnId:'t',createdAt:now-3000}}]});
+  put({action:'append',messages:['a1','a2'].map(id=>({id,profile:{author:'char',text:id,deliveryId:'a1',kind:'proactive',createdAt:now-2000}}))});
+  const command={action:'regenerate',source:{id:'u',revision:1},replaces:['a1','a2'].map(id=>({id,revision:1})),
+    messages:[{id:'a1',profile:{author:'char',turnId:'t',attemptId:'v2',text:'new',createdAt:now}}]};
+  assert.throws(()=>put({...command,replaces:command.replaces.slice(0,1)}));
+  put(command);
+  const rows=chat.list('a',10).items;
+  assert.deepEqual(rows.map(m=>m.profile.text),['Start','new']);
+  assert.equal(rows[1].profile.deliveryId,undefined);
+  assert.throws(()=>put({action:'append',messages:[{id:'u2',profile:{author:'user',text:'reply',quotes:[{id:'a1'}]}}]}));
+});

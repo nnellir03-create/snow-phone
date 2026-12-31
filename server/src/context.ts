@@ -231,7 +231,8 @@ function historyWindow(history:ChatEntry[],count:number){
         JSON.stringify({author:message.role==='user'?'user':'character',withdrawn:true})});
       continue;
     }
-    if (message.role === 'assistant' && startedByUser&&!withdrawnUser) turns.at(-1)!.push(...pending,message);
+    const sameDelivery=message.deliveryId&&turns.at(-1)?.at(-1)?.deliveryId===message.deliveryId;
+    if (message.role === 'assistant' && (sameDelivery||startedByUser&&!withdrawnUser)) turns.at(-1)!.push(...pending,message);
     else {
       turns.push([...pending,message]);
       startedByUser=message.role==='user'||withdrawnUser;
@@ -435,8 +436,9 @@ export class ContextBuilder {
     const refs:ChatRef[]=[],lines:string[]=[];
     const ids=new Map<string,string>();
     const register=(target:ChatRef)=>{
-      if(!ids.has(target.id))ids.set(target.id,'m'+refs.push(target));
-      return ids.get(target.id)!;
+      const key=JSON.stringify([target.id,target.attemptId,target.archived,target.bubbleId]);
+      if(!ids.has(key))ids.set(key,'m'+refs.push(target));
+      return ids.get(key)!;
     };
     const registerLine=(target?:ChatRef)=>{
       if(!target)return 'null';
@@ -444,7 +446,8 @@ export class ContextBuilder {
       return JSON.stringify(register(target)+':'+tag);
     };
     if(chat){
-      lines.push(...parts.map(()=>registerLine(chat.current)));
+      lines.push(...parts.map((text,i)=>registerLine(chat.currentIds?.[i]?
+        {...chat.current,bubbleId:chat.currentIds[i],preview:text}:chat.current)).reverse());
       const baseCost=estimate(header+'['+lines.join(',')+']');
       if(baseCost<=remaining)remaining-=baseCost;
       else {refs.length=0;lines.length=0;ids.clear();}
@@ -460,7 +463,7 @@ export class ContextBuilder {
         {ref:register(target),author:target.author==='user'?'user':'character',withdrawable:target.withdrawable,text:target.preview}:
         {unavailable:true});
       if(!lines.length)return fail(422,'chat_quotes_over_budget');
-      const pointer=target?quoteLabel+JSON.stringify({ref:ids.get(target.id)}):content;
+      const pointer=target&&!target.bubbleId?quoteLabel+JSON.stringify({ref:register(target)}):content;
       const cost=estimate(content);
       if(target)quoteCredit.set(target.id,(quoteCredit.get(target.id)??0)+cost-estimate(pointer));
       quoted.push({target,content,pointer});
@@ -479,7 +482,8 @@ export class ContextBuilder {
     const {window:turns,available}=historyWindow(history,chat?.summary&&count?history.length:count);
     // Expand after selecting turns so a single send stays atomic for history and budgeting.
     const window=name==='private-chat'?turns.map(turn=>turn.flatMap(m=>
-      m.role==='user'&&m.bubbleParts?userBubbles(m.text,m.bubbleParts).map(text=>({...m,text})):m)):turns;
+      m.role==='user'&&m.bubbleParts?userBubbles(m.text,m.bubbleParts).map((text,i)=>({...m,text,...(m.ref&&m.bubbleIds?.[i]&&
+        {ref:{...m.ref,bubbleId:m.bubbleIds[i],preview:text}})})):m)):turns;
     // Quotes and required fields take precedence. Protect the most recent
     // complete turn when possible, then leave the authorized recall its share.
     const latestTurn=window.at(-1)??[];
@@ -589,8 +593,14 @@ export class ContextBuilder {
     const dialogue=selected.map(({role,text})=>({role,content:text}));
     const dialogueSources=new Map<Message,Message>();
     let offset=0;
+    let previousDelivery:string|undefined,original:Message|undefined;
     for(const turn of turns.slice(first))for(const row of turn){
-      dialogueSources.set(dialogue[offset],{role:row.role,content:row.text});
+      if(original&&row.deliveryId&&previousDelivery===row.deliveryId)original.content+='\n'+row.text;
+      else{
+        original={role:row.role,content:row.text};
+        dialogueSources.set(dialogue[offset],original);
+      }
+      previousDelivery=row.deliveryId;
       offset+=name==='private-chat'&&row.role==='user'&&row.bubbleParts?userBubbles(row.text,row.bubbleParts).length:1;
     }
     messages.push(...dialogue,...current);

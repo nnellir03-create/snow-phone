@@ -171,7 +171,7 @@ function clickHome(b,action){
     if(!accountMode&&state.desktopNotePlan?.day===localDay()&&state.desktopNotePlan.text)void refreshPlannedDesktopNote(Date.now());
     return;
   }
-  if(action==='requestInvitation'){void refreshDailyInvitation();return;}
+  if(!accountMode&&action==='requestInvitation'){void refreshDailyInvitation();return;}
   return false;
 }
 

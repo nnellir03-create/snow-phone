@@ -82,26 +82,28 @@ export class LifeRepository{
       hash.update(JSON.stringify(row));
     return hash.digest('hex');
   }
-  read(role?:string,view:keyof typeof viewDomains='all'){
+  read(role?:string,view:keyof typeof viewDomains='all',desktop=false){
     return readSnapshot(this.db,()=>{
       this.ready();
       const actor=role===undefined?undefined:this.profile(role);
       const profile=view==='all'||view==='chat'?actor:undefined;
       const roleParams=role===undefined?[]:[role];
-      const collections=Object.fromEntries(viewDomains[view].map(domain=>{
+      const domains=desktop?(['diary','schedule','habit-wakeup','daily-attempt'] as const):viewDomains[view];
+      const collections=Object.fromEntries(domains.map(domain=>{
         const filter=domainClause(domain);
         const sharedBoard=['calendar','desktop-note','desktop-note-plan'].includes(domain);
         let condition='(role_id=? OR role_id IS NULL)';
         if(role===undefined)condition=sharedBoard?'1=1':'role_id IS NULL';
+        const recent=desktop&&domain==='diary';
         const sql=`SELECT * FROM ${tables[domain]} WHERE ${filter.sql}deleted=0 AND ${condition}
-          ORDER BY ordinal,id`;
+          ORDER BY ${recent?'ordinal DESC,id DESC LIMIT 2':'ordinal,id'}`;
         let query=this.collectionQueries.get(sql);
         if(!query){
           query=this.db.prepare(sql);
           this.collectionQueries.set(sql,query);
         }
         const rows=query.all(...filter.params,...roleParams) as DataRow[];
-        return [domain,rows.map(publicEntry)];
+        return [domain,(recent?rows.reverse():rows).map(publicEntry)];
       }));
       return {role:role??null,collections,insights:profile?{revision:profile.revision,
         payload:profile.payload.chatInsights??null}:null};

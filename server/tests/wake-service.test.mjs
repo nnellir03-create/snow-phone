@@ -683,3 +683,80 @@ test('background invitation respects a recent refusal before forwarding dialogue
   const result=await activityContext(f.repo,'A',JSON.stringify({history}),history,AbortSignal.timeout(5000),32000);
   assert.equal(result.request,'{"history":[]}');
 });
+
+test('polling without execution yields the due appointment to an authorized worker once',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);t.mock.timers.tick(60000);
+  await f.list();await f.pulse();
+  assert.equal(f.packets.length,0);
+  t.mock.timers.tick(60000);await f.list();
+  t.mock.timers.tick(16000);await f.pulse();await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.equal(f.saved().length,1);
+});
+
+test('foreground pre-dispatch connection failure hands the same appointment to the worker',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);t.mock.timers.tick(60000);
+  const original=f.read().view.pending[0].id;
+  await assert.rejects(f.device(()=>contact({role,zone:'UTC',openedAt:start},f.repo,f.models,
+    async()=>{throw Error('connection unavailable')},()=>false,()=>true,undefined,undefined,undefined,undefined,undefined,true)));
+  assert.equal(f.read().usage.requests,0);
+  t.mock.timers.tick(76000);await f.pulse();await f.pulse();
+  assert.equal(f.saved().length,1);
+  assert.equal(f.read().usage.requests,1);
+  assert.ok(f.read().view.history.some(row=>row.kind==='result'&&row.detail===original+' · saved'));
+});
+
+test('late final dispatch check rejects an expired appointment without charging',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);t.mock.timers.tick(179000);
+  let allowed;
+  f.host.transport=async(_,req)=>{t.mock.timers.tick(2000);allowed=req.beforeSend();throw Error('expired')};
+  await f.pulse();
+  assert.equal(allowed,false);
+  assert.equal(f.read().usage.requests,0);
+});
+
+test('a lost result after dispatch is unknown and never sent twice',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);t.mock.timers.tick(60000);
+  f.host.transport=async(_,req)=>{assert.equal(req.beforeSend(),true);throw Error('lost')};
+  await f.pulse();await f.pulse();
+  assert.match(f.read().view.history[0].detail,/unknown/);
+  assert.equal(f.read().usage.requests,1);
+});
+
+test('background multi-bubble contact is saved atomically with one dispatch',async t=>{
+  const f=fixture(t);
+  f.repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:1,value:{toggle0:true,replies2:true,maxReplies:3}});
+  f.reply={decision:'send',text:['First','Second\nline','Third']};
+  await f.configure();f.command(plan);t.mock.timers.tick(60000);
+  await f.pulse();await f.pulse();
+  const rows=f.saved();
+  assert.deepEqual(rows.map(m=>m.text),f.reply.text);
+  assert.ok(rows.every(m=>m.deliveryId===rows[0].id));
+  assert.equal(f.read().usage.requests,1);
+});
+
+test('a new page priority period permits a returned appointment only',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);t.mock.timers.tick(119000);
+  await f.list(Date.now());
+  await assert.rejects(f.device(()=>contact({role,zone:'UTC',openedAt:Date.now()},f.repo,f.models,
+    async()=>{throw Error('offline')},()=>false,()=>true,undefined,undefined,undefined,undefined,undefined,true)));
+  await f.pulse();await f.pulse();
+  assert.equal(f.saved().length,1);
+  assert.equal(f.read().usage.requests,1);
+});
+test('an interrupted response body is an unknown dispatch outcome',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);t.mock.timers.tick(60000);
+  f.host.transport=async(_,req)=>{
+    assert.equal(req.beforeSend(),true);
+    return new Response(new ReadableStream({pull(c){c.error(Error('disconnected'))}}));
+  };
+  await f.pulse();await f.pulse();
+  assert.match(f.read().view.history[0].detail,/unknown/);
+  assert.equal(f.read().usage.requests,1);
+});

@@ -200,7 +200,7 @@ for(const phase of ['reserved','garden','relationship','replacement','sent'])
       assert.equal(calls,1);
     }else if(phase==='reserved'||phase==='garden'){
       assert.doesNotMatch(reopened.togetherInvitationHTML(space,saved.roles[0]),/正在准备/);
-      assert.match(reopened.togetherInvitationHTML(space,saved.roles[0]),/data-action="requestInvitation"/);
+      assert.doesNotMatch(reopened.togetherInvitationHTML(space,saved.roles[0]),/requestInvitation|17:00|together-block together-invite/);
       await reopened.refreshDailyInvitation(ctx.openedAt,{automatic:true});
       assert.equal(calls,1);
       assert.equal(space.invitation.question,'Fresh question?');

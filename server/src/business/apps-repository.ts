@@ -395,14 +395,37 @@ export class AppsRepository {
     }
     return {revision:row.revision};
   }
-  read(){
+  private inspectionRows(included:boolean){
+    const rows=this.db.prepare(`SELECT * FROM app_records WHERE deleted=0 AND domain='remaining-app'
+      AND id ${included?'IN':'NOT IN'} ('inspectedPhones','inspectLikes','inspectCards','inspectSent')
+      ORDER BY ordinal,id`).all() as Row[];
+    return rows.map(decode);
+  }
+  inspection(){
+    this.ready();
+    return this.inspectionRows(true);
+  }
+  private inspectionSummary(){
+    // Keep only the inputs to existing role accounting and authorized app counts.
+    const row=this.get('app','inspectedPhones');
+    const phones=row&&!row.deleted?JSON.parse(row.payload):{};
+    return Object.fromEntries(Object.entries(phones??{}).flatMap(([role,phone])=>{
+      if(!record(phone)||!record(phone.content))return [];
+      const {funds,expenses,photos,posts}=phone.content;
+      const spent=list(expenses).reduce((total,item)=>total+Math.round(item.amount*100),0);
+      const {bank,savings,cash}=record(funds)?funds:{bank:Math.max(0,540000-spent),savings:620000,cash:18000};
+      return [[role,{funds:{bank,savings,cash},photos:list(photos).length,posts:list(posts).length}]];
+    }));
+  }
+  read(desktop=false){
     this.ready();
     return readSnapshot(this.db,()=>{
       const wallet=this.rows('wallet')[0];
       const ledger=wallet?this.db.prepare('SELECT payload FROM wallet_ledger WHERE owner_id=? ORDER BY ordinal').all(wallet.id)
         .map(row=>JSON.parse(String(row.payload))):[];
       return {source:'sqlite',notes:this.rows('note').map(decode),worldbooks:this.rows('worldbook').map(decode),
-        playlists:this.rows('playlist').map(decode),orders:this.rows('order').map(decode),apps:this.rows('app').map(decode),
+        playlists:this.rows('playlist').map(decode),orders:this.rows('order').map(decode),apps:desktop?this.inspectionRows(false):this.rows('app').map(decode),
+        ...(desktop&&{inspectionSummary:this.inspectionSummary()}),
         wallet:wallet?{...decode(wallet),ledger,balance:this.balance(wallet)}:null};
     });
   }

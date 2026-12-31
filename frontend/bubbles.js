@@ -126,7 +126,7 @@ function renderBubble(m,index=state.messages.indexOf(m)){
       '</summary><span class="bubble-text" data-keep-language>'+esc(m.text)+'</span></details>';
   }
   const isChar=m.author==='char'||m.author==='assistant',quotes=messageQuotes(m);
-  const controls=' data-bubble="'+index+'" tabindex="0" aria-label="'+esc(systemText('消息操作'))+'"';
+  const controls=' data-bubble="'+index+'" data-message-id="'+esc(m.id||'')+'" tabindex="0" aria-label="'+esc(systemText('消息操作'))+'"';
   if(m.author==='system')return '<div class="chat-status-item"'+controls+'><span data-keep-language>'+esc(m.text||'')+'</span></div>';
   const reaction=(emoji,label)=>emoji?'<span class="reaction-badge" role="img" aria-label="'+esc(label+' '+emoji)+'">'+esc(emoji)+'</span>':'';
   const en=systemLocale()==='en';
@@ -140,7 +140,8 @@ function renderBubble(m,index=state.messages.indexOf(m)){
       '<img class="chat-sticker '+(isChar?'from-role':'from-user')+'" alt="'+esc(state.settings.stickerNames?.[i]||systemText('表情包'))+
       '" src="'+pic(state.settings.stickers[i])+'">').join('');
   };
-  const userParts=parts=>parts.map((text,i)=>'<div class="bubble mine"'+controls+'>'+messageQuotes(m,i)+
+  const partControls=i=>controls+' data-part="'+i+'"';
+  const userParts=parts=>parts.map((text,i)=>'<div class="bubble mine"'+partControls(i)+'>'+messageQuotes(m,i)+
     '<span class="bubble-text" data-keep-language>'+esc(text)+'</span></div>'+stickersAt(i)).join('');
   const src=m.photo&&pic(m.photo);
   const photo=src?'<img loading="lazy" class="photo'+(m.kind==='sticker'?' chat-sticker':'')+'" alt="'+voiceAddressText('聊天图片','Chat image')+'" src="'+src+'">':'';
@@ -190,11 +191,11 @@ function renderBubble(m,index=state.messages.indexOf(m)){
   }
   if(musicCard&&!m.text&&!photo)return bundle('');
   const imageBubble=photo?'<div class="bubble chat-photo '+(isChar?'char-bubble':'mine')+'" data-bubble="'+index+
-    '" tabindex="0" role="button" aria-haspopup="dialog" aria-label="'+(en?'Preview image':'预览图片')+'">'+photo+(!m.text||textParts.length>1?badges:'')+'</div>':'';
+    '" data-message-id="'+esc(m.id||'')+'" tabindex="0" role="button" aria-haspopup="dialog" aria-label="'+(en?'Preview image':'预览图片')+'">'+photo+(!m.text||textParts.length>1?badges:'')+'</div>':'';
   if(imageBubble&&(!m.text||m.visual))return imageBubble;
   if(!isChar&&!m.kind&&textParts.length>1){
     if(imageBubble)return userParts(textParts)+imageBubble;
-    return userParts(textParts.slice(0,-1))+'<div class="chat-status-item"><div class="bubble mine"'+controls+'>'+messageQuotes(m,textParts.length-1)+'<span class="bubble-text" data-keep-language>'+esc(textParts.at(-1))+'</span>'+badges+'</div>'+chatDeliveryStatus(true)+'</div>'+stickersAt(textParts.length-1);
+    return userParts(textParts.slice(0,-1))+'<div class="chat-status-item"><div class="bubble mine"'+partControls(textParts.length-1)+'>'+messageQuotes(m,textParts.length-1)+'<span class="bubble-text" data-keep-language>'+esc(textParts.at(-1))+'</span>'+badges+'</div>'+chatDeliveryStatus(true)+'</div>'+stickersAt(textParts.length-1);
   }
   if(isChar&&m.charMedia?.kind==='voice'&&m.charMedia.status==='done'&&m.generatedVoice?.base64){
     const label=voiceAddressText('语音消息','Voice message');
@@ -203,7 +204,7 @@ function renderBubble(m,index=state.messages.indexOf(m)){
       '<details><summary>'+voiceAddressText('查看文字','Transcript')+'</summary><span class="bubble-text" data-keep-language>'+esc(m.text)+'</span></details>'+photo+(musicCard?'':badges)+'</div>';
     return (musicCard?bundle(voice):voice)+stickersAt(0);
   }
-  const bubble='<div class="bubble '+(isChar?'char-bubble':'mine')+'"'+(musicCard?'':controls)+'>'+
+  const bubble='<div class="bubble '+(isChar?'char-bubble':'mine')+'"'+(musicCard?'':m.bubbleIds?.length===1?partControls(0):controls)+'>'+
     quotes+(isChar?trailCard(m)+toysInviteCard(m,index):'')+
     (isChar&&m.songComment?'<small data-keep-language>♫ '+esc(m.songComment.title)+' · '+esc(m.songComment.author)+' · '+esc(m.songComment.text)+'</small><br>':'')+
     '<span class="bubble-text">'+esc(m.text)+'</span>'+

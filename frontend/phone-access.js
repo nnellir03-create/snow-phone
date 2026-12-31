@@ -1,4 +1,4 @@
-function createPhoneAccess({state,apps,systemText,view,esc,save,walletBalance,upcomingCalendar,hasForegroundTools,
+function createPhoneAccess({legacyStore,state,apps,systemText,view,esc,save,walletBalance,upcomingCalendar,hasForegroundTools,
     toolBindingApi,appToolGranted,canViewMoment,recentCharText,shopDeliveryStage},linked){
 const reversePeekModes=[
   ['communication','仅允许 Char 查看通讯界面'],
@@ -49,7 +49,8 @@ function readPassivePhoneApp(snapshot,id,args){
     }
     case 'peek':{
       const phone=snapshot.inspectedPhones?.[id]?.content;
-      info={saved:Boolean(phone),photos:Array.isArray(phone?.photos)?phone.photos.length:0,
+      const summary=!phone&&legacyStore?.inspectionSummary?.(id);
+      info=summary?{saved:true,photos:summary.photos,posts:summary.posts}:{saved:Boolean(phone),photos:Array.isArray(phone?.photos)?phone.photos.length:0,
         posts:Array.isArray(phone?.posts)?phone.posts.length:0};
       break;
     }

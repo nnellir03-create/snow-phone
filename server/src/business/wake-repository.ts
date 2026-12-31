@@ -13,7 +13,7 @@ const dayMs=86400000;
 export function settings(db:DatabaseSync){
   const row=db.prepare("SELECT payload,revision FROM app_records WHERE domain='remaining-app' AND id='settings' AND deleted=0").get();
   const s=JSON.parse(String(row?.payload??'{}'));
-  return {enabled:s.toggle0===true,legacyNatural:(s.legacyNatural??s.toggle0)===true,interval:Math.min(1440,Math.max(1,Number(s.interval)||60))*60000,
+  return {contactLimit:s.replies2===true?Math.min(100,Math.max(1,Number(s.maxReplies)||3)):1,enabled:s.toggle0===true,legacyNatural:(s.legacyNatural??s.toggle0)===true,interval:Math.min(1440,Math.max(1,Number(s.interval)||60))*60000,
     history:Number.isInteger(s.history)&&s.history>=0&&s.history<=1000?s.history:undefined,
     language:s.language,timeAware:s.behavior2===true,revision:row?.revision};
 }

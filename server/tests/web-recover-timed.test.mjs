@@ -202,7 +202,9 @@ test('SQLite releases a first automatic invitation revoked before dispatch acros
   await page.locator('#dock [data-go=messages]').waitFor();
   assert.deepEqual(await page.evaluate(()=>globalThis.readInvite()),{day});
   await invitationPage(page);
-  await page.locator('[data-action=requestInvitation]').waitFor();
+  await page.locator('.together-invite-history').waitFor();
+  assert.equal(await page.locator('[data-action=requestInvitation],.together-block.together-invite').count(),0);
+  assert.doesNotMatch(await page.locator('#view').innerText(),/17:00|更新邀请/);
   assert.deepEqual(calls,[]);
 });
 
@@ -389,4 +391,99 @@ for(const local of [false,true])test('same-day invitation keeps a conflicting '+
   assert.deepEqual(await page.evaluate(()=>globalThis.readInvite()),pending);
   assert.deepEqual(repo.watermark(),head);
   assert.deepEqual(calls,[]);
+});
+
+test('17:00 two tabs keep a draft and one authorized invitation alongside one multi-bubble delivery',async t=>{
+  const at=Date.parse(day+'T09:00:00Z');
+  t.mock.timers.enable({apis:['Date'],now:at-60000});
+  const {page,context,authority:{repo}}=await openAccount(t,{
+    user:{name:'User'},roles:['a','b'].map(id=>({id,name:id,permissions:{0:true}})),messages:[],
+    settings:{toggle0:true},togetherRoleId:'a',couples:{a:{acceptedAt:at-86400000,invitation:{day}}}
+  },html=>probePhone(html,`
+    globalThis.checkInvite=()=>refreshDailyInvitation(Date.now(),{automatic:true});
+    globalThis.thread=id=>go('chat',id);
+    globalThis.lines=()=>state.messages.filter(m=>m.role==='b').map(m=>[m.text,m.deliveryId]);
+  `));
+  const sent=[];
+  await context.route('**/api/v1/b2/settings',route=>route.fulfill({json:{activeId:'synthetic'}}));
+  await context.route('**/api/v1/b2/language/*',route=>{
+    const scene=new URL(route.request().url()).pathname.split('/').at(-1);
+    const {attemptId,turnId}=route.request().postDataJSON();
+    sent.push(scene);
+    return route.fulfill({json:{requestId:randomUUID(),scene,attemptId,turnId,text:JSON.stringify({kind:'answer',question})}});
+  });
+  await page.clock.setFixedTime(new Date(at-60000));
+  await page.goto(origin,{waitUntil:'networkidle'});
+  await page.evaluate(()=>globalThis.checkInvite());
+  assert.deepEqual(sent,[]);
+  await page.evaluate(()=>globalThis.thread('a'));
+  const draft=page.locator('#chatForm textarea[name=message]');
+  await draft.fill('Unsent at 16:59');
+  const peer=await context.newPage();
+  let release;
+  const hold=new Promise(resolve=>{release=resolve});
+  await peer.route('**/frontend/phone-shell.js',async route=>{await hold;await route.fallback()});
+  await peer.goto(origin,{waitUntil:'commit'});
+  const deliveryId=randomUUID(),texts=['First','Second','Third'];
+  try{
+    await peer.locator('#snow-startup').waitFor({timeout:3000});
+    t.mock.timers.tick(60000);
+    await page.clock.setFixedTime(new Date(at));
+    await page.evaluate(()=>globalThis.checkInvite());
+    assert.deepEqual(sent,[invite]);
+    assert.equal(repo.social.read('a').couples[0].payload.invitation.question,question);
+    const messages=texts.map((text,i)=>{
+      const id=i?randomUUID():deliveryId;
+      return {id,profile:{id,role:'b',author:'char',kind:'proactive',deliveryId,text,createdAt:at}};
+    });
+    repo.conversations.saveMessages('b',deliveryId,{action:'append',messages});
+    const reads=[];
+    page.on('request',request=>reads.push(new URL(request.url()).pathname));
+    assert.equal(await page.evaluate(()=>globalThis.SnowPhoneModelClient.confirmRestoredPage()),true);
+    assert.ok(reads.some(path=>path.endsWith('/page-updates')));
+    assert.equal(reads.some(path=>path.endsWith('/desktop-role')),false);
+    assert.equal(await draft.inputValue(),'Unsent at 16:59');
+    assert.ok(Math.abs(repo.wakeInput('b',zone,at+7200000).signals.interaction-.5)<.001);
+  }finally{release();await peer.waitForLoadState('networkidle')}
+  const head=repo.watermark();
+  for(const reload of [false,true]){
+    if(reload)await peer.reload();
+    await peer.locator('#dock [data-go=messages]').waitFor({timeout:5000});
+    await peer.evaluate(()=>globalThis.checkInvite());
+    for(const tab of [page,peer])assert.deepEqual(await tab.evaluate(()=>globalThis.lines()),texts.map(text=>[text,deliveryId]));
+    assert.deepEqual(sent,[invite]);
+    assert.deepEqual(repo.watermark(),head);
+    assert.equal(await draft.inputValue(),'Unsent at 16:59');
+  }
+  await peer.evaluate(()=>globalThis.thread('b'));
+  await peer.locator('#thread [data-bubble]').nth(1).click();
+  await peer.locator('dialog [data-message=quote]').click();
+  assert.equal(await peer.locator('[data-quote-drafts] [data-quote-id]').textContent(),'Second');
+});
+
+for(const failed of [false,true])test('delayed invitation history keeps the active answer and focus, failed='+failed,async t=>{
+  const {page,repo}=await fixture(t,state=>{state.couples.a.invitation={day,kind:'answer',question}});
+  for(let i=0;i<17;i++){
+    const id='invite-'+i;
+    repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id,profile:{
+      id,role:'a',author:i===1?'char':'user',text:'Text '+i,createdAt:now-2000+i,
+      ...(i<2&&{kind:'togetherInvite'}),...(i===1&&{invitationAnswerId:'invite-0',invitationQuestion:'Yesterday?'})
+    }}]});
+  }
+  await page.reload({waitUntil:'networkidle'});
+  let release;
+  const hold=new Promise(resolve=>{release=resolve});
+  await page.route('**/business/invitation-messages?*',async route=>{
+    await hold;
+    if(failed)await route.abort();else await route.fallback();
+  });
+  const answer=page.locator('#togetherReply textarea');
+  try{
+    await invitationPage(page);
+    await answer.fill('Keep my answer');
+    await answer.focus();
+  }finally{release()}
+  await page.locator('.together-invite-history').getByText(failed?/Invitation history unavailable|邀请记录加载失败/:/Yesterday\?/).first().waitFor();
+  assert.equal(await answer.inputValue(),'Keep my answer');
+  assert.equal(await answer.evaluate(el=>el.ownerDocument.activeElement===el),true);
 });

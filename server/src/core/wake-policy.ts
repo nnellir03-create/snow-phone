@@ -53,6 +53,7 @@ export type WakeState={
   blocked:{source:External;since:number;until:number}[];
   custom:z.infer<typeof profile>;
   pending:Appointment[];missed:Appointment[];history:Audit[];
+  evaluation?:Audit;dispatch?:Audit;
   sequence:number;lastTick:number;lastRun?:number;slow:number;fast:number;
   // Keep terminal event IDs past their execution window. Old events cannot be replayed.
   seen:{key:string;at:number}[];
@@ -123,7 +124,7 @@ function expire(s:WakeState,now:number){
 export function wakeView(state:WakeState,now:number){
   const s=structuredClone(state);
   expire(s,now);
-  return {mode:s.mode?.value??'normal',modeExpiresAt:s.mode?.expiresAt,modeReason:s.mode?.reason,
+  return {...(s.evaluation&&{evaluation:s.evaluation}),...(s.dispatch&&{dispatch:s.dispatch}),mode:s.mode?.value??'normal',modeExpiresAt:s.mode?.expiresAt,modeReason:s.mode?.reason,
     inclination:s.inclination,factors:s.factors,sources:s.sources,custom:s.custom,pending:s.pending,missed:s.missed,history:s.history};
 }
 
