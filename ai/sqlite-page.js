@@ -652,7 +652,8 @@
         const next=await head();
         controller.signal.throwIfAborted();
         if(same(stamp,next))break;
-        if(i>=2||next.generation!==generation||next.sequence<=stamp.sequence)conflict();
+        if(!accountPage()||!globalThis.snowStartup?.verified||i>=2||
+           next.generation!==generation||next.sequence<=stamp.sequence)conflict();
         stamp=next;
       }
     }catch(error){controller.abort();throw error;}

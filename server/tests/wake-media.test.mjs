@@ -262,12 +262,12 @@ test('one delivery counts once after SQLite refresh regardless of bubble count',
 test('two due roles start independently while the first provider is held',async t=>{
   const {page}=await openAccount(t,{user:{name:'User'},roles:['a','b'].map(id=>({id,name:id,permissions:{0:true}})),
     messages:[],settings:{toggle0:true,interval:1440}},html=>probePhone(html,
-    "globalThis.both=()=>checkAccountContact({scheduled:true,tasks:['a','b'].map(role=>({kind:'idle',role}))});"));
+    "globalThis.both=()=>checkAccountContact({scheduled:true,tasks:['a','b'].map(role=>({kind:'idle',role}))});globalThis.savedRoles=()=>state.messages.filter(m=>m.text==='Together').map(m=>m.role).sort();"));
   const started=[],held=Promise.withResolvers();
   await page.route('**/api/v1/b2/account-wake',async route=>{
     const {role}=route.request().postDataJSON();started.push(role);
-    if(role==='a')await held.promise;
-    await route.fulfill({json:{}});
+    await held.promise;
+    await route.fulfill({json:{message:{id:randomUUID(),role,author:'char',kind:'proactive',text:'Together',createdAt:Date.now()}}});
   });
   await page.goto(origin,{waitUntil:'networkidle'});
   const pending=page.evaluate(()=>globalThis.both());
@@ -275,4 +275,7 @@ test('two due roles start independently while the first provider is held',async 
     await new Promise(resolve=>setTimeout(resolve,500));
     assert.deepEqual([...started].sort(),['a','b']);
   }finally{held.resolve();await pending}
+  assert.deepEqual(await page.evaluate(()=>globalThis.savedRoles()),['a','b']);
+  await page.reload({waitUntil:'networkidle'});
+  assert.deepEqual(await page.evaluate(()=>globalThis.savedRoles()),['a','b']);
 });

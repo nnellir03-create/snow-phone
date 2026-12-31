@@ -207,7 +207,10 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
       finally{habitsApi.contactJobRoles?.delete(id);}
       }
     }
-    await Promise.all([consume(),consume()]);
+    // Only a server due list establishes independent slots. Legacy activation
+    // derives the next role's eligibility from live settings after each reply.
+    if(tasks)await Promise.all([consume(),consume()]);
+    else await consume();
   }finally{
     window.removeEventListener('offline',stop);
     checkingContact=false;
