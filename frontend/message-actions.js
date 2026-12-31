@@ -79,12 +79,17 @@ function stagedMessageMenu(bubble){
   };
   showTemporaryDialog(dialog);
 }
+function messageForBubble(bubble,index){
+  const current=state.messages[Number(index??bubble?.dataset.bubble)],id=bubble?.dataset.messageId;
+  if(!id||current?.id===id&&current.role===route.roleId)return current;
+  return state.messages.find(row=>row.role===route.roleId&&row.id===id);
+}
 function openChatBubble(bubble){
   if(bubble.hasAttribute('data-staged'))return stagedMessageMenu(bubble);
-  const message=state.messages[Number(bubble.dataset.bubble)];
+  const message=messageForBubble(bubble);
   if(!message||route.page!=='chat'||message.role!==route.roleId)return;
   const thumbnail=bubble.querySelector(':scope > img.photo');
-  if(!thumbnail||!bubble.classList.contains('chat-photo'))return messageMenu(message);
+  if(!thumbnail||!bubble.classList.contains('chat-photo'))return messageMenu(message,Number(bubble.dataset.part));
   if(thumbnail.getAttribute('src')!==pic(message.photo))return;
   const dialog=document.createElement('dialog');
   const en=systemLocale()==='en';
@@ -425,8 +430,11 @@ async function showTurnMemory(m){
     status.textContent=en?'Recall log unavailable.':'暂时无法读取本轮记忆。';
   }finally{dialog.setAttribute('aria-busy','false');}
 }
-function messageMenu(m){
+function messageMenu(m,part){
   if(!m||m.revoked)return;
+  const selected=Number.isInteger(part)&&typeof m.bubbleParts?.[part]==='string';
+  const ids=selected?m.bubbleParts.map((_,i)=>m.bubbleIds?.[i]??'part-'+i):[];
+  const selectedText=selected?m.bubbleParts[part]:m.text;
   if(legacyStore.isHistoryOnly?.(m.role,m.id))return readOnlyQuoteMenu(m,undefined,()=>showTurnMemory(m));
   const isChar=m.author==='char';
   const canClearRemembered=()=>isChar&&m.remembered===true&&m.role===route.roleId&&state.messages.includes(m)&&
@@ -439,13 +447,14 @@ function messageMenu(m){
   dialog.innerHTML='<div class="sheet-handle" aria-hidden="true"></div><div class="sheet-header"><div class="sheet-header-left"><button class="sheet-close" data-message="reactions" aria-controls="reactionPanel" aria-expanded="false" aria-label="表情回应">☺</button></div><b>消息操作</b><button class="sheet-close" data-message="close" aria-label="关闭">×</button></div>'+
     '<div class="reaction-picker" id="reactionPanel" hidden><div class="reaction-input"><div class="reaction-picker" data-reaction-buttons>'+reactionButtons(m)+'</div><details class="emoji-preference"><summary>自选 12 个常用表情</summary><label class="line">用设备表情键盘输入 12 个不同的表情<input data-emoji-input value="'+esc(savedReactions().join(' '))+'"></label><button class="soft" data-message="saveReactions">保存常用表情</button></details></div></div>'+
     '<div class="message-actions">'+[
+      ...(selectedText?[['copy','copy',voiceAddressText('复制','Copy')]]:[]),
       ...(quoteText(m)?[['quote','chatQuote',voiceAddressText('引用','Quote')]]:[]),
       ...(canWithdrawMessage(m)?[['withdraw','chatWithdraw',voiceAddressText('撤回','Withdraw')]]:[]),
       ['regen','refresh','重生'],['delete','extraDelete','删除'],['turnMemory','notesFile',systemLocale()==='en'?'Turn memories':'本轮记忆'],
       ['edit','pencil','编辑'],['image','image','生图'],['mp3','extraDownload','保存语音'],['calendar','extraCalendar','加入日历'],['couple','extraHeart','收藏'],
       ...(canClearRemembered()?[['clearRemembered','notesFile',systemLocale()==='en'?'Remove memory flag':'取消记忆标记']]:[]),
       ['longTerm','layers',systemLocale()==='en'?'Save to long-term memory':'保存为长期记忆']
-    ].filter(([key])=>key==='quote'||key==='withdraw'||(m.photo&&!m.text?['delete','couple'].includes(key):
+    ].filter(([key])=>key==='copy'||key==='quote'||key==='withdraw'||(m.photo&&!m.text?['delete','couple'].includes(key):
       isChar||key==='mp3'&&m.recording||['edit','delete','image','couple','longTerm'].includes(key))).map(([key,icon,label])=>{
       const saved=key==='couple'&&messageSavedByUser(m);
       const text=saved?'取消收藏':label;
@@ -465,7 +474,47 @@ function messageMenu(m){
       save();dialog.close();render();return;
     }
     const action=target.dataset.message;
-    if(action==='quote'){dialog.close();addChatQuote(m);return;}
+    if(action==='copy'){
+      try{await navigator.clipboard.writeText(selectedText);dialog.close();}
+      catch{status.textContent=voiceAddressText('无法复制','Copy failed');}
+      return;
+    }
+    if(action==='quote'){dialog.close();addChatQuote(m,undefined,ids[part]);return;}
+    if(selected&&(action==='commit'||m.bubbleParts.length>1&&(action==='delete'||action==='withdraw'))){
+      if(action==='withdraw'&&!canWithdrawMessage(m))return;
+      const text=action==='commit'?dialog.querySelector('textarea').value.trim():undefined;
+      if(text===''){status.textContent=systemText('请输入消息文字。');return;}
+      if(text===undefined&&!await phoneDialogs.confirm(action==='delete'?systemText('删除这条消息？'):systemText('撤回这条消息？')))return;
+      if(!dialog.open||m.revoked||!state.messages.includes(m)||m.bubbleParts[part]!==selectedText)return;
+      const next={...m,bubbleParts:[...m.bubbleParts],bubbleIds:[...ids]};
+      if(text!==undefined)next.bubbleParts[part]=text;
+      else{
+        next.bubbleParts.splice(part,1);
+        next.bubbleIds.splice(part,1);
+        if(m.stickerParts)next.stickerParts=m.stickerParts.filter((_,i)=>i!==part);
+        if(m.quotes){
+          const positions=m.quotes.map((_,i)=>m.quoteParts?.[i]??0);
+          const keep=(_,i)=>positions[i]!==part;
+          next.quotes=m.quotes.filter(keep);
+          next.quoteParts=positions.filter(keep).map(i=>i>part?i-1:i);
+          if(m.quotePreviews)next.quotePreviews=m.quotePreviews.filter(keep);
+        }
+      }
+      next.text=next.bubbleParts.join('\n');
+      if(m.voiceCaption){
+        const suffix=m.text.slice(m.voiceCaption.length);
+        next.voiceCaption=next.text;next.text+=suffix;
+      }
+      const index=state.messages.indexOf(m);
+      state.messages[index]=next;target.disabled=true;
+      if(!await save()){
+        if(state.messages[index]===next)state.messages[index]=m;
+        target.disabled=false;status.textContent=voiceAddressText('未能保存','Could not save');return;
+      }
+      if(chatJobs.get(m.role)?.message===m)stopChatJob(m.role);
+      clearMessageAudio(m);
+      dialog.close();render();return;
+    }
     if(action==='withdraw'){withdrawSelection(dialog,m);return;}
     if(action==='clearRemembered'){
       if(!canClearRemembered())return;
@@ -517,7 +566,7 @@ function messageMenu(m){
       return;
     }
     if(action==='edit'){
-      const editable=!isChar&&m.musicShare?m.musicShare.note:m.kind==='virtualLocation'?m.locationName:m.kind==='transfer'?m.transferNote:m.text;
+      const editable=selected?selectedText:!isChar&&m.musicShare?m.musicShare.note:m.kind==='virtualLocation'?m.locationName:m.kind==='transfer'?m.transferNote:m.text;
       dialog.querySelector('[data-message-edit]').innerHTML='<label class="line">编辑文字<textarea'+
         (!isChar&&m.musicShare?' maxlength="2000"':m.kind==='virtualLocation'?' maxlength="40"':m.kind==='transfer'?' maxlength="120"':'')+'>'+esc(editable||'')+
         '</textarea></label><button class="primary" data-message="commit">保存</button>';
@@ -621,5 +670,5 @@ function messageMenu(m){
   phoneDialogs.show(dialog);
 }
 
-  return {openChatBubble,messageMenu};
+  return {openChatBubble,messageMenu,messageForBubble};
 }

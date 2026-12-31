@@ -46,10 +46,11 @@ async function commitAccountContact(char,{message,note,care,daily,following=[],m
     guard();
   }
   const format=replyContext.delivery();
-  if(!Array.isArray(following)||following.length>=format.limit||
+  if(!Array.isArray(following)||following.length>=format.limit||message.text.length>16000||
      following.some(text=>typeof text!=='string'||!text.trim()||text.length>16000))throw Error('invalid_contact');
   const replies=[message,...following.map((text,index)=>({id:uuid(),role:id,author:'char',kind:'proactive',
     text,createdAt:message.createdAt+index+1}))];
+  if(following.length)for(const reply of replies)reply.deliveryId=turn;
   applyChatQuotes(replies,undefined,sticker);
   const source=media&&Number.isSafeInteger(media.bubbleIndex)?replies[media.bubbleIndex]:undefined;
   if(source&&format.media.includes(media.kind)&&charMediaEnabled(media.kind)){
@@ -84,8 +85,12 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
   const stop=()=>network.abort();
   window.addEventListener('offline',stop);
   try{
-    for(const char of state.roles){
-      if(signal.aborted||!eligible())break;
+    const roles=[...state.roles];
+    let position=0;
+    async function consume(){
+      while(position<roles.length){
+        const char=roles[position++];
+        if(signal.aborted||!eligible())break;
       const enabled=()=>state.settings.toggle0||scheduled&&tasks?.some(task=>task.role===char.id&&task.autonomous);
       if(!enabled())continue;
       if(char.permissions?.[0]!==true||barPending.has(char.id)||chatJobs.has(char.id))continue;
@@ -135,7 +140,7 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         ...(mcp&&{mcp:true,inlineGeneration:true,...(proactiveActions&&{proactiveActions:true}),...(mayOfferAgentCall(id)&&{voiceCall:true})})};
       const requestSignal=()=>AbortSignal.any([signal,AbortSignal.timeout(45000)]);
       try{
-        habitsApi.contactJobRole=id;
+        habitsApi.contactJobRoles?.add(id);
         const idle=tasks?due('idle'):last&&now-last.createdAt>=Math.max(1,Number(state.settings.interval)||60)*60000;
         const requests=[];
         // A legacy activation has no server-confirmed due list. Let it probe
@@ -199,8 +204,13 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
             showAgentVoiceCall(id,result.message.id);
         }
       }catch{/* Another role can still have a valid pending trigger. */}
-      finally{habitsApi.contactJobRole=undefined;}
+      finally{habitsApi.contactJobRoles?.delete(id);}
+      }
     }
+    // Only a server due list establishes independent slots. Legacy activation
+    // derives the next role's eligibility from live settings after each reply.
+    if(tasks)await Promise.all([consume(),consume()]);
+    else await consume();
   }finally{
     window.removeEventListener('offline',stop);
     checkingContact=false;

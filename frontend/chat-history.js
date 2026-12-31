@@ -1,4 +1,4 @@
-function createChatHistory({legacyStore,phoneDialogs,state,systemLocale,systemText,showTemporaryDialog,route,view,esc,
+function createChatHistory({earlierMessages,legacyStore,phoneDialogs,state,systemLocale,systemText,showTemporaryDialog,route,view,esc,
     pic,role,name,cachedPictures,visibleInChat,messages,localDay,archiveClock,walletMoney,
     accountMode,currentCharacterSchedule,hasDailyEntry,dailyRetryButtons,renderBubble,
     chatResults,modelClient,refreshChatThread,uiIcon,voiceAddressText,notesEntries,go,uuid}){
@@ -20,11 +20,15 @@ function quoteText(m){
   return voiceAddressText('附件','Attachment');
 }
 function liveQuoteSource(role,ref){
-  return state.messages.find(m=>m.role===role&&m.id===ref.id&&m.attemptId===ref.attemptId&&!m.revoked&&m.author!=='system');
+  const message=state.messages.find(m=>m.role===role&&m.id===ref.id&&m.attemptId===ref.attemptId&&!m.revoked&&m.author!=='system');
+  if(!ref.bubbleId||!message)return message;
+  const index=message.bubbleParts?.findIndex((_,i)=>(message.bubbleIds?.[i]??'part-'+i)===ref.bubbleId);
+  if(index>=0)return {...message,text:message.bubbleParts[index]};
+
 }
 function quoteBlock(ref,text){
   const link=text?' tabindex="0" role="button" data-quote-id="'+esc(ref.id)+'"'+
-    (ref.archived?' data-quote-archived':'')+(ref.attemptId?' data-quote-attempt="'+esc(ref.attemptId)+'"':''):'';
+    (ref.bubbleId?' data-quote-bubble="'+esc(ref.bubbleId)+'"':'')+(ref.archived?' data-quote-archived':'')+(ref.attemptId?' data-quote-attempt="'+esc(ref.attemptId)+'"':''):'';
   return '<blockquote class="bubble-text chat-quote" data-keep-language'+link+'>'+esc(text||quoteUnavailable())+'</blockquote>';
 }
 function messageQuotes(m,part){
@@ -33,7 +37,11 @@ function messageQuotes(m,part){
     if(part!==undefined&&(m.quoteParts?.[index]??0)!==part)return '';
     if(!ref||typeof ref.id!=='string'||!ref.id)return quoteBlock({},'');
     const match=ref.archived&&archivedChat?.id===m.role&&archivedChat.rows.find(row=>row.id===ref.id);
-    const preview=ref.archived?(match?quoteText(match.profile):m.quotePreviews?.[index]):quoteText(liveQuoteSource(m.role,ref));
+    const source=ref.archived?match?.profile:liveQuoteSource(m.role,ref);
+    const sourceIndex=ref.archived&&ref.bubbleId&&source?.bubbleParts?.findIndex((_,i)=>(source.bubbleIds?.[i]??'part-'+i)===ref.bubbleId);
+    const preview=source?(ref.archived&&ref.bubbleId?source.bubbleParts?.[sourceIndex]:quoteText(source)):
+      ref.archived||legacyStore.hasEarlierMessages?.(m.role)&&!state.messages.some(row=>row.role===m.role&&row.id===ref.id)?
+        m.quotePreviews?.[index]:'';
     return quoteBlock(ref,preview);
   }).join('');
 }
@@ -56,23 +64,23 @@ function updateQuotes(drafts){
   tray.innerHTML=draftQuotesHTML(route.roleId);
   tray.scrollTop=tray.scrollHeight;
 }
-function addChatQuote(message,row){
+function addChatQuote(message,row,bubbleId){
   if(route.page!=='chat'||!quoteText(message))return;
   if(row?(!archivedChat?.current()||!archivedChat.rows.includes(row)):
     (message.role!==route.roleId||!state.messages.includes(message)))return;
-  const ref=row?{id:row.id,archived:true}:{id:message.id||(message.id=uuid()),...(message.attemptId&&{attemptId:message.attemptId})};
+  const ref=row?{id:row.id,archived:true,...(bubbleId&&{bubbleId})}:{id:message.id||(message.id=uuid()),...(bubbleId&&{bubbleId}),...(message.attemptId&&{attemptId:message.attemptId})};
   const drafts=draftQuotes(route.roleId);
-  if(!drafts.some(d=>d.ref.id===ref.id&&d.ref.archived===ref.archived&&d.ref.attemptId===ref.attemptId))
-    drafts.push({ref,preview:row?quoteText(message):undefined});
+  if(!drafts.some(d=>d.ref.id===ref.id&&d.ref.bubbleId===ref.bubbleId&&d.ref.archived===ref.archived&&d.ref.attemptId===ref.attemptId))
+    drafts.push({ref,preview:row?(bubbleId?message.bubbleParts.find((_,i)=>(message.bubbleIds?.[i]??'part-'+i)===bubbleId):quoteText(message)):undefined});
   updateQuotes(drafts);
   view.querySelector('#chatForm textarea[name=message]').focus({preventScroll:true});
 }
 async function locateChatQuote(block){
-  const h=archivedChat,id=route.roleId,ref={id:block.dataset.quoteId,attemptId:block.dataset.quoteAttempt};
+  const h=archivedChat,id=route.roleId,ref={id:block.dataset.quoteId,bubbleId:block.dataset.quoteBubble,attemptId:block.dataset.quoteAttempt};
   let target;
   if(block.hasAttribute('data-quote-archived')){
     if(!h?.current())return;
-    const find=()=>view.querySelector('#thread [data-archived-id="'+CSS.escape(ref.id)+'"].bubble');
+    const find=()=>view.querySelector('#thread [data-archived-id="'+CSS.escape(ref.id)+'"].bubble'+(ref.bubbleId?'[data-source-part="'+CSS.escape(ref.bubbleId)+'"]':''));
     target=find();
     while(!target&&h.current()&&h.rows.length<h.total){
       const previous=h.rows.length;
@@ -81,8 +89,16 @@ async function locateChatQuote(block){
       target=find();
     }
   }else{
+    while(!state.messages.some(row=>row.id===ref.id&&row.role===id)&&legacyStore.hasEarlierMessages?.(id)){
+      try{await earlierMessages(id);}catch{return;}
+      if(route.page!=='chat'||route.roleId!==id)return;
+    }
     const message=liveQuoteSource(id,ref);
-    if(message)target=locateLiveBubble(message);
+    if(message){
+      const row=state.messages.find(m=>m.id===message.id&&m.role===id);
+      const part=ref.bubbleId?row.bubbleParts.findIndex((_,i)=>(row.bubbleIds?.[i]??'part-'+i)===ref.bubbleId):undefined;
+      target=locateLiveBubble(row,part);
+    }
   }
   if(!target)return;
   target.scrollIntoView({block:'center'});
@@ -92,9 +108,9 @@ async function locateChatQuote(block){
 function archivedQuoteMenu(node){
   if(!archivedChat?.current())return;
   const row=archivedChat.rows.find(item=>item.id===node.dataset.archivedId);
-  if(row)readOnlyQuoteMenu(row.profile,row);
+  if(row)readOnlyQuoteMenu(row.profile,row,undefined,node.dataset.sourcePart);
 }
-function readOnlyQuoteMenu(message,row,showTurnMemory){
+function readOnlyQuoteMenu(message,row,showTurnMemory,bubbleId){
   if(!quoteText(message))return;
   // A migrated local reply can explain the missing recall log. Account archive rows remain quote-only.
   const localReply=!row&&message.author==='char'&&legacyStore.isHistoryOnly?.(message.role,message.id);
@@ -115,7 +131,7 @@ function readOnlyQuoteMenu(message,row,showTurnMemory){
       return;
     }
     dialog.close();
-    if(e.target.closest('[data-message=quote]'))addChatQuote(message,row);
+    if(e.target.closest('[data-message=quote]'))addChatQuote(message,row,bubbleId);
   };
   showTemporaryDialog(dialog);
 }
@@ -141,6 +157,8 @@ function archivedChatRow(row,char,time){
       (m.transferNote?'<div class="bubble-text">'+esc(m.transferNote)+'</div>':''):'';
   const quote=m.replyToId?quoteBlock({id:m.replyToId,archived:true},m.replyToContent):'';
   const plain=m.text&&!quote&&!transfer&&!media&&!voice;
+  if(plain&&Array.isArray(m.bubbleParts)&&m.bubbleParts.join('\n')===m.text)
+    return m.bubbleParts.map((text,i)=>article+' data-source-part="'+esc(m.bubbleIds?.[i]??'part-'+i)+'" tabindex="0" aria-haspopup="dialog" class="bubble '+(mine?'mine':'char-bubble')+' bubble-text">'+esc(text)+'</article>').join('');
   const text=!m.text?'':plain?esc(m.text):'<div class="bubble-text">'+esc(m.text)+'</div>';
   return article+(quoteText(m)?' tabindex="0" aria-haspopup="dialog"':'')+
     ' class="'+(system?'archived-notice':mine?'bubble mine':'bubble char-bubble')+(plain?' bubble-text':'')+'">'+
@@ -321,11 +339,24 @@ function chatInsights(){
     '<button type="button" class="insight diary-menu" data-mem="memory"><b>'+(systemLocale()==='en'?'Memory':'记忆中心')+'</b></button>'+
     '<button type="button" class="insight diary-menu" data-open-character-diary="'+esc(entry?.day||'')+'"><b>日记</b><p>'+esc(entry?.day||'暂无角色日记。')+'</p></button>'+dailyRetryButtons(r)+'</section>';
 }
-function showChatSource(source){
-    // Session links retain the original object, even when legacy IDs collide.
-    const index=state.messages.indexOf(source);
-    if(index<0){phoneDialogs.alert(systemLocale()==='en'?'Original unavailable':'原消息不可定位');return;}
-    go('chat',source.role);
+async function showChatSource(source,link){
+    // Existing session links keep their object identity even when legacy ids collide.
+    const unavailable=()=>phoneDialogs.alert(systemLocale()==='en'?'Original unavailable':'原消息不可定位');
+    const id=source?.role??link?.role;
+    if(source?!state.messages.includes(source):!accountMode||!link?.id||!legacyStore.hasEarlierMessages?.(id))return unavailable();
+    await go('chat',id);
+    if(route.page!=='chat'||route.roleId!==id)return;
+    if(!source){
+      const find=()=>state.messages.find(row=>row.role===id&&row.id===link.id);
+      source=find();
+      while(!source&&legacyStore.hasEarlierMessages?.(id)){
+        try{await earlierMessages(id);}catch{return unavailable();}
+        if(route.page!=='chat'||route.roleId!==id)return;
+        source=find();
+      }
+      refreshChatThread(view.querySelector('#thread'));
+    }
+    if(!source||source.revoked)return unavailable();
     const bubble=locateLiveBubble(source);
     if(bubble){bubble.classList.add('source-flash');bubble.scrollIntoView({block:'nearest'});}
 }
@@ -344,6 +375,23 @@ let liveChatWindow;
 function extendLiveChat(source){
   const thread=view.querySelector('#thread');
   if(!thread||route.page!=='chat'||liveChatWindow?.id!==route.roleId)return;
+  const window=liveChatWindow;
+  if(!source&&legacyStore.hasEarlierMessages?.(window.id)&&chatIndices(window.id).length<=window.limit){
+    if(window.loading)return;
+    window.loading=true;
+    const height=thread.scrollHeight,top=thread.scrollTop;
+    void earlierMessages(window.id).then(()=>{
+      window.failed=false;
+      window.limit+=100;
+    }).catch(()=>{window.failed=true;}).finally(()=>{
+      window.loading=false;
+      if(window===liveChatWindow&&thread.isConnected&&route.roleId===window.id){
+        refreshChatThread(thread);
+        thread.scrollTop=top+thread.scrollHeight-height;
+      }
+    });
+    return;
+  }
   let limit=liveChatWindow.limit+100;
   if(source){
     const chat=messages(route.roleId);
@@ -353,21 +401,22 @@ function extendLiveChat(source){
   liveChatWindow.limit=limit;
   refreshChatThread(thread);
 }
-function locateLiveBubble(source){
-  const find=()=>view.querySelector('#thread [data-bubble="'+state.messages.indexOf(source)+'"]');
+function locateLiveBubble(source,part){
+  const find=()=>view.querySelector('#thread [data-bubble="'+state.messages.indexOf(source)+'"]'+(part===undefined?'':'[data-part="'+part+'"]'));
   if(!find())extendLiveChat(source);
   return find();
 }
 function chatTimeline(id){
-  const total=accountMode&&legacyStore.archiveCount?.(id);
+  const hasPrevious=accountMode&&legacyStore.hasEarlierMessages?.(id);
+  const total=accountMode&&!hasPrevious&&legacyStore.archiveCount?.(id);
   if(total)return historyThread(id,total);
   const entries=orderedDiaries(role());
   const indices=chatIndices(id);
-  if(accountMode&&(indices.length>100||entries.some(entry=>entry.legacyEntries?.length))){
+  if(accountMode&&(hasPrevious||indices.length>100||entries.some(entry=>entry.legacyEntries?.length))){
     if(liveChatWindow?.id!==id)liveChatWindow={id,limit:100};
     const rows=indices.slice(-liveChatWindow.limit);
     const from=rows.length===indices.length?-Infinity:state.messages[rows[0]].createdAt;
-    return archiveControls({rows,total:indices.length})+inlineHistory({id,char:role()},[],from,Infinity,rows);
+    return archiveControls({...liveChatWindow,rows,total:indices.length+Number(!!hasPrevious)})+inlineHistory({id,char:role()},[],from,Infinity,rows);
   }
   const signed=chatSignedNotes(id);
   let next=0;

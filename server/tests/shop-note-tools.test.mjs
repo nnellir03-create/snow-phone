@@ -83,6 +83,7 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
           state.messages.push(message);
           if(!await save())throw Error('Synthetic turn not saved');
           chatJobs.set(id,{message,attempted:new Set(),notices:[]});
+          if(probe.appToolBinding?.roleRef!==id)throw Error('Missing active role binding before connection');
           await probe.appToolRequest('/bridge/connections','POST',probe.appToolBinding);
           const handlers=appToolHandlers(id,probe.appToolBinding,()=>!document.hidden,turnId,undefined,undefined,()=>true);
           prepareTurnHandlers(handlers,chatJobs.get(id),true);
@@ -155,7 +156,7 @@ test('MCP role catalog, orders and signed note edits persist in the isolated acc
     const begin=async text=>{
       turnId=randomUUID();
       await page.evaluate(async ({turnId,text})=>{
-        globalThis.testPage.go('chat','actor-a');
+        await globalThis.testPage.go('chat','actor-a');
         await globalThis.testPage.restoreAppToolBinding('actor-a',true);
         await globalThis.testPage.inspect('actor-a',turnId,text);
       },{turnId,text});

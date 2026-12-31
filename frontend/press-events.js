@@ -1,11 +1,12 @@
-function createPressEvents({state,speechPlayer,view,stageChatText,openChatBubble,messageMenu,showForumDelete,
+function createPressEvents({messageForBubble,speechPlayer,view,stageChatText,openChatBubble,messageMenu,showForumDelete,
     momentDeleteDialog,momentActionsApi,showMomentCommentActions}){
 const heldVoiceButtons=new WeakSet();
 function openRecordedVoiceMenu(bubble){
   const play=bubble.querySelector('[data-play-voice]');
   if(!play||heldVoiceButtons.has(play)||!bubble.isConnected)return;
   heldVoiceButtons.add(play);
-  messageMenu(state.messages[Number(bubble.dataset.bubble)]);
+  const source=messageForBubble(bubble);
+  if(source)messageMenu(source,Number(bubble.dataset.part));
 }
 view.addEventListener('contextmenu',e=>{
   const recording=e.target.closest('.recorded-voice[data-bubble]');

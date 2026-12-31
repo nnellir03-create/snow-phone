@@ -399,10 +399,11 @@ export const accountClient=`(()=>{
     else globalThis.SnowPhoneDialogs.alert('退出失败，请刷新后重试');
   });
   // Keep a cached account private until the session and the saved page still match.
-  let restoreId=0,retry,away=false;
+  let restoreId=0,retry,away=false,restoring;
   function stopWork(){
     away=true;
     restoreId++;
+    restoring?.abort();
     sessionWork.abort();
   }
   window.addEventListener('snow-account-closed',stopWork);
@@ -415,17 +416,27 @@ export const accountClient=`(()=>{
     away=false;
     void restore();
   });
-  window.addEventListener('online',()=>{if(retry)void restore();});
+  window.addEventListener('online',()=>{if(retry&&!retry.disabled)void restore();});
   async function restore(){
     if(away)return;
+    restoring?.abort();
+    restoring=new AbortController();
+    const signal=AbortSignal.any([restoring.signal,AbortSignal.timeout(25000)]);
     const attempt=++restoreId;
-    document.documentElement.hidden=true;
+    document.body.style.setProperty('display','none','important');
+    if(!retry){
+      retry=document.createElement('button');
+      document.documentElement.append(retry);
+    }
+    retry.disabled=true;
+    retry.textContent='正在恢复…';
+    document.documentElement.hidden=false;
     try{
-      const response=await accountState();
+      const response=await postAccount('state',{},{redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(8000)])});
       if(attempt!==restoreId)return;
       if(response.status===401||response.status===409)return location.replace('/');
       if(!response.ok||(await response.json()).id!==user)throw Error('account_unavailable');
-      const current=await window.SnowPhoneModelClient?.confirmRestoredPage?.();
+      const current=await window.SnowPhoneModelClient?.confirmRestoredPage?.(signal);
       if(attempt!==restoreId)return;
       if(current===false)return location.replace('/');
       sessionWork=new AbortController();
@@ -438,9 +449,8 @@ export const accountClient=`(()=>{
     }catch{
       if(attempt!==restoreId)return;
       // Do not reveal an unverified account or navigate repeatedly while offline.
-      if(!retry){
-        document.body.style.setProperty('display','none','important');
-        retry=document.createElement('button');
+      if(retry){
+        retry.disabled=false;
         retry.textContent='暂时无法恢复，请点此重试';
         retry.onclick=()=>void restore();
         document.documentElement.append(retry);
@@ -448,4 +458,5 @@ export const accountClient=`(()=>{
       document.documentElement.hidden=false;
     }
   }
+  if(window.snowStartup)window.snowStartup.verified=true;
 })();`;

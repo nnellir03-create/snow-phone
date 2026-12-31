@@ -19,7 +19,11 @@ export const appWrite=z.strictObject({operationId:z.uuid(),command});
 
 export function registerAppsRoutes(app:FastifyInstance,access:LocalAccess,repo:AppsRepository){
   const prefix='/api/v1/business';
-  app.get(prefix+'/remaining-apps',req=>{access.authorize(req);return repo.read();});
+  app.get(prefix+'/remaining-apps',req=>{
+    access.authorize(req);
+    const {view}=parse(z.object({view:z.literal('desktop').optional()}),req.query);
+    return repo.read(view==='desktop');
+  });
   app.put(prefix+'/remaining-apps',{bodyLimit:8*1024*1024},req=>{
     access.authorize(req);
     const body=parse(appWrite,req.body);

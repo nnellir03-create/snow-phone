@@ -120,7 +120,9 @@
       data.shopping.recommendations??={};
     }
   }
-  async function load(client,signal){
+  const inspectionFields=['inspectedPhones','inspectLikes','inspectCards','inspectSent','reelSaves'];
+  async function load(client,signal,windows,inspectionLoaded=false){
+    const desktop=!!windows&&!inspectionLoaded;
     const mode={source:'sqlite'};
     const account=accountPage();
     const chat=client.conversationStore(mode);
@@ -130,7 +132,7 @@
     const library=client.libraryStore(mode);
     // Callers verify the same generation and sequence before and after this snapshot.
     const [profiles,socialRows,appRows,shared]=await Promise.all([
-      client.profileStore(mode).read(signal),social.read(undefined,signal),apps.read(signal),life.read(undefined,{signal})
+      client.profileStore(mode).read(signal),social.read(undefined,signal,desktop),apps.read(signal,desktop),life.read(undefined,{signal})
     ]);
     const collections=shared.collections;
     const data={...apps.project(appRows),...social.project(socialRows),user:profiles.user?.profile,
@@ -169,13 +171,43 @@
       }
       return result;
     }
+    const ranges=new Map();
+    async function readMessages(id){
+      if(!account||!chat.recentMessages||!windows)return pages(id,'messages',messagePage);
+      const prior=windows.get(id);
+      // Re-read through the actual delivered boundary, even when its row was deleted.
+      // A refresh must never consume an older page on behalf of the reader.
+      const options={...first,through:prior?.after??undefined};
+      const result=await chat.recentMessages(id,options);
+      let batch=result;
+      while(prior&&batch.next){
+        batch=await chat.recentMessages(id,{...options,after:batch.next});
+        result.items.unshift(...batch.items);
+      }
+      ranges.set(id,{...prior,after:prior?prior.after:batch.next,ids:result.items.map(row=>row.id),
+        remembered:result.remembered,opened:prior?prior.opened:true});
+      return result;
+    }
     const reads=new Array(profiles.roles.length);
     let index=0;
     async function readRoles(){
       while(index<profiles.roles.length){
         const position=index++,id=profiles.roles[position].id;
+        const prior=windows?.get(id);
+        if(windows&&chat.desktopRole&&!prior?.opened){
+          const {details,messages,hasCalls}=await chat.desktopRole(id,signal);
+          const ids=messages.items.map(row=>row.id);
+          if(!prior||!prior.after&&!messages.next||prior.after?.id===messages.next?.id){
+            ranges.set(id,{after:messages.next,ids,hasCalls,diaries:details.collections.diary.length===2});
+            reads[position]=[details,messages,{items:[]}];
+          }else{
+            reads[position]=[details,await readMessages(id),{items:[]}];
+            Object.assign(ranges.get(id),{hasCalls,diaries:details.collections.diary.length===2});
+          }
+          continue;
+        }
         reads[position]=await Promise.all([
-          life.read(id,{signal}),pages(id,'messages',messagePage),pages(id,'calls',first)
+          life.read(id,{signal}),readMessages(id),pages(id,'calls',first)
         ]);
       }
     }
@@ -202,7 +234,7 @@
         data.callHistory.push({...row.profile,id:row.id,role:role.id,turns:row.turns.map(turn=>({...turn.profile,id:turn.id}))});
       }
     }
-    return {data,profiles,messages,historyOnly,archivedCounts,daily,collections,socialRows,appRows,library};
+    return {data,profiles,messages,historyOnly,archivedCounts,daily,collections,socialRows,appRows,library,ranges:windows&&ranges};
   }
   function plan(view,before,after,delivery,toolOperation){
     const changes=[];
@@ -213,6 +245,7 @@
     const life=(domain,role,id,payload,rows)=>add('life',{changes:[{domain,id,role,expectedRevision:rows?.findLast(row=>row.id===id)?.revision??0,
       action:payload===undefined?'delete':'save',payload}]});
     const {profiles,collections,daily,socialRows,appRows}=view;
+    if(appRows.inspectionSummary&&inspectionFields.some(key=>!same(before[key],after[key])))conflict();
     if(!same(before.user,after.user))add('profile',{kind:'user',id:'user',expectedRevision:profiles.user?.revision??0,profile:after.user});
     diff(before.roles,after.roles,(id,value,old)=>{
       if(!value)conflict();
@@ -359,11 +392,21 @@
       const group=after.messages.filter(item=>matches(item)&&item.author==='char'&&item.attemptId===row.attemptId);
       const messages=group.map(profile=>({id:profile.id,profile:stored(profile)}));
       const old=original?before.messages.filter(item=>item.id===row.id||
-        (original.attemptId&&item.role===row.role&&item.attemptId===original.attemptId&&item.author==='char')):[];
+        (item.role===row.role&&item.author==='char'&&(original.deliveryId&&item.deliveryId===original.deliveryId||
+          original.attemptId&&item.attemptId===original.attemptId))):[];
       for(const item of [...group,...old])linked.add(item.id);
       add('messages',{role:row.role,command:{source:reference(source),messages,...(old.length?
         {action:'regenerate',replaces:old.map(reference)}:{action:'append'})}});
     }
+    const deliveries=new Map();
+    for(const row of after.messages){
+      if(!row.deliveryId||prior.has(row.id)||linked.has(row.id))continue;
+      if(!deliveries.has(row.deliveryId))deliveries.set(row.deliveryId,[]);
+      deliveries.get(row.deliveryId).push({id:row.id,profile:stored(row)});
+      linked.add(row.id);
+    }
+    for(const messages of deliveries.values())
+      add('messages',{role:messages[0].profile.role,command:{action:'append',messages}});
     diff(before.messages,after.messages,(id,value,old)=>{
       if(linked.has(id))return;
       const role=(value||old).role;
@@ -582,26 +625,39 @@
       if(!event.persisted)controller.abort();
     },{signal:controller.signal});
     const head=()=>client.pageTransaction(undefined,controller.signal);
-    await client.startBusinessPage(generation);
-    await navigator.locks.request('snow-phone-page-'+generation,()=>client.reconcile(generation,controller.signal));
-    const stamp=await head();
-    if(stamp.generation!==generation)conflict();
-    const view=await load(client,controller.signal);
-    return {client,controller,head,stamp,view};
+    const timer=setTimeout(()=>controller.abort(),25000);
+    const {signal}=controller;
+    try{
+      await client.startBusinessPage(generation,signal);
+      await navigator.locks.request('snow-phone-page-'+generation,{signal},()=>client.reconcile(generation,signal));
+      return {client,controller,head,timer,stamp:await head()};
+    }catch(error){clearTimeout(timer);controller.abort();throw error;}
   }
 
   // Overlap authenticated reads with module compilation. A legacy tag waits for open.
   const tagged=globalThis.document?.currentScript?.dataset?.generation;
-  let pending=tagged?readPage(tagged):undefined;
+  let pending=tagged&&(!globalThis.snowStartup||globalThis.snowStartup.verified&&!globalThis.snowStartup.blocked)?readPage(tagged):undefined;
   pending?.catch(()=>{}); // open awaits the original rejection even if compilation finishes later.
   globalThis.openSnowPhonePage=async generation=>{
     if(pending&&generation!==tagged)conflict();
     const reading=pending??readPage(generation);
     pending=undefined;
     const snapshot=await reading;
-    const {client,controller,head}=snapshot;
-    let {stamp,view}=snapshot;
-    if(!same(stamp,await head()))conflict();
+    const {client,controller,head,timer}=snapshot;
+    let {stamp}=snapshot,view;
+    try{
+      for(let i=0;;i++){
+        if(stamp.generation!==generation)conflict();
+        view=await load(client,controller.signal,accountPage()&&new URLSearchParams(location.search).get('maintenance')!=='1'?new Map():undefined);
+        const next=await head();
+        controller.signal.throwIfAborted();
+        if(same(stamp,next))break;
+        if(!accountPage()||!globalThis.snowStartup?.verified||i>=2||
+           next.generation!==generation||next.sequence<=stamp.sequence)conflict();
+        stamp=next;
+      }
+    }catch(error){controller.abort();throw error;}
+    finally{clearTimeout(timer);}
     let current={generation,raw:JSON.stringify(view.data)};
     let stale=false,unconfirmed;
     // Notify sibling tabs without sharing profile or message data. Changes
@@ -613,16 +669,37 @@
     let acceptContacts,unrelatedHead;
     // A suspended page may have missed a server-side append. Keep all other
     // conflicts on the existing restoration path, including edits and withdrawals.
+    async function contactChanges(next,signal){
+      const mode={source:'sqlite'},chat=client.conversationStore(mode);
+      const {update}=await chat.pageUpdates(stamp.sequence,signal);
+      if(!update||!same(next,update.head))return load(client,signal,view.ranges,!view.appRows.inspectionSummary);
+      const data={...view.data},updated={...view,data};
+      if(update.shared){
+        const collections=update.shared.collections;
+        updated.collections=collections;
+        data.desktopNotes=collections['desktop-note'].map(row=>({...row.payload,id:row.id}));
+        data.desktopNotePlan=collections['desktop-note-plan'][0]?.payload;
+      }
+      if(update.social){
+        updated.socialRows={...update.social,reels:view.socialRows.reels};
+        data.couples=client.socialStore(mode).project(update.social).couples;
+      }
+      if(update.items.length){
+        updated.messages=[...view.messages,...update.items];
+        data.messages=[...view.data.messages,...update.items.map(row=>({...row.profile,id:row.id,role:row.role}))];
+      }
+      return updated;
+    }
     async function refreshContacts(observed,signal){
       const next=observed??await head();
       if(same(stamp,next))return true;
       if(!acceptContacts||next.generation!==generation||stale||unconfirmed||signal?.aborted||
         next.sequence<=stamp.sequence||same(unrelatedHead,next))return false;
-      return navigator.locks.request('snow-phone-page-'+generation,async()=>{
+      return navigator.locks.request('snow-phone-page-'+generation,{signal},async()=>{
         if(same(stamp,next))return true;
         if(signal?.aborted||next.sequence<=stamp.sequence||same(unrelatedHead,next))return false;
-        const expected=current,updated=await load(client,controller.signal);
-        if(!same(next,await head())||expected!==current||stale||unconfirmed||controller.signal.aborted||signal?.aborted)return false;
+        const expected=current,updated=await contactChanges(next,signal??controller.signal);
+        if(!same(next,await client.pageTransaction(undefined,signal??controller.signal))||expected!==current||stale||unconfirmed||controller.signal.aborted||signal?.aborted)return false;
         const prior=keyed(view.data.messages),incoming=updated.data.messages.filter(m=>!prior.has(m.id));
         const retained=updated.data.messages.filter(m=>prior.has(m.id));
         const before=view.data.desktopNotes||[],notes=updated.data.desktopNotes||[];
@@ -668,10 +745,11 @@
         return true;
       });
     }
-    client.confirmRestoredPage=async()=>{
+    client.confirmRestoredPage=async signal=>{
       if(stale||unconfirmed||controller.signal.aborted)return false;
-      await client.startBusinessPage(generation);
-      return refreshContacts();
+      signal=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
+      await client.startBusinessPage(generation,signal);
+      return refreshContacts(await client.pageTransaction(undefined,signal),signal);
     };
     const library=view.library;
     const media=pageMedia(generation,library,controller.signal,()=>stamp.sequence);
@@ -752,8 +830,8 @@
       const social=client.socialStore(mode);
       const [rows,appRows,socialRows]=await Promise.all([
         Promise.all(ids.map(({role,id})=>chat.message(role,id,signal))),
-        fields.size?apps.read(signal):view.appRows,
-        socialChanged?social.read(undefined,signal):view.socialRows
+        fields.size?apps.read(signal,!!view.appRows.inspectionSummary):view.appRows,
+        socialChanged?social.read(undefined,signal,!!view.appRows.inspectionSummary):view.socialRows
       ]);
       if(rows.some((row,i)=>row.role!==ids[i].role||row.id!==ids[i].id||row.historyOnly||
         row.revision!==1||row.profile?.id!==row.id||row.profile.role!==row.role))return;
@@ -776,7 +854,7 @@
         return;
       }
       const partial=accountPage()&&changes?await readChanges(changes):undefined;
-      const updated=partial??await load(client,controller.signal);
+      const updated=partial??await load(client,controller.signal,view.ranges,!view.appRows.inspectionSummary);
       if(!same(next,await head()))conflict();
       view=updated;
       stamp=next;
@@ -792,7 +870,7 @@
       const next=await latest();
       if(next.generation!==generation||next.sequence<stamp.sequence)conflict();
       if(!same(next,stamp)){
-        const updated=await load(client,signal);
+        const updated=await load(client,signal,view.ranges,!view.appRows.inspectionSummary);
         if(!same(next,await latest()))conflict();
         signal.throwIfAborted();
         if(!same(JSON.parse(current.raw).couples?.[role]?.garden,updated.data.couples?.[role]?.garden))
@@ -979,6 +1057,114 @@
       },
       chatActions:true,
       onWithdrawal(listener){if(channel)channel.onmessage=listener;},
+      needsInspection:()=>!!view.appRows.inspectionSummary,
+      inspectionSummary:role=>view.appRows.inspectionSummary?.[role],
+      async openInspection(expected,accept){
+        requireVersion(expected);
+        if(unconfirmed||!view.appRows.inspectionSummary)conflict();
+        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+        const {apps,reels}=await client.remainingAppsStore({source:'sqlite'}).inspection(signal);
+        if(!same(stamp,await client.pageTransaction(undefined,signal)))conflict();
+        requireVersion(expected);
+        if(unconfirmed||!view.appRows.inspectionSummary)conflict();
+        const fields=Object.fromEntries(apps.map(row=>[row.id,row.value]));
+        fields.reelSaves=Object.fromEntries(reels.map(row=>[row.id,row.payload.saved]));
+        const raw=JSON.parse(current.raw);
+        const version={generation,raw:JSON.stringify({...raw,...fields})};
+        if(!accept(version,structuredClone(fields),inspectionFields))conflict();
+        current=version;
+        Object.assign(view.data,fields);
+        view.appRows={...view.appRows,apps:[...view.appRows.apps,...apps]};
+        delete view.appRows.inspectionSummary;
+        view.socialRows={...view.socialRows,reels};
+        media.sync(view.data);
+      },
+      needsConversation(role){
+        const range=view.ranges?.get(role);
+        return range&&!range.opened&&(range.after||range.hasCalls||range.diaries);
+      },
+      async openConversation(role,expected,accept){
+        requireVersion(expected);
+        const range=view.ranges?.get(role);
+        if(!range||range.opened||unconfirmed)conflict();
+        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]);
+        const mode={source:'sqlite'},chat=client.conversationStore(mode);
+        const [page,details,calls]=await Promise.all([
+          range.after?chat.recentMessages(role,{limit:100,signal}):undefined,
+          range.diaries?client.characterLifeStore(mode).read(role,{signal}):undefined,
+          range.hasCalls?chat.calls(role,{limit:100,signal}):undefined
+        ]);
+        let after=calls?.next;
+        while(after){
+          const part=await chat.calls(role,{limit:100,after,signal});
+          calls.items.push(...part.items);after=part.next;
+        }
+        if(!same(stamp,await client.pageTransaction(undefined,signal)))conflict();
+        requireVersion(expected);
+        if(unconfirmed||range!==view.ranges?.get(role))conflict();
+        const existing=keyed(view.messages);
+        const rows=(page?.items??[]).filter(row=>!existing.has(row.id));
+        if(rows.some(row=>row.role!==role||row.historyOnly))conflict();
+        const additions=rows.map(row=>({...row.profile,id:row.id,role}));
+        const history=(calls?.items??[]).map(row=>({...row.profile,id:row.id,role,turns:row.turns.map(t=>({...t.profile,id:t.id}))}));
+        const diaries=details?.collections.diary.map(row=>({...row.payload,id:row.id}));
+        const raw=JSON.parse(current.raw);
+        const apply=data=>{
+          data.messages.unshift(...additions);
+          data.callHistory.push(...history);
+          if(diaries)data.roles.find(r=>r.id===role).chatDaily.diaries=diaries;
+        };
+        apply(raw);
+        const version={generation,raw:JSON.stringify(raw)};
+        if(!accept(version,structuredClone({additions,history,diaries})))conflict();
+        current=version;
+        apply(view.data);
+        if(details)view.daily.set(role,details.collections);
+        view.messages=[...rows,...view.messages];
+        view.ranges.set(role,{opened:true,after:page?.next,remembered:page?.remembered,ids:[...rows.map(row=>row.id),...range.ids]});
+        media.sync(view.data);
+        bindMediaSources(undefined,view.data);
+      },
+      earlierMemories(role){
+        return (view.ranges?.get(role)?.remembered??[]).map(row=>({...row,remembered:true}));
+      },
+      async invitationMessages(role){
+        const version=current,signal=AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]);
+        const chat=client.conversationStore({source:'sqlite'}),rows=[];
+        let after;
+        do{
+          const part=await chat.invitationMessages(role,after,signal);
+          rows.push(...part.items);
+          after=part.next;
+        }while(after);
+        if(!same(stamp,await client.pageTransaction(undefined,signal)))conflict();
+        requireVersion(version);
+        return rows;
+      },
+      hasEarlierMessages:role=>!!view.ranges?.get(role)?.after,
+      async earlierMessages(role,expected,accept){
+        requireVersion(expected);
+        const range=view.ranges?.get(role);
+        if(!range?.after||unconfirmed)return;
+        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+        const page=await client.conversationStore({source:'sqlite'}).recentMessages(role,{limit:100,after:range.after,signal});
+        if(!same(stamp,await client.pageTransaction(undefined,signal)))conflict();
+        requireVersion(expected);
+        if(unconfirmed||range!==view.ranges?.get(role)||page.items.some(row=>row.role!==role||row.historyOnly))conflict();
+        const existing=keyed(view.messages);
+        const rows=page.items.filter(row=>!existing.has(row.id));
+        const additions=rows.map(row=>({...row.profile,id:row.id,role}));
+        const raw=JSON.parse(current.raw);
+        raw.messages.unshift(...additions);
+        const version={generation,raw:JSON.stringify(raw)};
+        if(!accept(version,structuredClone(additions)))conflict();
+        current=version;
+        view.data.messages.unshift(...additions);
+        view.messages=[...rows,...view.messages];
+        view.ranges.set(role,{opened:true,after:page.next,remembered:page.remembered,ids:[...rows.map(row=>row.id),...range.ids]});
+        media.sync(view.data);
+        bindMediaSources(undefined,view.data);
+      },
       onBackgroundContact(listener){acceptContacts=listener;return refreshContacts;},
       async chatWithdrawals(expected,checkRemote,identityVersion){
         if(!accountPage()||unconfirmed||stale||controller.signal.aborted)return;
@@ -988,31 +1174,84 @@
           next=await head();
           if(next.generation!==generation)conflict();
           if(!same(next,stamp)){
-            updated=await load(client,controller.signal);
+            updated=await load(client,controller.signal,view.ranges,!view.appRows.inspectionSummary);
             data=updated.data;
             if(!same(next,await head()))conflict();
           }
           requireVersion(expected);
         }
-        const removed=keyed(data.messages.filter(row=>row.revoked));
+        const latest=keyed(data.messages);
         const identityChanged=data.user?.identityVersion&&data.user.identityVersion!==identityVersion;
-        if(!removed.size&&!identityChanged)return;
-        const saved=JSON.parse(current.raw),withdrawals=[];
+        const saved=JSON.parse(current.raw),withdrawals=[],previews=[];
+        // A surviving id with a different attempt proves which old turn was replaced.
+        // Never treat an absent row alone as a deletion in a partial snapshot.
+        const replacements=new Map();
+        if(updated){
+          const missing=new Map();
+          for(const old of saved.messages){
+            if(old.author!=='char'||old.revoked||latest.has(old.id)||!updated.ranges?.has(old.role))continue;
+            if(!missing.has(old.role))missing.set(old.role,[]);
+            missing.get(old.role).push(old.id);
+          }
+          if(missing.size){
+            const chat=client.conversationStore({source:'sqlite'});
+            const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+            for(const [role,ids] of missing)for(let i=0;i<ids.length;i+=100){
+              const batch=ids.slice(i,i+100);
+              const result=await chat.replacedMessages(role,batch,signal);
+              for(const id of result.ids)if(batch.includes(id))replacements.set(id,[]);
+            }
+            if(!same(next,await client.pageTransaction(undefined,signal)))conflict();
+            requireVersion(expected);
+          }
+        }
+        for(const old of saved.messages){
+          const row=latest.get(old.id);
+          if(old.author!=='char'||!row?.attemptId||row.attemptId===old.attemptId||
+            row.role!==old.role||row.author!=='char'||replacements.has(old.id))continue;
+          const members=saved.messages.filter(m=>m.role===old.role&&m.author==='char'&&
+            (m.id===old.id||old.deliveryId&&m.deliveryId===old.deliveryId||old.attemptId&&m.attemptId===old.attemptId));
+          const group=data.messages.filter(m=>m.role===old.role&&m.author==='char'&&m.attemptId===row.attemptId);
+          members.forEach((member,index)=>replacements.set(member.id,index?[]:structuredClone(group)));
+        }
+        if(replacements.size)saved.messages=saved.messages.flatMap(m=>replacements.get(m.id)??[m]);
+        const known=keyed(saved.messages);
+        const arrivals=checkRemote?[]:data.messages.filter(row=>row.kind==='proactive'&&row.author==='char'&&!known.has(row.id)&&!row.revoked);
         if(identityChanged){
           saved.user=data.user;
           if(updated){view=updated;stamp=next;media.sync(data);}
         }
         for(const [i,old] of saved.messages.entries()){
-          const row=removed.get(old.id);
-          if(old.revoked||!row||old.role!==row.role||old.author!==row.author)continue;
+          const row=latest.get(old.id);
+          if(old.revoked)continue;
+          if(old.quotes){
+            const values=row&&row.role===old.role&&same(row.quotes,old.quotes)?row.quotePreviews:undefined;
+            if(!same(old.quotePreviews,values)){
+              old.quotePreviews=values;
+              previews.push({id:old.id,role:old.role,values:structuredClone(values)});
+            }
+          }
+          if(!row||old.role!==row.role||old.author!==row.author)continue;
+          if(!row.revoked&&(row.author!=='user'||!Array.isArray(row.bubbleIds)))continue;
           const {id,role,author,turnId,attemptId,createdAt}=row;
-          const notice={id,role,author,turnId,attemptId,createdAt,text:'',revoked:true};
+          if(!row.revoked&&!old.bubbleParts?.some((_,i)=>!row.bubbleIds.includes(old.bubbleIds?.[i]??'part-'+i)))continue;
+          const notice=row.revoked?{id,role,author,turnId,attemptId,createdAt,text:'',revoked:true}:structuredClone(row);
           saved.messages[i]=notice;
           withdrawals.push(notice);
         }
-        if(!withdrawals.length&&!identityChanged)return;
+        if(!withdrawals.length&&!identityChanged&&!previews.length&&!arrivals.length&&!replacements.size)return;
+        saved.messages.push(...arrivals);
+        // Advance the cursor version only if the confirmed changes completely explain
+        // the new snapshot. Unrelated concurrent edits still require the normal merge.
+        if(updated&&same({...view.data,messages:[]},{...data,messages:[]})&&saved.messages.length===latest.size&&
+          saved.messages.every(m=>{
+            const match=latest.get(m.id);
+            return m.revoked?match?.revoked&&match.role===m.role&&match.author===m.author:same(m,match);
+          })){
+          view=updated;stamp=next;media.sync(data);
+        }
         current={generation,raw:JSON.stringify(saved)};
-        return {version:current,withdrawals,identity:identityChanged?structuredClone(saved.user):undefined};
+        return {version:current,withdrawals,previews,replacements,arrivals:structuredClone(arrivals),identity:identityChanged?structuredClone(saved.user):undefined};
       },
       isHistoryOnly:(role,id)=>view.historyOnly.has(JSON.stringify([role,id])),
       archiveCount:role=>view.archivedCounts.get(role)||0,
@@ -1032,7 +1271,7 @@
         const next=await head();
         if(same(next,stamp))return expected;
         if(unconfirmed||next.generation!==generation)conflict();
-        const updated=await load(client,controller.signal);
+        const updated=await load(client,controller.signal,view.ranges,!view.appRows.inspectionSummary);
         if(!same(next,await head())||!canApply())conflict();
         requireVersion(expected);
         // Only adopt authoritative daily fields. Leave unrelated concurrent changes to normal conflict handling.
@@ -1122,7 +1361,7 @@
           const next=await head();
           if(next.generation!==generation)conflict();
           if(next.sequence!==stamp.sequence||stale){
-            const updated=await load(client,controller.signal);
+            const updated=await load(client,controller.signal,view.ranges,!view.appRows.inspectionSummary);
             if(!same(next,await head()))conflict();
             view=updated;stamp=next;stale=false;media.sync(view.data);
           }
@@ -1185,7 +1424,7 @@
           }catch{stale=true;}
           if(channel&&!controller.signal.aborted&&(before.user?.identityVersion!==after.user?.identityVersion||
             changes.some(({type,body})=>type==='messages'&&
-              (body.command.action==='withdraw'||body.command.withdraw?.length))))channel.postMessage(null);
+              (body.command.action==='withdraw'||body.command.action==='regenerate'||body.command.replaces?.length||body.command.withdraw?.length||body.command.patch?.bubbleIds))))channel.postMessage(null);
         }else if(!same(stamp,await head()))conflict();
         current={generation,raw};
         return current;

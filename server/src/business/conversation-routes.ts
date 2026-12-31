@@ -46,6 +46,24 @@ export function registerAccountHistory(app:FastifyInstance,access:LocalAccess,re
 export function registerConversationRoutes(app:FastifyInstance,access:LocalAccess,
     repo:ConversationRepository){
   const prefix='/api/v1/business';
+  app.get(prefix+'/conversation-window',req=>{
+    access.authorize(req);
+    const {role,limit,after,through}=parse(page.extend({through:z.string().max(4096).optional()}),req.query);
+    const boundary=cursor(messageCursor,through);
+    const result=repo.list(role,limit,cursor(messageCursor,after),true,boundary);
+    const before=boundary??result.next;
+    return {...result,...(before&&{remembered:repo.rememberedBefore(role,before)})};
+  });
+  app.post(prefix+'/replaced-messages',req=>{
+    access.authorize(req);
+    const {role,ids}=parse(z.strictObject({role:id,ids:z.array(id).min(1).max(100)}),req.body);
+    return {ids:repo.replacedMessages(role,ids)};
+  });
+  app.get(prefix+'/invitation-messages',req=>{
+    access.authorize(req);
+    const {role,limit,after}=parse(page,req.query);
+    return repo.invitationMessages(role,limit,cursor(messageCursor,after));
+  });
   app.get(prefix+'/messages',req=>{
     access.authorize(req);
     const {role,limit,after}=parse(messagePage,req.query);

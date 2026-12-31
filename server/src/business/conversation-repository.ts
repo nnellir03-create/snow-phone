@@ -104,20 +104,25 @@ export class ConversationRepository{
     return archivedPage(this.db,role,limit,after);
   }
 
-  list(role:string,limit:number,after?:MessageCursor){
+  list(role:string,limit:number,after?:MessageCursor,recent=false,through?:MessageCursor){
     this.ready(role);
     const chat=chatId(role);
     // Resolve the old public cursor against the bound chat, including a row
     // deleted between page requests. No client-supplied clock can change scope.
-    const anchor=after&&this.db.prepare(`SELECT e.sent_at FROM conversation_parts m JOIN chat_entries e
+    const position=(key:MessageCursor)=>this.db.prepare(`SELECT e.sent_at FROM conversation_parts m JOIN chat_entries e
       ON e.chat_id=? AND e.entry_id=m.entry_id WHERE m.role_id=? AND m.id=? AND m.ordinal=? AND m.bubble=?`)
-      .get(chat,role,after.id,after.ordinal,after.bubble);
-    if(after&&!anchor)return fail(409,'business_revision_conflict');
+      .get(chat,role,key.id,key.ordinal,key.bubble);
+    const anchor=after&&position(after),boundary=through&&position(through);
+    if(after&&!anchor||through&&!boundary)return fail(409,'business_revision_conflict');
+    const direction=recent?'DESC':'ASC';
+    const comparison=recent?'<':'>';
     const rows=this.db.prepare(`SELECT m.*,e.sent_at FROM chat_entries e CROSS JOIN conversation_parts m
       WHERE e.chat_id=? AND m.role_id=? AND m.entry_id=e.entry_id AND m.deleted=0
-      ${after?'AND e.sent_at>=? AND (e.sent_at,m.ordinal,m.bubble,m.id)>(?,?,?,?)':''}
-      ORDER BY e.sent_at,m.ordinal,m.bubble,m.id LIMIT ?`)
-      .iterate(chat,role,...(after&&anchor?[anchor.sent_at,anchor.sent_at,after.ordinal,after.bubble,after.id]:[]),limit+1);
+      ${after?`AND e.sent_at${comparison}=? AND (e.sent_at,m.ordinal,m.bubble,m.id)${comparison}(?,?,?,?)`:''}
+      ${through?'AND (e.sent_at,m.ordinal,m.bubble,m.id)>=(?,?,?,?)':''}
+      ORDER BY e.sent_at ${direction},m.ordinal ${direction},m.bubble ${direction},m.id ${direction} LIMIT ?`)
+      .iterate(chat,role,...(after&&anchor?[anchor.sent_at,anchor.sent_at,after.ordinal,after.bubble,after.id]:[]),
+        ...(through&&boundary?[boundary.sent_at,through.ordinal,through.bubble,through.id]:[]),limit+1);
     // Bulk page refreshes can span thousands of short messages. Stop before large
     // payloads accumulate, always advancing by at least one row.
     const items=[];
@@ -126,12 +131,14 @@ export class ConversationRepository{
       if(items.length===limit){more=true;break;}
       const row=entry as MessageRow;
       const item=row.source_ordinal==null?this.readable(row):{...message(row),historyOnly:true};
-      if(limit>100)bytes+=Buffer.byteLength(JSON.stringify(item));
+      if(recent&&row.source_ordinal==null)item.profile=withPreviews(this.db,role,item.profile,true);
+      if(recent||limit>100)bytes+=Buffer.byteLength(JSON.stringify(item));
       if(items.length&&bytes>1024*1024){more=true;break;}
       items.push(item);
       last=row;
     }
     const next=more&&last?{ordinal:last.ordinal,bubble:last.bubble,id:last.id}:null;
+    if(recent)items.reverse();
     const count=after?0:archivedCount(this.db,role);
     return {...(count?{archivedCount:count}:{}),items,next};
   }
@@ -140,6 +147,49 @@ export class ConversationRepository{
     const turns=this.db.prepare('SELECT id,payload FROM call_turns WHERE call_id=? ORDER BY ordinal')
       .all(row.id).map(turn=>({id:turn.id,profile:JSON.parse(String(turn.payload))}));
     return {...(row.source_ordinal==null?{}:{historyOnly:true}),id:row.id,role:row.role_id,revision:row.revision,endMessageId:row.end_message_id,profile:JSON.parse(row.payload),turns};
+  }
+
+  replacedMessages(role:string,ids:string[]){
+    this.ready(role);
+    // Only committed replacements prove retirement. A missing or off-page row proves nothing.
+    return this.db.prepare(`SELECT id FROM messages WHERE role_id=? AND author='char' AND deleted=1
+      AND replaced_by_attempt IS NOT NULL AND id IN (SELECT value FROM json_each(?))`)
+      .all(role,JSON.stringify(ids)).map(row=>String(row.id));
+  }
+
+  rememberedBefore(role:string,before:MessageCursor){
+    this.ready(role);
+    return this.db.prepare(`SELECT m.id,json_extract(m.payload,'$.text') text
+      FROM memory_links l JOIN messages m ON m.role_id=l.role_id AND m.id=l.message_id
+      WHERE l.role_id=? AND m.deleted=0 AND m.source_ordinal IS NULL AND m.replaced_by_attempt IS NULL
+        AND m.author IN ('user','char','assistant') AND NOT coalesce(json_extract(m.payload,'$.revoked'),0)
+        AND json_type(m.payload,'$.remembered')='true' AND length(json_extract(m.payload,'$.text')) BETWEEN 1 AND 500
+        AND (m.ordinal,m.bubble,m.id)<(?,?,?)
+      ORDER BY m.ordinal DESC,m.bubble DESC,m.id DESC LIMIT 12`)
+      .all(role,before.ordinal,before.bubble,before.id).reverse();
+  }
+
+  invitationMessages(role:string,limit:number,after?:MessageCursor){
+    this.ready(role);
+    const rows=this.db.prepare(`SELECT ordinal,bubble,id,payload FROM messages WHERE role_id=? AND deleted=0
+      AND replaced_by_attempt IS NULL AND json_extract(payload,'$.kind')='togetherInvite'
+      ${after?'AND (ordinal,bubble,id)>(?,?,?)':''}
+      ORDER BY ordinal,bubble,id LIMIT ?`).iterate(role,...(after?[after.ordinal,after.bubble,after.id]:[]),limit+1);
+    const items:Profile[]=[];
+    let bytes=0,next:MessageCursor|undefined;
+    for(const row of rows){
+      bytes+=Buffer.byteLength(String(row.payload));
+      if(items.length&&(items.length===limit||bytes>1024*1024))return {items,next};
+      const {ordinal,bubble,id}=row as MessageRow;
+      items.push({...JSON.parse(String(row.payload)),role,id});
+      next={ordinal,bubble,id};
+    }
+    return {items};
+  }
+
+  hasCalls(role:string){
+    this.ready(role);
+    return !!this.db.prepare('SELECT 1 FROM call_sessions WHERE role_id=? LIMIT 1').get(role);
   }
 
   calls(role:string,limit:number,after?:CallCursor){
@@ -283,9 +333,26 @@ export class ConversationRepository{
         return {id:row.id,revision:row.revision+1,deleted:true};
       }
       const patch=command.action==='remember'?{remembered:command.remembered}:command.patch;
-      if(web&&(JSON.parse(row.payload).revoked||['revoked','quotes','quotePreviews'].some(k=>Object.hasOwn(patch,k))))
+      const prior=JSON.parse(row.payload);
+      const parts=patch.bubbleParts??prior.bubbleParts;
+      if(Object.hasOwn(patch,'bubbleIds')||prior.bubbleIds&&('text' in patch||'bubbleParts' in patch)){
+        const ids=patch.bubbleIds??prior.bubbleIds;
+        if(!Array.isArray(parts)||!Array.isArray(ids)||!parts.length||ids.length!==parts.length||
+          !Array.isArray(prior.bubbleParts)||parts.some(p=>typeof p!=='string'||!p.trim())||
+          (prior.voiceCaption?patch.voiceCaption??prior.voiceCaption:patch.text??prior.text)!==parts.join('\n'))return fail(400,'business_message_identity_mismatch');
+        const original:string[]=prior.bubbleIds??prior.bubbleParts.map((_:unknown,i:number)=>'part-'+i);
+        if(ids.length<original.length&&web&&(row.author!=='user'||row.source_ordinal!==null||!canWithdraw(prior)))
+          return fail(403,'app_tool_permission_denied');
+        const retained=original.filter(id=>ids.includes(id));
+        if(JSON.stringify(retained)!==JSON.stringify(ids))return fail(400,'business_message_identity_mismatch');
+        if(web&&Object.hasOwn(patch,'quotes')){
+          const kept=(prior.quotes??[]).filter((_:unknown,i:number)=>ids.includes(original[prior.quoteParts?.[i]??0]));
+          if(JSON.stringify(kept)!==JSON.stringify(patch.quotes))return fail(403,'app_tool_permission_denied');
+        }
+      }
+      if(web&&(prior.revoked||'quotes' in patch&&!Object.hasOwn(patch,'bubbleIds')||['revoked','quotePreviews'].some(k=>Object.hasOwn(patch,k))))
         return fail(403,'app_tool_permission_denied');
-      for(const key of ['id','role','author','turnId','attemptId','createdAt','chatId','entryId','timestamp'])
+      for(const key of ['id','role','author','turnId','attemptId','deliveryId','createdAt','chatId','entryId','timestamp'])
         if(Object.hasOwn(patch,key))return fail(400,'business_message_identity_immutable');
       if(Object.hasOwn(patch,'toysInvite')){
         const previous=JSON.parse(row.payload);
@@ -315,11 +382,24 @@ export class ConversationRepository{
     if(source&&JSON.parse(source.payload).revoked)return fail(409,'business_message_source_mismatch');
     for(const {profile} of command.messages){
       if(Object.hasOwn(profile,'quotePreviews'))return fail(400,'business_message_identity_mismatch');
+      if(profile.bubbleIds!==undefined){
+        const ids=profile.bubbleIds,parts=profile.bubbleParts;
+        if(!Array.isArray(ids)||!Array.isArray(parts)||!ids.length||ids.length!==parts.length||
+          new Set(ids).size!==ids.length||ids.some(id=>!field(id))||parts.some(p=>typeof p!=='string'||!p.trim())||
+          (profile.voiceCaption??profile.text)!==parts.join('\n'))return fail(400,'business_message_identity_mismatch');
+      }
       validateQuotes(this.db,role,profile);
     }
     const first=command.messages[0]?.profile;
     if(!first)return fail(400,'business_empty_message_batch');
-    if(!source&&command.messages.length!==1)return fail(400,'business_message_source_required');
+    const delivery=first.deliveryId;
+    if(command.messages.some(({profile})=>Object.hasOwn(profile,'deliveryId'))){
+      if(source||command.action!=='append'||!field(delivery)||delivery!==command.messages[0]!.id||
+        command.messages.length>100||command.messages.some(({profile:p})=>p.author!=='char'||p.kind!=='proactive'||
+          p.deliveryId!==delivery||p.turnId||p.attemptId||typeof p.text!=='string'||!p.text.trim()||p.text.length>16000))
+        return fail(400,'business_message_identity_mismatch');
+    }
+    if(!source&&!delivery&&command.messages.length!==1)return fail(400,'business_message_source_required');
     if(command.messages.some(({profile})=>!['user','char'].includes(profile.author as string)
       ||(profile.role!==undefined&&profile.role!==role)))return fail(400,'business_message_identity_mismatch');
     if(source&&(source.author!=='user'||!field(first.turnId)||!field(first.attemptId)||
@@ -348,7 +428,9 @@ export class ConversationRepository{
         ||original.attempt_id===first.attemptId)return fail(409,'business_regenerate_mismatch');
       if(!original.turn_id&&targets.some(row=>this.legacyReplySource(role,row)!==source.id))
         return fail(409,'business_regenerate_source_mismatch');
-      const members=original.attempt_id?this.db.prepare(`SELECT id FROM messages WHERE role_id=? AND attempt_id=? AND deleted=0`)
+      const deliveryId=JSON.parse(original.payload).deliveryId;
+      const members=deliveryId?this.db.prepare(`SELECT id FROM messages WHERE role_id=? AND ordinal=? AND deleted=0
+        AND json_extract(payload,'$.deliveryId')=?`).all(role,original.ordinal,deliveryId):original.attempt_id?this.db.prepare(`SELECT id FROM messages WHERE role_id=? AND attempt_id=? AND deleted=0`)
         .all(role,original.attempt_id):[{id:original.id}];
       const ids=new Set(targets.map(row=>row.id));
       if(ids.size!==members.length||members.some(row=>!ids.has(String(row.id))))return fail(409,'business_regenerate_conflict');
@@ -380,6 +462,7 @@ export class ConversationRepository{
         const previous=JSON.parse(target.payload) as Profile;
         if(previous.charMedia&&typeof previous.charMedia==='object'&&'kind' in previous.charMedia&&previous.charMedia.kind==='image')
           delete previous.photo;
+        delete previous.deliveryId;
         delete previous.quotes;
         delete previous.quotePreviews;
         delete previous.agentActivity;

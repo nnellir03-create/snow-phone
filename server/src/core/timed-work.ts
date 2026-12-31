@@ -55,6 +55,7 @@ export function registerTimedWork(app:FastifyInstance,access:LocalAccess,repo:Pr
       if(granted&&wake?.canSense(role,!!idle)!==false&&sense?.due(role,openedAt))tasks.push({kind:'sense',role,day,...(wake?.enabled(role)&&{autonomous:true})});
       const slot=idle&&idleSlot(idle,now,openedAt);
       const autonomous=idle&&wake?.ready(role,now);
+      if(autonomous)wake?.offer(role,now);
       if(idle&&(autonomous??(slot!==undefined&&repo.idleAvailable?.(idle.key,slot,interval)!==false)))tasks.push({kind:'idle',role,day,...(autonomous&&{autonomous:true})});
       for(const kind of ['schedule','diary'] as const){
         const target=kind==='diary'?diary:day;

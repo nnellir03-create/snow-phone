@@ -86,7 +86,7 @@ function queueTimedCheck(){
   timedCheck=setTimeout(()=>{if(!away)void pollAccount(true);},250);
 }
 const refreshBackgroundContacts=accountMode&&pageWrites.bindBackgroundContacts((rows,board,invite)=>{
-  if(invite&&route.page==='app'&&route.appName==='情侣空间'&&view.querySelector('.together-invite'))render();
+  if(invite&&route.page==='app'&&route.appName==='情侣空间'&&view.querySelector('.together-invite,.together-invite-history'))render();
   if(board){
     if(route.page==='desktopBoard')render();
     const preview=view.querySelector('[data-desktop-note-preview]');

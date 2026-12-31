@@ -74,6 +74,44 @@ function deferContact(signal,notify){
   deferredContact={signal,notify};
   return true;
 }
+async function openInspection(active){
+  await waitForSaves();
+  const expected=saveVersion,prior=JSON.parse(expected.raw);
+  await legacyStore.openInspection(expected,(version,fields,keys)=>{
+    if(!active()||expected!==saveVersion||!canReadSavedState()||pendingMusicShare||
+      keys.some(key=>!sameSource(prior[key],state[key])))return false;
+    Object.assign(state,fields);
+    saveVersion=version;
+    return true;
+  });
+}
+async function openConversation(id,active=()=>true){
+  await waitForSaves();
+  const expected=saveVersion;
+  await legacyStore.openConversation(id,expected,(version,{additions,history,diaries})=>{
+    const char=state.roles.find(row=>row.id===id);
+    if(!active()||!char||saveVersion!==expected||!canReadSavedState()||pendingMusicShare)return false;
+    if(diaries){
+      const prior=JSON.parse(expected.raw).roles.find(row=>row.id===id);
+      if(!sameSource(char.chatDaily?.diaries,prior?.chatDaily?.diaries))return false;
+      char.chatDaily.diaries=diaries;
+    }
+    state.messages.unshift(...additions);
+    (state.callHistory??=[]).push(...history);
+    saveVersion=version;
+    return true;
+  });
+}
+async function earlierMessages(id,active=()=>true){
+  await waitForSaves();
+  const expected=saveVersion;
+  await legacyStore.earlierMessages(id,expected,(version,rows)=>{
+    if(!active()||saveVersion!==expected||!canReadSavedState()||pendingMusicShare)return false;
+    state.messages.unshift(...rows);
+    saveVersion=version;
+    return true;
+  });
+}
 function bindBackgroundContacts(refresh){
   return legacyStore.onBackgroundContact?.((before,version,rows,board,invite)=>{
     if(saveVersion!==before||pendingStateSave||outstandingSaves||pendingMusicShare||
@@ -440,7 +478,7 @@ function fields(read,replace=''){
 }
 
   return {reportSaveFailure,changeRolePermission,save,saveState,walletRollback,saveRecoveredTask,waitForSaves,
-    commitAppToolFields,initWallet,fields,removeDesktopPlan,deferContact,bindBackgroundContacts,refreshDaily,readWithdrawals,
+    commitAppToolFields,initWallet,fields,removeDesktopPlan,deferContact,bindBackgroundContacts,openInspection,openConversation,earlierMessages,refreshDaily,readWithdrawals,
     get lastSaveFailure(){return lastSaveFailure;},
     get pendingStateSave(){return pendingStateSave;},
     get outstandingSaves(){return outstandingSaves;},

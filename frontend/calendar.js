@@ -119,7 +119,7 @@ function clickCalendar(e,b,action){
     const source=eventDraft.source;
     const matches=state.messages.filter(m=>m.role===source.role&&source.id&&m.id===source.id);
     if(matches.length>1){phoneDialogs.alert(systemLocale()==='en'?'Original unavailable':'原消息不可定位');return;}
-    showChatSource(matches[0]);
+    showChatSource(matches[0],source);
     return;
   }
   return false;

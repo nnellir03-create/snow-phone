@@ -4,7 +4,8 @@ function createHabits({state,pageWrites,systemLocale,systemText,showTemporaryDia
     senseSteps,coreModelRequest,voiceAddressText,render,go,uuid,queueTimedCheck}){
 let habitDisplayDay=localDay();
 const habitModelFields={'habit-water':'waterCups','habit-meals':'mealsLogged','habit-steps':'steps'};
-let lastHabitActivity=Date.now(),habitWakeJob=false,contactJobRole;
+let lastHabitActivity=Date.now(),habitWakeJob=false;
+const contactJobRoles=new Set();
 for(const event of ['pointerdown','keydown']){
   document.addEventListener(event,()=>{lastHabitActivity=Date.now();},{capture:true,passive:true});
 }
@@ -115,7 +116,7 @@ async function flushHabitWakeup(now=Date.now(),since,task){
   const stop=()=>active.abort();
   const signal=accountMode?AbortSignal.any([window.snowAccount.signal,active.signal]):active.signal;
   const stillAllowed=()=>state.settings.toggle0&&state.roles.includes(char)&&state.habitWakeups?.[char.id]===queue&&
-    (!accountMode||navigator.onLine&&!signal.aborted&&contactJobRole!==char.id&&
+    (!accountMode||navigator.onLine&&!signal.aborted&&!contactJobRoles.has(char.id)&&
       !barPending.has(char.id)&&!chatJobs.has(char.id)&&desktopChar()===char&&char.permissions===permissions&&
       char.permissions?.[0]===true&&(!sense||char.permissions?.[14]===true)&&queue.updatedAt===stamp&&batch.every(([day,data])=>
       Object.entries(data).every(([key,value])=>queue.updates[day]?.[key]===value)));
@@ -233,6 +234,5 @@ function clickHabit(b){
     get habitDisplayDay(){return habitDisplayDay;},
     set habitDisplayDay(value){habitDisplayDay=value;},
     get lastHabitActivity(){return lastHabitActivity;},
-    get habitWakeJob(){return habitWakeJob;},get contactJobRole(){return contactJobRole;},
-    set contactJobRole(value){contactJobRole=value;}};
+    get habitWakeJob(){return habitWakeJob;},contactJobRoles};
 }

@@ -1,4 +1,4 @@
-function createInspection({phoneDialogs,state,systemLocale,systemText,localizeUI,route,view,esc,pic,name,avatar,
+function createInspection({legacyStore,phoneDialogs,state,systemLocale,systemText,localizeUI,route,view,esc,pic,name,avatar,
     backIcon,heading,messages,eligibleChatContext,save,localDay,peekClock,calendarEntries,
     requestGlobalText,textResponseLanguage,textRequestFailure,characterPersona,worldbookContext,
     generateAppImage,uiIcon,imageAPI,voiceAddressText,deliveryMoney,render,uuid}){
@@ -187,7 +187,7 @@ function roleAccount(roleId){
     .filter(row=>row.roleFunds?.role===roleId).sort((a,b)=>b.createdAt-a.createdAt);
   const content=state.inspectedPhones?.[roleId]?.content;
   const spent=(content?.expenses||[]).reduce((total,row)=>total+Math.round(row.amount*100),0);
-  const {bank,savings,cash}=records[0]?.roleFunds||content?.funds||{bank:Math.max(0,540000-spent),savings:620000,cash:18000};
+  const {bank,savings,cash}=records[0]?.roleFunds||content?.funds||legacyStore?.inspectionSummary?.(roleId)?.funds||{bank:Math.max(0,540000-spent),savings:620000,cash:18000};
   return {records,opening:{role:roleId,bank,savings,cash},balance:records.reduce((v,r)=>v+r.roleFunds.delta,bank)};
 }
 function rolePosting(id,delta){

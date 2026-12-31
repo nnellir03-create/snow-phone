@@ -58,7 +58,11 @@ function dueEvents(db:DatabaseSync,role:string,zone:string,now:number,since:numb
 function interaction(db:DatabaseSync,role:string,now:number){
   const rows=db.prepare(`SELECT author, payload->>'$.kind' AS kind, payload->>'$.createdAt' AS at
     FROM messages WHERE role_id=? AND deleted=0 AND replaced_by_attempt IS NULL
-    AND author IN ('user','char') AND bubble=0 AND NOT COALESCE(payload->>'$.revoked',0)
+    AND author IN ('user','char') AND NOT COALESCE(payload->>'$.revoked',0)
+    AND (bubble=0 OR (payload->>'$.deliveryId' IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM messages earlier WHERE earlier.role_id=messages.role_id AND earlier.ordinal=messages.ordinal
+      AND earlier.bubble<messages.bubble AND earlier.deleted=0 AND earlier.replaced_by_attempt IS NULL
+      AND NOT COALESCE(earlier.payload->>'$.revoked',0))))
     AND json_type(payload,'$.createdAt')='integer' AND payload->>'$.createdAt' BETWEEN 1 AND ?
     ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 16`).all(role,now);
   if(!rows.length)return;

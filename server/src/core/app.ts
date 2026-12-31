@@ -55,7 +55,7 @@ const decodeFont=promisify(brotliDecompress);
 const encodeBrotli=promisify(brotliCompress),encodeGzip=promisify(gzip);
 const startupReads=new Set(['/','/snow-phone','/nellie','/ai/core-client.js','/ai/sqlite-page.js',
   '/ai/amber.css','/ai/amber.js','/ai/amber-view.js','/storage/legacy-store.js','/storage/snapshot.js',
-  ...['profiles','messages','message','archived-messages','calls','character-life','remaining-apps','social']
+  ...['profiles','desktop-role','messages','conversation-window','message','archived-messages','calls','character-life','remaining-apps','social']
     .map(name=>'/api/v1/business/'+name)]);
 const fontAssets=new Map<string,()=>Buffer>([
   ['/fonts/roboto.ttf',()=>readFileSync(new URL('../../../fonts/roboto.ttf.br',import.meta.url))],
@@ -432,6 +432,30 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
         let html=httpPhonePage(readFileSync(phoneFile,'utf8').replaceAll('\r\n','\n'));
         if(accountId){
           if(amber)html=html.replace('<title>Snow Phone</title>','<title>Snow Phone</title><link rel="stylesheet" href="/ai/amber.css"><script src="/ai/amber-view.js"></script><script src="/ai/amber.js"></script>');
+          html=html.replace('<title>Snow Phone</title>',`<script>
+            (()=>{
+              const panel=document.createElement('div');
+              panel.id='snow-startup';
+              panel.setAttribute('role','status');
+              panel.style.cssText='position:fixed;inset:0;z-index:2147483647;background:white;color:#344054;display:grid;place-content:center;text-align:center;gap:16px;font:16px system-ui';
+              panel.textContent='正在打开小手机…';
+              document.documentElement.append(panel);
+              let blocked=false;
+              const failed=()=>{
+                blocked=true;
+                panel.textContent='暂时无法打开，请检查连接后重试。';
+                const link=document.createElement('a');
+                link.href='/';link.textContent='重试或重新登录';panel.append(link);
+              };
+              const timeout=setTimeout(failed,30000);
+              const broken=event=>{if(event.target instanceof HTMLScriptElement)failed()};
+              addEventListener('error',broken,true);
+              window.snowStartup={failed,get blocked(){return blocked},ready(){
+                if(blocked)return;
+                clearTimeout(timeout);removeEventListener('error',broken,true);panel.remove();
+              }};
+            })();
+          </script><title>Snow Phone</title>`);
           if(!/^[0-9a-f-]{36}$/.test(accountId))throw Error('Invalid account');
           const cursor=memory?' data-memory-after="'+memory.pageCursor()+'"':'';
           const interactive=!proxy?.isHealth(_req.raw);
@@ -444,8 +468,9 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
           if(!html.includes(marker))throw Error('Storage entry missing');
           const start=html.lastIndexOf('<script>',html.indexOf(marker));
           if(start<0)throw Error('Storage script missing');
+          if(accountId)html=html.replace(/<\/script>\s*<\/html>/,'\nglobalThis.snowStartup.ready();\n}catch{globalThis.snowStartup.failed()}\n</script>\n</html>');
           html=html.slice(0,start)+'<script src="/ai/sqlite-page.js"'+(accountId?' data-generation="'+authority.generation+'"':'')+'></script><script type="module">'+
-            (page?'SnowPhoneModelClient.watchPage('+JSON.stringify(page)+');':'')+
+            (accountId?'try{if(!globalThis.snowAccount||!globalThis.snowStartup.verified||globalThis.snowStartup.blocked)throw Error("account_unavailable");':'')+(page?'SnowPhoneModelClient.watchPage('+JSON.stringify(page)+');':'')+
               (qwen?'SnowPhoneModelClient.qwenLink=true;':chat?'SnowPhoneModelClient.remoteVoiceOnly=true;':'')+
               (music?'SnowPhoneModelClient.privateMusic=true;':'')+
           (challenge?'SnowPhoneModelClient.musicChallengeOrigin='+JSON.stringify(challenge)+';':'')+

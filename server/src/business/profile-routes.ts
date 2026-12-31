@@ -22,6 +22,22 @@ const roleWrite=write.extend({id});
 export function registerBusinessProfiles(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,policy:AppToolPolicy,bridge:BrowserToolBridge){
   const prefix='/api/v1/business';
   const service=new ProfileService(repo);
+  app.get(prefix+'/page-updates',req=>{
+    access.authorize(req);
+    const {since}=parse(z.strictObject({since:z.coerce.number().int().nonnegative()}),req.query);
+    return {update:repo.pageUpdatesSince(since)};
+  });
+  app.get(prefix+'/inspection-page',req=>{
+    access.authorize(req);
+    return {apps:repo.apps.inspection(),reels:repo.social.reels()};
+  });
+  app.get(prefix+'/desktop-role',req=>{
+    access.authorize(req);
+    const {role}=parse(z.strictObject({role:id}),req.query);
+    const details=repo.life.read(role,'all',true);
+    const messages=repo.conversations.list(role,12,undefined,true);
+    return {details,messages,hasCalls:repo.conversations.hasCalls(role)};
+  });
   registerConversationRoutes(app,access,repo.conversations);
   registerLifeRoutes(app,access,repo.life);
   if(policy.privateOwner)registerStarTrail(app,access,repo,policy);

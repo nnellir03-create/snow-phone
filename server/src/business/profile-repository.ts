@@ -299,6 +299,7 @@ export class ProfileRepository {
   idleAvailable?:(task:string,time:number,interval:number)=>boolean;
   // Only project identifiers, timestamps and gates. A timer read does not need
   // conversation context, full profiles, device observations or note bodies.
+  contactLimit(){return accountSettings(this.db).contactLimit;}
   timedSources(){
     this.assertActive();
     const prefs=accountSettings(this.db);
@@ -350,8 +351,11 @@ export class ProfileRepository {
     const visible=messages.reverse().filter(m=>m.kind!=='amber');
     const history=visible.map(m=>({author:m.author,text:m.text}));
     // Keep local refusal checks independent of the selected model history window.
-    const selected=prefs.history===undefined?visible.flatMap(m=>
-      contactBubbles(m.author,m.author==='user'?messageParts(m):[m.text])):contactHistory(this.db,role,prefs.history,before);
+    const selected=prefs.history===undefined?visible.flatMap((m,i)=>{
+      const rows=contactBubbles(m.author,m.author==='user'?messageParts(m):[m.text]);
+      if(m.deliveryId&&visible[i-1]?.deliveryId===m.deliveryId)Object.defineProperty(rows[0],'continuation',{value:true});
+      return rows;
+    }):contactHistory(this.db,role,prefs.history,before);
     return {last,interval:prefs.interval,revision:p.revision,settingsRevision:prefs.revision,timeAware:prefs.timeAware,
       recent:history,context:{...wakeContext(this.db,role,profile,prefs.language,contactSources(selected)),history:selected}};
   }
@@ -589,6 +593,41 @@ export class ProfileRepository {
   enableAmber(){return this.enableSchema(amberSchema);}
   enableMemory(account=false){return this.enableSchema(schemaForMemory(account),true);}
 
+  // Keep only bounded identifiers for verified append-only refreshes.
+  private pageUpdates=new Map<number,{ids:{role:string;id:string}[];board:boolean;couple:boolean}|null>();
+  private indexPageUpdate(batch:{entity:string;prior:string|null;after:string|null}[]){
+    const update={ids:[] as {role:string;id:string}[],board:false,couple:false};
+    for(const change of batch){
+      const {entity,prior,after}=change;
+      if(!affectsPage(change)||entity==='operations'||entity==='chat_entries'&&!prior&&after)continue;
+      if(entity==='desktop_notes'){update.board=true;continue;}
+      if(!after)return null;
+      if(entity==='app_records'){
+        const domain=JSON.parse(after)[8];
+        if(domain==='desktop-note-plan')update.board=true;
+        else if(domain==='couple')update.couple=true;
+        else return null;
+      }else if(entity==='messages'&&!prior){
+        const [id,role,,,,revision,deleted,replaced,,author]=JSON.parse(after);
+        if(author!=='char'||deleted||replaced||revision!==1||update.ids.length>=100)return null;
+        update.ids.push({id,role});
+      }else return null;
+    }
+    return update;
+  }
+  pageUpdatesSince(sequence:number){
+    const head=this.pageHead();
+    if(!head||sequence>=head.sequence||head.sequence-sequence>64)return null;
+    const ids:{role:string;id:string}[]=[];
+    let board=false,couple=false;
+    for(let i=sequence+1;i<=head.sequence;i++){
+      const update=this.pageUpdates.get(i);
+      if(!update||ids.length+update.ids.length>100)return null;
+      ids.push(...update.ids);board||=update.board;couple||=update.couple;
+    }
+    return {head,items:ids.map(({role,id})=>this.conversations.get(role,id)),
+      ...(board&&{shared:this.life.read()}),...(couple&&{social:this.social.read(undefined,'all',true)})};
+  }
   private pageCursor=0;
   private pageSequence=0;
   private pageDigest?:string;
@@ -607,6 +646,8 @@ export class ProfileRepository {
       this.changes.observe(batch,Number(row.sequence));
       if(batch.some(affectsPage)){
         this.pageSequence++;
+        this.pageUpdates.set(this.pageSequence,this.indexPageUpdate(batch));
+        this.pageUpdates.delete(this.pageSequence-64);
         this.pageDigest=String(row.digest);
       }
       this.pageCursor=Number(row.sequence);

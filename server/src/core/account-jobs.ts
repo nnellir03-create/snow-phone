@@ -12,7 +12,7 @@ import {outreachTime} from './time-tool.ts';
 import {declinesTrail} from './app-tool-policy.ts';
 import {outreachApps} from './outreach-apps.ts';
 import {declinesCall,boardPrivacyBoundary} from './tool-selection.ts';
-import type {Transport} from '../upstream.ts';
+import {bodyInterrupted,type Transport} from '../upstream.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import {ServiceError} from '../contracts.ts';
@@ -127,17 +127,29 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
     if(enabled&&(!repo.contactCandidate(task.role)||!wake!.ready(task.role,now)))return {};
     const run=enabled?wake!.take(task.role,now,task.openedAt??0,background):undefined;
     if(enabled&&!run)return {};
-    let outcome='failed';
+    let outcome='failed',response:Response|undefined;
     try{
-      const result=await idleContact(task,repo,models,transport,claim,valid,read,
+      const observed:Transport=async(url,request)=>{
+        try{return response=await transport(url,request);}
+        catch(error){
+          if(run)outcome=run.reserved()?'unknown':'not_sent';
+          throw error;
+        }
+      };
+      const result=await idleContact(task,repo,models,observed,claim,valid,read,
         signal?AbortSignal.any([signal,stop]):stop,amber,owner,plugins,singleDecision,run,accepted,background);
       outcome='message' in result?'send':run?.outcome??'skip';
       if(background&&'message' in result&&result.message){
         const message=z.strictObject({id:z.uuid(),role:z.literal(task.role),author:z.literal('char'),
-          kind:z.literal('proactive'),text:z.string().min(1).max(300),createdAt:z.int().positive()}).parse(result.message);
+          kind:z.literal('proactive'),text:z.string().min(1).max(task.format?16000:300),createdAt:z.int().positive()}).parse(result.message);
         if(!valid()||stop.aborted||signal?.aborted){outcome='discarded';return {};}
         try{
-          repo.conversations.saveMessages(task.role,message.id,{action:'append',messages:[{id:message.id,profile:message}]});
+          const following='following' in result?result.following??[]:[];
+          const messages=[message.text,...following].map((text,i)=>{
+            const id=i?randomUUID():message.id;
+            return {id,profile:{...message,id,text,...(following.length&&{deliveryId:message.id})}};
+          });
+          repo.conversations.saveMessages(task.role,message.id,{action:'append',messages});
         }catch(error){
           outcome='save_failed';
           try{models.bill?.result(message.id,'save_failed',false,backgroundSaveReason(error));}
@@ -163,6 +175,7 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
       return result;
     }catch(error){
       if(error instanceof WakePaused){outcome='paused';return {};}
+      if(response&&bodyInterrupted(response)&&run?.reserved())outcome='unknown';
       throw error;
     }finally{run?.finish(run.outcome==='invalid'?'invalid':outcome);}
   })??{};

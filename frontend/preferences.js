@@ -360,7 +360,7 @@ function mountWakePage(){
       return row(title(id),(typeof value==='boolean'?value?available?.[id]===false?t('当前不可用','Unavailable'):t('开启','On'):t('关闭','Off'):'× '+esc(value))+until(item?.expiresAt))+
         (item?.reason?muted(esc(item.reason)):'');
     }).join('');
-    const outcomes={send:['已生成消息','Message prepared'],skip:['决定保持沉默','Chose silence'],saved:['消息已保存','Message saved'],
+    const outcomes={unknown:['已派发，结果未知','Dispatched, result unknown'],not_sent:['未派发','Not dispatched'],send:['已生成消息','Message prepared'],skip:['决定保持沉默','Chose silence'],saved:['消息已保存','Message saved'],
       failed:['运行失败','Run failed'],discarded:['状态已变化，结果已丢弃','State changed, result discarded'],
       invalid:['模型返回无效','Invalid model response'],missed:['未能按时运行','Missed'],save_failed:['保存失败','Save failed']};
     const detail=item=>{
@@ -383,6 +383,8 @@ function mountWakePage(){
       section(t('已安排唤醒','Upcoming wakes')+' · '+v.pending.length,v.pending.map(item=>entry(item.at,item.note,
         item.at<=now?t('已到时，等待处理','Due'):'<button type="button" class="soft" data-wake-cancel="'+esc(item.id)+'">'+t('取消','Cancel')+'</button>')).join('')||blank)+
       section(t('错过的安排','Missed wakes')+' · '+v.missed.length,v.missed.map(item=>entry(item.at,item.note)).join('')||blank)+
+      (v.evaluation?row(t('最近评估','Last evaluation'),when(v.evaluation.at)+' · '+(v.evaluation.kind==='selected'?t('已选中','Selected'):v.evaluation.kind==='suppressed'?t('已暂停','Paused'):t('未选中','Not selected'))):'')+
+      (v.dispatch?row(t('最近派发','Last dispatch'),when(v.dispatch.at)+' · '+(v.dispatch.kind==='background'?t('后台','Background'):t('前台','Foreground'))):'')+
       section(t('唤醒记录','Wake history'),v.history.map(item=>entry(item.at,detail(item),title(item.kind))).join('')||blank)+
       '<output role="status" data-wake-status></output>';
   }

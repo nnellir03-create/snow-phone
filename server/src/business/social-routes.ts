@@ -8,7 +8,7 @@ import {id,revision,payload as value} from './route-fields.ts';
 import type {SocialRepository} from './social-repository.ts';
 
 const operation=z.strictObject({operationId:z.uuid()});
-const query=z.strictObject({role:id.optional()});
+const query=z.strictObject({role:id.optional(),view:z.literal('desktop').optional()});
 export const moment=operation.extend({id,expectedRevision:revision,value:value.optional(),
   action:z.enum(['save','delete','like','comment','remove-comment']),
   commentId:id.optional(),parentId:id.optional(),role:id.optional(),enabled:z.boolean().optional()});
@@ -24,7 +24,8 @@ export function registerSocialRoutes(app:FastifyInstance,access:LocalAccess,
   const prefix='/api/v1/business';
   app.get(prefix+'/social',req=>{
     access.authorize(req);
-    return repo.read(parse(query,req.query).role);
+    const {role,view}=parse(query,req.query);
+    return repo.read(role,'all',view==='desktop');
   });
   app.put(prefix+'/social-moment',{bodyLimit:12*1024*1024},req=>{
     access.authorize(req);

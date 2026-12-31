@@ -86,22 +86,30 @@ export async function backgroundTick(host:Host,queue:ModelQueue,active:()=>boole
   const background=wake?.background();
   if(!background||!wake||!active()||signal.aborted)return;
   const {roles,couple}=repo.timedSources();
-  for(const {role,idle} of roles){
+  let position=0;
+  async function processRole({role,idle}:typeof roles[number]){
+    if(!wake||!background)return;
     let sent=false;
-    const valid=()=>!signal.aborted&&active()&&background.current(sent);
+    const valid=()=>!signal.aborted&&active()&&background.current(sent,role);
     if(!valid())return;
-    if(!idle||!wake.ready(role,Date.now()))continue;
+    if(!idle||!wake.workerReady(role,Date.now()))return;
     const release=await queue.acquire(false,signal);
     try{
-      if(!valid())return;
-      await background.run(()=>contact({role,zone:background.zone},repo,models,transport,
+      if(!valid()||!wake.workerReady(role,Date.now()))return;
+      const limit=repo.contactLimit();
+      const format=limit>1?{limit,texting:true,media:[]}:undefined;
+      await background.run(()=>contact({role,zone:background.zone,format},repo,models,transport,
         ()=>false,valid,undefined,signal,undefined,undefined,undefined,true,true,()=>{sent=true;}));
     }catch{
       // The persisted opportunity cannot be retried after a provider failure.
       if(signal.aborted)return;
     }finally{release();}
   }
-  if(!couple||!wake.enabled(couple.role)||!active()||signal.aborted||!background.current())return;
+  async function runRoles(){
+    while(position<roles.length&&!signal.aborted)await processRole(roles[position++]!);
+  }
+  await Promise.all([runRoles(),runRoles()]);
+  if(!wake.invitationReady(Date.now())||!couple||!wake.enabled(couple.role)||!active()||signal.aborted||!background.current())return;
   const {role}=couple;
   const at=localClock(background.zone)(Date.now());
   if(at.minute<invitationMinute||couple.invitation?.day===at.day&&couple.invitation.question||
