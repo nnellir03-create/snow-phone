@@ -493,6 +493,24 @@ export function selectPrivateTools<T extends {name:string}>(granted:readonly T[]
 
 export const gardenDestination=/(?:花[园園]|植物|盆栽)(?:里|裡|中|上|旁边|给我|給我|帮我|幫我|再){0,4}[留写寫]|(?:留|写|寫).{0,8}(?:到|在)(?:我们的|共享)?花[园園]|\b(?:in|for|on) (?:the |our )?(?:shared )?(?:garden|plant)\b/iu;
 
+// A refusal about a specific memo stays in Notes when the user explicitly
+// requests a new garden note. General privacy and garden refusals still apply.
+export function gardenNoteBlocked({current,history}:Context){
+  if(notePrivacyBoundary(current.text))return true;
+  const explicit=gardenDestination.test(current.text)&&
+    /纸条|紙條|便条|便條|便签|便箋|留言|\b(?:leave|write|post)\b.{0,32}\bnotes?\b/iu.test(current.text);
+  return history.some((m,i)=>{
+    if(m.role!=='user'||!notePrivacyBoundary(m.text))return false;
+    if(!explicit||memoryPrivacyBoundary(m.text))return true;
+    // Match the entire refusal. Extra clauses can prohibit writing elsewhere.
+    const memoOnly=/^(?:[刚剛]才)?(?:那|这|這|上一)[张張](?:先)?(?:[别別]|不要)[动動改删刪](?:啊|了|吧)?(?:[，,]也(?:[别別]|不要)再[写寫]一[张張]了?)?[。.!！]?$/u;
+    if(!memoOnly.test(m.text.trim()))return true;
+    const prior=history.slice(0,i).findLast(row=>row.role==='user');
+    return !prior||!/[写寫留建].{0,12}[备備]忘[录錄]/u.test(prior.text)||
+      topics.garden.test(prior.text)||/花園|桌面|紙條|纸条/u.test(prior.text);
+  });
+}
+
 // Keep a follow-up about a memo in Notes even when its grant has disappeared.
 // A plant mentioned in the memo's contents is not a new destination.
 export function privateNoteIntent(text:string,history:Context['history']){

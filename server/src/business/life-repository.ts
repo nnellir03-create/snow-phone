@@ -50,10 +50,17 @@ export class LifeRepository{
     this.character=db.prepare("SELECT revision,payload FROM profiles WHERE kind='char' AND id=?");
   }
 
-  noteZone?:()=>string|undefined;
+  noteZone?:(fallback?:string)=>string|undefined;
   noteNow(){return hosts.get(this.db)?.now()??Date.now();}
   noteWindow(role:string,kind:NoteKind,zone?:string,now=this.noteNow()){
-    return this.windows.read(role,kind,this.noteZone?.()||hosts.get(this.db)?.zone||zone||'UTC',now);
+    const {available,recent}=this.windows.read(role,kind,this.noteZone?.()||hosts.get(this.db)?.zone||zone||'UTC',now);
+    return {available,recent};
+  }
+  canGenerateDesktopPlan(role:string,day:string,zone:string){
+    const local=this.noteZone?.(zone)||hosts.get(this.db)?.zone||zone;
+    const window=this.windows.read(role,'desktop',local,this.noteNow());
+    // Only legacy generation needs an empty day. A saved draft uses the ordinary publication window.
+    return window.today===day&&window.count===0&&window.available;
   }
 
   recordNote(role:string,kind:NoteKind,text:string,at:number){

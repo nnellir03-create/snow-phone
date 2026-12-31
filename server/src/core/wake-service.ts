@@ -115,7 +115,7 @@ export class WakeService{
       }
     }
     repo.naturalWake=role=>this.enabled(role);
-    repo.life.noteZone=()=>this.noteZone();
+    repo.life.noteZone=fallback=>this.noteZone(fallback);
     services.set(repo,this);
   }
   private open(){

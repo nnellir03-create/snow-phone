@@ -114,8 +114,8 @@ export const roleEvents={
       return;
     }
     if(habitAt||openedAt)return;
-    const stamp=repo.timedStamp(scene,role,day,app?.invitationKind);
-    if(stamp)return once(repo,role,scene,day,()=>inWindow()&&stamp===repo.timedStamp(scene,role,day,app?.invitationKind));
+    const stamp=repo.timedStamp(scene,role,day,zone,app?.invitationKind);
+    if(stamp)return once(repo,role,scene,day,()=>inWindow()&&stamp===repo.timedStamp(scene,role,day,zone,app?.invitationKind));
   },
   daily(repo:ProfileRepository,proof:DailyProof,history:readonly {role:string;text:string}[]){
     if(!repo.dailyDispatch?.(proof,'ready'))return;

@@ -32,7 +32,7 @@ import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact}
 import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenTask,
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
 import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,scopedObject,
-  boardPrivacyBoundary,directAppPackages,discoveryReads,domain,firstReads,gardenLook,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,profilePrivacyBoundary,
+  boardPrivacyBoundary,directAppPackages,discoveryReads,domain,firstReads,gardenLook,gardenNoteBlocked,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,profilePrivacyBoundary,
   priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,orderMandate,paymentTarget,selectPrivateTools,spendsFunds} from './tool-selection.ts';
 import {dreamSpecies,seedNames} from './couple-reading-tools.ts';
 import {dreamGardenChatV1,appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
@@ -912,8 +912,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     let options=personal?body.personal:undefined;
     const gardenWindow=origin&&accountRepo&&(options?.garden||options?.care)&&accountRepo.gardenAccess(origin.role)?
       accountRepo.life.noteWindow(origin.role,'garden'):undefined;
-    const gardenNotes=!noteIntent&&gardenWindow?.available!==false&&!notePrivacyBoundary(body.input.current.text)&&
-      !policyInput.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text));
+    const gardenNotes=!noteIntent&&gardenWindow?.available!==false&&!gardenNoteBlocked(policyInput);
     if(!gardenNotes&&options?.garden?.includes('leave_note')){
       const garden=options.garden.filter(task=>task!=='leave_note');
       options={...options,garden:garden.length?garden:undefined};

@@ -21,10 +21,10 @@ async function refreshPlannedDesktopNote(now,publication){
   if(desktopPlanBusy||now<desktopPlanRetryAt)return;
   const when=new Date(now),day=publication?.day??localDay(when),char=desktopChar();
   if(!char)return;
-  // The server owns the account's configured day and remaining allowance. A
-  // different note today does not imply that this stored plan was published.
+  // Never pay to generate a legacy plan after a note was posted today.
+  // The server can still allow publication of a different, already written plan.
   const published=(note,plan)=>localDay(new Date(note.createdAt))===day&&
-    (!accountMode||note.roleId===plan?.roleId&&note.text===plan.text);
+    (!accountMode||plan?.day!==day||!plan.text||note.roleId===plan.roleId&&note.text===plan.text);
   if(state.desktopNotes?.some(note=>published(note,state.desktopNotePlan)))return;
   const minutes=when.getHours()*60+when.getMinutes();
   desktopPlanBusy=true;

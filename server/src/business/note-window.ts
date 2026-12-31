@@ -80,9 +80,9 @@ export class NoteWindows{
     }
     entries.sort((a,b)=>b.at-a.at);
     const date=calendar(zone),today=date(now).schedule;
-    const available=(!entries.length||now-entries[0]!.at>=6*3600000)&&
-      entries.filter(e=>date(e.at).schedule===today).length<(kind==='desktop'?2:1);
-    return {available,recent:recent.sort((a,b)=>b.at-a.at).map(e=>e.text)};
+    const count=entries.filter(e=>date(e.at).schedule===today).length;
+    const available=(!entries.length||now-entries[0]!.at>=6*3600000)&&count<(kind==='desktop'?2:1);
+    return {today,count,available,recent:recent.sort((a,b)=>b.at-a.at).map(e=>e.text)};
   }
   save(role:string,kind:NoteKind,zone:string,now:number,text:string){
     const {available,recent}=this.read(role,kind,zone,now);

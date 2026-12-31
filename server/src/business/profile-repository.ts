@@ -519,7 +519,7 @@ export class ProfileRepository {
     return {key:JSON.stringify([revision,settingsRevision,last?.id,last?.createdAt,context,entry.recent]),context,recent:entry.recent,timeAware:entry.timeAware};
   }
   dailyAvailable?:DailyAvailability;
-  timedStamp(scene:'desktop-note-plan'|'together-invite-generate',role:string,day:string,kind?:string){
+  timedStamp(scene:'desktop-note-plan'|'together-invite-generate',role:string,day:string,zone:string,kind?:string){
     this.assertActive();
     const profile=this.get('char',role);
     if(!profile)return;
@@ -529,7 +529,8 @@ export class ProfileRepository {
     if(!row)return;
     const data=JSON.parse(String(row.payload));
     if(note){
-      if(data.day!==day||data.roleId!==role||data.text||data.minute!==undefined)return;
+      if(data.day!==day||data.roleId!==role||data.text||data.minute!==undefined||
+        !this.life.canGenerateDesktopPlan(role,day,zone))return;
       return [profile.revision,row.revision].join(':');
     }
     const invitation=data.invitation;

@@ -112,6 +112,6 @@ function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQ
       {char,message,replies,turnId,attemptId,board:!!undoNote,sourceVersion:job.sourceVersion,
         signal:controller.signal,session:job.session,canRetry,localReply,oldInsights,oldReaction,stagedInsights,stagedReaction}:undefined;
     return {replies,mediaMessage,temporary,rollback,confirm,notify,
-      save:onSaveError=>delivery||privateReply||undoNote?saveState({delivery,privateReply,undoNote,onSaveError}):save(undefined,onSaveError)};
+      save:onSaveError=>delivery||privateReply||accountMode&&undoNote?saveState({delivery,privateReply,undoNote,onSaveError}):save(undefined,onSaveError)};
   };
 }
