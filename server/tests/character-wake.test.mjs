@@ -1795,6 +1795,8 @@ test('offline board accepts a fresh conversation after a private note and fits l
   a.clock.grant=undefined;
   a.repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:'earlier',role:'a',action:'save',expectedRevision:0,
     payload:{roleId:'a',author:'A',text:'Before rehearsal',createdAt:now-1}}]);
+  await a.tick(6*60*minute);
+  assert.equal(a.seen.length,0);
   for(let i=0;i<7;i++)a.user('a','琴'.repeat(950));
   const parts=['A long day.\nFinally home.','Rehearsal finished!'];
   a.repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:randomUUID(),

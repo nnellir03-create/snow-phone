@@ -1,3 +1,5 @@
+import {callModel,DirectFailure,target as modelTarget} from '../b1/client.ts';
+import type {Transport} from '../upstream.ts';
 import {siblingReply} from './agent-runtime.ts';
 import {existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
@@ -23,15 +25,20 @@ const options=z.strictObject({
 }).refine(o=>!!o.quietStart===!!o.quietEnd&&(!o.quietStart||o.quietStart!==o.quietEnd));
 const grants=z.strictObject({enabled:z.boolean(),rhythm:z.boolean(),plan:z.boolean()});
 const body=z.strictObject({
+  authorizeKey:z.literal('shared').optional(),
   revision:z.int().nonnegative().optional(),roleRevision:z.int().nonnegative().optional(),
   role:z.string().min(1).max(128).optional(),settings:options.optional(),grants:grants.optional(),
-  key:z.string().max(4096).regex(/^[\x21-\x7e]*$/).optional(),cancel:z.string().min(1).max(128).optional()
+  key:z.literal('').optional(),cancel:z.string().min(1).max(128).optional()
 }).refine(o=>(!o.grants&&!o.cancel||!!o.role)&&(!o.cancel||!o.grants&&!o.settings&&o.key===undefined));
 type Options=z.infer<typeof options>;
 type Grants=z.infer<typeof grants>;
-type Config={independent?:boolean;settings:Options;binding?:string;secret?:string;revision:number;authorization?:number;
+type Config={keyMode?:'shared'|'independent';keyFailure?:{at:number;code:string};independent?:boolean;settings:Options;binding?:string;secret?:string;revision:number;authorization?:number;
   previous?:{until:number;settings:Options}[]};
-type Role={heart?:WakeHeart&{at:number};grants:Grants;state:WakeState;revision:number;roleRevision?:number;authorization?:number;enabledSince?:number;pendingDispatch?:WakeState['pending']};
+type Role={noteChecks?:Partial<Record<'desktop'|'garden',number>>;heart?:WakeHeart&{at:number};grants:Grants;state:WakeState;revision:number;roleRevision?:number;authorization?:number;enabledSince?:number;pendingDispatch?:WakeState['pending']};
+export function backgroundFailure(status:number){
+  return ({401:'upstream_authentication_failed',402:'upstream_payment_required',403:'upstream_permission_denied',
+    404:'upstream_endpoint_or_model_unknown'} as Record<number,string>)[status];
+}
 export class WakePaused extends Error {}
 type PrivateTurn={id:string;cancelOnly:boolean};
 export type WakeTurn={context:object;rhythm:boolean;plan:boolean;cancelOnly?:boolean;current:()=>boolean;
@@ -71,7 +78,7 @@ function clock(now:number,settings:Options){
 }
 
 // Only an explicit settings write creates this private account sidecar. It is never part
-// of a transferable archive. Bind the independent credential to the exact approved model.
+// of a transferable archive. Bind the encrypted copy to the exact approved model.
 export class WakeService{
   private db?:ReturnType<typeof openDatabase>;
   private started=Date.now();
@@ -108,6 +115,7 @@ export class WakeService{
       }
     }
     repo.naturalWake=role=>this.enabled(role);
+    repo.life.noteZone=()=>this.noteZone();
     services.set(repo,this);
   }
   private open(){
@@ -125,7 +133,7 @@ export class WakeService{
     return db;
   }
   close(){
-    if(services.get(this.repo)===this){services.delete(this.repo);delete this.repo.naturalWake;}
+    if(services.get(this.repo)===this){services.delete(this.repo);delete this.repo.naturalWake;delete this.repo.life.noteZone;}
     this.db?.close();this.db=undefined;
   }
   private config():Config{
@@ -158,6 +166,7 @@ export class WakeService{
     const previous=this.read(role);
     const scope=(r:Role)=>JSON.stringify([r.grants,r.state.pending.map(p=>p.id),
       r.state.missed.map(p=>p.id),r.pendingDispatch?.map(p=>p.id)]);
+    if(previous?.noteChecks)row.noteChecks=previous.noteChecks;
     row.roleRevision=(previous?.roleRevision??0)+Number(!previous||scope(previous)!==scope(row));
     row.revision++;
     this.open().prepare('INSERT OR REPLACE INTO wake_roles VALUES(?,?)').run(role,JSON.stringify(row));
@@ -180,7 +189,7 @@ export class WakeService{
     const row=this.db?.prepare('SELECT requests,tokens FROM wake_usage WHERE day=?').get(day);
     return {requests:Number(row?.requests??0),tokens:Number(row?.tokens??0)};
   }
-  configure(input:unknown,fromPage=false){
+  configure(input:unknown,fromPage=false,verifiedShared=false){
     const {role,settings,key,grants:grant,cancel,revision,roleRevision}=parse(body,input);
     const now=Date.now(),cfg=this.config();
     if(role&&!this.repo.get('char',role))return fail(404,'role_not_found');
@@ -188,6 +197,11 @@ export class WakeService{
     if((settings||key!==undefined)&&(fromPage||revision!==undefined)&&revision!==cfg.revision||
        grant&&(fromPage||roleRevision!==undefined)&&roleRevision!==(row?.roleRevision??0))return fail(409,'wake_changed');
     if(settings){
+      // Existing authorizations can keep running, but disabling either switch
+      // retires the legacy credential for future starts without rewriting it.
+      if(!verifiedShared&&cfg.secret&&cfg.keyMode!=='shared'&&settings.background&&
+        (!cfg.settings.background||settings.enabled&&!cfg.settings.enabled))
+        return fail(422,'background_authorization_required');
       const submitted=(input as {settings:object}).settings;
       if(!Object.hasOwn(submitted,'dailyRequests'))settings.dailyRequests=cfg.settings.dailyRequests;
       if(!Object.hasOwn(submitted,'dailyTokens'))settings.dailyTokens=cfg.settings.dailyTokens;
@@ -196,16 +210,19 @@ export class WakeService{
       cfg.settings=settings;
       if(fromPage)cfg.independent=true;
     }
-    if(key!==undefined){
-      if(!key){delete cfg.binding;delete cfg.secret;}
+    if(key!==undefined||verifiedShared){
+      delete cfg.keyFailure;
+      delete cfg.keyMode;
+      if(!verifiedShared){delete cfg.binding;delete cfg.secret;}
       else{
         const target=this.target();
         if(!target)return fail(422,'llm_not_configured');
-        if(this.models.snapshot().key===key)return fail(422,'background_key_required');
+        const sharedKey=this.models.snapshot().key;
         const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',this.master(true),iv);
+        cfg.keyMode='shared';
         cfg.binding=target.binding;
         cipher.setAAD(Buffer.from(target.binding));
-        cfg.secret=Buffer.concat([iv,cipher.update(key,'utf8'),cipher.final(),cipher.getAuthTag()]).toString('base64');
+        cfg.secret=Buffer.concat([iv,cipher.update(sharedKey,'utf8'),cipher.final(),cipher.getAuthTag()]).toString('base64');
       }
     }
     const hasKey=!!cfg.secret&&!!cfg.binding&&cfg.binding===this.target()?.binding;
@@ -234,19 +251,46 @@ export class WakeService{
         if(row&&role&&(grant||cancel))this.put(role,row);
         db.exec('COMMIT');
       }catch(error){db.exec('ROLLBACK');throw error;}
-      this.changed?.(cfg.settings.enabled&&cfg.settings.background&&hasKey);
+      this.changed?.(cfg.settings.enabled&&cfg.settings.background&&hasKey&&!cfg.keyFailure);
     }
     // Project elapsed appointments for a viewer without claiming or acknowledging them.
     if(role&&row)this.settleExpired(role,row,cfg,now);
-    return {configured:cfg.revision>0,revision:cfg.revision,settings:cfg.settings,hasKey,keyStored:!!cfg.secret,
+    return {keyMode:cfg.keyMode??(cfg.secret?'independent':'shared'),keyFailure:cfg.keyFailure,configured:cfg.revision>0,revision:cfg.revision,settings:cfg.settings,hasKey,keyStored:!!cfg.secret,
       usage:this.usage(clock(now,cfg.settings).day),grants:row?.grants??disabled,
       ...(row&&{roleRevision:row.roleRevision??0,view:wakeView(row.state,now)})};
   }
-  register(app:FastifyInstance,access:LocalAccess,active:(req:FastifyRequest)=>boolean,sense?:(req:FastifyRequest,role:string)=>boolean){
-    app.post('/api/v1/b2/wake-v2',{bodyLimit:8192},async req=>{
+  register(app:FastifyInstance,access:LocalAccess,active:(req:FastifyRequest)=>boolean,sense?:(req:FastifyRequest,role:string)=>boolean,transport?:Transport){
+    let probing=false;
+    app.post('/api/v1/b2/wake-v2',{bodyLimit:8192},async(req,reply)=>{
       access.authorize(req);
       if(!active(req))return fail(401,'session_required');
-      const response=this.configure(req.body,true);
+      const change=parse(body,req.body),mode=change.authorizeKey;
+      let response;
+      if(mode){
+        if(!transport||change.role||change.cancel||!change.settings||change.key!==undefined)
+          return fail(422,'background_authorization_required');
+        if(change.revision!==this.config().revision)return fail(409,'wake_changed');
+        if(probing)return fail(429,'test_in_progress');
+        const approved=this.target();
+        if(!approved)return fail(422,'llm_not_configured');
+        const snapshot=this.models.snapshot(),key=snapshot.key;
+        const current=()=>active(req)&&!reply.raw.destroyed&&this.config().revision===change.revision&&
+          this.models.read().revision===snapshot.revision&&this.target()?.binding===approved.binding;
+        const signal=AbortSignal.timeout(12000);
+        probing=true;
+        try{
+          await callModel({url:modelTarget(snapshot.base,snapshot.protocol,snapshot.model,false),
+            protocol:snapshot.protocol,model:snapshot.model,key,stream:false,signal,
+            meter:this.models.bill?.task('model-test',snapshot,{id:req.id,source:'test'}),
+            transport:(url,request)=>transport(url,{...request,beforeSend:()=>current()&&(request.beforeSend?.()??true)}),
+            onHeaders(){},onProgress(){}});
+        }catch(error){
+          if(!current())return fail(409,'wake_changed');
+          return fail(502,signal.aborted?'upstream_timeout':error instanceof DirectFailure?error.code:'upstream_connection_failed');
+        }finally{probing=false;}
+        if(!current())return fail(409,'wake_changed');
+        response=this.configure(req.body,true,true);
+      }else response=this.configure(req.body,true);
       const {role}=req.body as {role?:string};
       if(!role)return response;
       const now=Date.now(),zone=response.settings.zone;
@@ -257,6 +301,41 @@ export class WakeService{
   }
   enabled(role:string){
     return this.config().settings.enabled&&this.read(role)?.grants.enabled===true;
+  }
+  noteZone(fallback='UTC'){
+    const cfg=this.config();
+    return cfg.revision?cfg.settings.zone:fallback;
+  }
+  noteGrant(role:string){
+    const grant=this.invitationGrant(role),revision=this.config().revision;
+    const current=()=>{
+      const mode=this.read(role)?.state.mode;
+      return !!grant?.()&&revision===this.config().revision&&
+        !(mode?.value==='silent'&&mode.expiresAt>Date.now());
+    };
+    if(current())return current;
+  }
+  noteReady(role:string,kind:'desktop'|'garden',now:number){
+    const row=this.read(role);
+    if(!row?.grants.enabled||!this.noteGrant(role))return false;
+    const deadline=row.noteChecks?.[kind];
+    if(deadline!==undefined)return now>=deadline;
+    // Opening or retiring an account host must never move the first deadline.
+    const first=(row.enabledSince??0)+15*60000;
+    if(now<first)return false;
+    const {settings}=this.config();
+    // A first check missed during quiet hours need not fire on waking up.
+    return now-first>=86400000||!clock(first,settings).quiet||!clock(now-2*3600000,settings).quiet;
+  }
+  startNote(role:string,kind:'desktop'|'garden',now:number){
+    if(!this.noteReady(role,kind,now))return false;
+    const deadline=now+2*3600000;
+    const path='$.noteChecks.'+kind;
+    this.db!.prepare("UPDATE wake_roles SET value=json_set(value,?,?) WHERE role=?").run(path,deadline,role);
+    return (afterMinutes:number)=>{
+      this.db!.prepare("UPDATE wake_roles SET value=json_set(value,?,?) WHERE role=? AND json_extract(value,?)=?")
+        .run(path,now+afterMinutes*60000,role,path,deadline);
+    };
   }
   invitationGrant(role:string){
     const cfg=this.config(),row=this.read(role);
@@ -275,13 +354,24 @@ export class WakeService{
   invitationReady(now:number){
     return now-this.foregroundAt>=75000;
   }
+  monitor(transport:Transport):Transport{
+    const secret=this.config().secret;
+    return async(url,request)=>{
+      const response=await transport(url,request);
+      const code=backgroundFailure(response.status);
+      if(code&&secret)this.open().prepare(
+        "UPDATE wake_config SET value=json_set(value,'$.keyFailure',json(?)) WHERE id=1 AND json_extract(value,'$.secret')=?"
+      ).run(JSON.stringify({code,at:Date.now()}),secret);
+      return response;
+    };
+  }
   backgroundEnabled(){
     const cfg=this.config();
-    return cfg.settings.enabled&&cfg.settings.background&&!!cfg.secret;
+    return cfg.settings.enabled&&cfg.settings.background&&!!cfg.secret&&!cfg.keyFailure;
   }
   background(){
     const cfg=this.config();
-    if(!cfg.settings.enabled||!cfg.settings.background||!cfg.secret||!cfg.binding||this.pagePriorityUntil>Date.now()&&!this.handoffs.size)return;
+    if(cfg.keyFailure||!cfg.settings.enabled||!cfg.settings.background||!cfg.secret||!cfg.binding||this.pagePriorityUntil>Date.now()&&!this.handoffs.size)return;
     const target=this.target();
     if(!target||target.binding!==cfg.binding||!this.models.device)return;
     const bytes=Buffer.from(cfg.secret,'base64');
@@ -290,7 +380,7 @@ export class WakeService{
     const key=Buffer.concat([decipher.update(bytes.subarray(12,-16)),decipher.final()]).toString('utf8');
     const {id,base,protocol}=target;
     const returned=new Set(this.handoffs.keys());
-    const current=(sent=false,role?:string)=>this.config().revision===cfg.revision&&
+    const current=(sent=false,role?:string)=>this.config().revision===cfg.revision&&(sent||!this.config().keyFailure)&&
       (sent||this.pagePriorityUntil<=Date.now()||!!role&&returned.has(role))&&this.target()?.binding===cfg.binding;
     return {zone:cfg.settings.zone,current,run:<T>(work:()=>Promise<T>)=>this.models.device!.run([{key,id,base,protocol}],work)};
   }
@@ -488,7 +578,7 @@ export class WakeService{
     const finish=(result:string)=>{
       const fresh=this.read(role);
       if(!fresh||!fresh.state.claimed.includes(opportunity.id))return;
-      if(result==='not_sent'&&!background&&!preciseOnly&&cfg.settings.background&&cfg.secret&&cfg.binding&&
+      if(result==='not_sent'&&!background&&!preciseOnly&&cfg.settings.background&&!cfg.keyFailure&&cfg.secret&&cfg.binding&&
          !budget.reserved()&&timely()&&current()){
         owns=false;
         this.handoffs.set(role,{opportunity,valid:()=>timely()&&sourcesCurrent()&&turn.current()&&

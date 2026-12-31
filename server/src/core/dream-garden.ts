@@ -1,3 +1,4 @@
+import {repeatedNote} from '../business/note-window.ts';
 import {canonicalDigest} from '../business/operation.ts';
 import {randomInt,randomUUID} from 'node:crypto';
 import {z} from 'zod';
@@ -23,7 +24,7 @@ const eligibleGarden=z.object({
     beds:z.array(z.object({species:dreamSpecies})).optional(),
     found:z.array(dreamSpecies).max(dreamSpecies.options.length).optional(),
     gift:dreamSpecies.optional(),seedDay:z.iso.date().optional(),
-    invite:z.object({at:z.int(),note:z.string()}).optional(),inviteDay:z.iso.date().optional()
+    invite:z.object({at:z.int(),note:z.string().optional()}).optional(),inviteDay:z.iso.date().optional()
   })
 });
 type Garden=z.infer<typeof eligibleGarden>['dream'];
@@ -81,9 +82,38 @@ function permission(repo:ProfileRepository,role:string){
   return {stamp,revision:access.gardenRevision,character,history:visitor.query?visitor.history:[],query:visitor.query};
 }
 
+export function independentGarden(repo:ProfileRepository,role:string,zone:string,now:number){
+  const access=permission(repo,role);
+  if(!access||!repo.life.noteWindow(role,'garden',zone,now).available)return;
+  const space=repo.social.read(role,'garden').couples?.find(row=>row.role===role&&row.id===role);
+  const parsed=eligibleGarden.safeParse(space?.payload.garden);
+  if(!space?.payload.acceptedAt||space.revision!==access.revision||!parsed.success)return;
+  const date=calendar(zone),day=date(now).schedule;
+  const {active,gift,beds,invite}=parsed.data.dream;
+  const today=active?.days.find(item=>item.day===day);
+  const context={plant:active?seedNames[active.species]:null,growthDays:active?.days.length??0,
+    plantedBeds:beds?.length??0,seedAwaitingPickup:gift?seedNames[gift]:undefined,
+    characterCareToday:today?.char?.task,userCareToday:today?.user?.task,pendingJellyfishInvitation:!!invite};
+  const stamp=canonicalDigest([access.stamp,access.history,day]);
+  return {character:access.character,context,stamp,save(text:string){
+    const note=sendContact.safeParse({decision:'send',text});
+    if(!note.success||note.data.text.length>=200)return false;
+    return repo.transaction(()=>{
+      const at=Date.now(),latest=permission(repo,role);
+      if(!latest||canonicalDigest([latest.stamp,latest.history,date(at).schedule])!==stamp)return false;
+      const window=repo.life.noteWindow(role,'garden',zone,at);
+      if(!window.available||repeatedNote(note.data.text,window.recent))return false;
+      const id=randomUUID();
+      const garden=visitValue(space.payload,{id,at,day,actions:['note'],note:note.data.text}).garden;
+      repo.social.saveRecord(id,{domain:'couple',role,id:role,expectedRevision:space.revision,value:{garden}});
+      return true;
+    });
+  }};
+}
+
 const tool='visit_dream_garden';
 // Bind a receipt to the complete resulting couple record, including unknown archive fields.
-function expectedWrite(space:Record<string,unknown>,receipt:{id:string;at:number;day:string;task?:string;seed?:string;actions?:string[];note?:string}){
+function visitValue(space:Record<string,unknown>,receipt:{id:string;at:number;day:string;task?:string;seed?:string;actions?:string[];note?:string}){
   const {id,at,day,task,seed,actions,note}=receipt;
   const value=structuredClone(space);
   const garden=value.garden as Record<string,unknown>;
@@ -99,13 +129,18 @@ function expectedWrite(space:Record<string,unknown>,receipt:{id:string;at:number
   dream.lastVisit=id;
   if(actions){
     if(actions.includes('seed'))Object.assign(dream,{gift:seed,seedDay:day});
-    if(actions.includes('invite'))Object.assign(dream,{invite:{at,note},inviteDay:day});
+    if(actions.includes('invite'))Object.assign(dream,{invite:{at,...note&&{note}},inviteDay:day});
     if(actions.includes('touch'))dream.touchedAt=at;
-    const entry={at,note,actions,task,seed};
-    dream.recent=[entry,...Array.isArray(dream.recent)?dream.recent:[]].slice(0,12);
-    if(plant)plant.notes=[...Array.isArray(plant.notes)?plant.notes:[],entry].slice(-12);
+    if(note){
+      const entry={at,note,actions,task,seed};
+      dream.recent=[entry,...Array.isArray(dream.recent)?dream.recent:[]].slice(0,12);
+      if(plant)plant.notes=[...Array.isArray(plant.notes)?plant.notes:[],entry].slice(-12);
+    }
   }
-  return canonicalDigest(value);
+  return value;
+}
+function expectedWrite(...args:Parameters<typeof visitValue>){
+  return canonicalDigest(visitValue(...args));
 }
 // One short-lived admission per delivered HTML document, scoped to this account host.
 // Consume before any asynchronous work so double delivery and failed calls cannot retry.
@@ -114,7 +149,7 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
   const pages=new Map<string,number>();
   // Completed requests release their HTTP signal. Keep only the facts needed
   // to recheck a single page write, never the model key or the request.
-  const pending=new Map<string,{session:string;role:string;stamp:string;query?:string;memory?:string;revision?:number;zone:string;day:string;until:number;expected:string}>();
+  const pending=new Map<string,{session:string;role:string;stamp:string;silentVisit?:boolean;query?:string;memory?:string;revision?:number;zone:string;day:string;until:number;expected:string}>();
   function consume(id:string,session:string,role:string,value?:unknown,explain=false){
     const denied=(code:string)=>explain?fail(409,code):false;
     const entry=pending.get(id);
@@ -123,7 +158,8 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
     const now=Date.now();
     if(now>=entry.until||calendar(entry.zone)(now).schedule!==entry.day)return denied('garden_visit_expired');
     if(!value||canonicalDigest(value)!==entry.expected)return denied('garden_target_changed');
-    const valid=entry.revision===undefined?JSON.stringify(repo.gardenAccess(role))===entry.stamp:
+    const valid=entry.silentVisit?permission(repo,role)?.stamp===entry.stamp:
+      entry.revision===undefined?JSON.stringify(repo.gardenAccess(role))===entry.stamp:
       models.read().revision===entry.revision&&permission(repo,role)?.stamp===entry.stamp&&
       (!entry.query||repo.gardenVisitor(role)?.query===entry.query&&
         !!entry.memory&&activityAuthorization(repo,role)===entry.memory);
@@ -185,9 +221,21 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
         if(plan.actions.length===3)plan.actions.splice(Math.max(0,plan.actions.findIndex(a=>a==='touch'||a==='note')),1);
         plan.actions.push('care');plan.task=tasks[draw(tasks.length)]!;
       }
+      const window=repo.life.noteWindow(role,'garden',zone,at);
+      if(repo.naturalWake?.(role)||!window.available){
+        const actions=plan.actions.filter(action=>action!=='note');
+        if(!actions.length)return {};
+        const id=randomUUID(),receipt={id,role,tool,day,at,...plan,actions};
+        if(session){
+          while(pending.size>=128)pending.delete(pending.keys().next().value!);
+          pending.set(id,{session,role,zone,day,silentVisit:true,stamp:access.stamp,
+            until:at+40000,expected:expectedWrite(space.payload,receipt)});
+        }
+        return receipt;
+      }
       const brief=letter(plan);
       const {actions,focus,foundSeed}=brief;
-      const base=JSON.stringify({character:access.character,actions,foundSeed,focus});
+      const base=JSON.stringify({character:access.character,actions,foundSeed,focus,...window.recent.length&&{recentGardenNotes:window.recent}});
       if(Buffer.byteLength(base)>24000)return {};
       const config=models.read();
       if(!config.activeId)return {};
@@ -212,7 +260,7 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
           system:brief.system,sent(){}});
         if(!current()){meter?.result('discarded');return {};}
         const note=sendContact.safeParse({decision:'send',text:output.trim()});
-        if(!note.success||!matchesLetter(note.data.text,brief)){meter?.result('invalid');return {};}
+        if(!note.success||!matchesLetter(note.data.text,brief)||repeatedNote(note.data.text,window.recent)){meter?.result('invalid');return {};}
         const receipt={id,role,tool,day,at,...plan,note:note.data.text};
         budget.result(receipt);
         if(session){

@@ -9,7 +9,7 @@ test('account opening, reload and reads preserve overdue orders until selected w
     shop:id,recipient:'Synthetic',total:5,packing:0,fee:0,items:[{name:'Tea',quantity:1,price:5}]});
   const box=(id,arrivesAt)=>({id,roleId:'a',createdAt,arrivesAt,recipientId:'char:a',recipient:'Synthetic',
     lines:[{id,title:id,cents:50,qty:1,category:'Books'}]});
-  const state={user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{}}],messages:[],notes:[],
+  const state={user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}}],messages:[],notes:[],
     settings:{systemLanguage:'zh-CN'},shopping:{cart:[],addresses:{},recommendations:{},orders:[
       box('old-box',now-1),box('new-box',now+600000)]},
     deliveryOrders:{old:meal('old',now),fresh:meal('fresh',now+600000)},
@@ -167,4 +167,23 @@ test('a missing calendar receipt cannot replay the event with a later manual pos
   await page.locator('#calendarForm').waitFor({state:'detached'});
   assert.deepEqual(calendar(),['原日程 Original']);
   assert.equal(writes.length,3);
+});
+
+test('a saved desktop plan is not published after its role lost permission',async t=>{
+  const now=Date.parse('2026-06-06T10:00:00Z');
+  t.mock.timers.enable({apis:['Date'],now});
+  const {page,authority:{repo}}=await openAccount(t,{
+    roles:[{id:'a',name:'Synthetic',permissions:{0:false}}],messages:[],settings:{systemLanguage:'zh-CN'},
+    desktopNotePlan:{day:'2026-06-06',roleId:'a',minute:18*60+1,text:'Private draft'}
+  });
+  await page.clock.setFixedTime(new Date(now));
+  await page.goto(origin,{waitUntil:'networkidle'});
+  const head=repo.pageHead();
+  t.mock.timers.tick(61000);
+  await page.clock.setFixedTime(new Date(Date.now()));
+  const poll=page.waitForResponse('**/api/v1/b2/timed-work');
+  await page.evaluate(()=>globalThis.dispatchEvent(new Event('online')));
+  assert.equal((await (await poll).json()).tasks.some(task=>task.kind==='desktop-note-plan'),false);
+  assert.deepEqual(repo.life.read().collections['desktop-note'],[]);
+  assert.deepEqual(repo.pageHead(),head);
 });

@@ -10,7 +10,7 @@ export const receiptLimits={resultBytes:3584,totalBytes:8192};
 const estimate=(bytes:number)=>Math.ceil(bytes/3);
 const defaults={concurrency:1,queue:4,waitMs:5000,stepMs:20000,tokens:196608,
   ...receiptLimits,modelCalls:3,toolCalls:6};
-type ContactKind='exclusive'|'sense'|'idle'|'garden';
+type ContactKind='exclusive'|'sense'|'idle'|'garden'|'desktop';
 type Pending={role:string;foreground:boolean;start:()=>void;cancel:(error:unknown)=>void};
 const limit=(code:string)=>new DirectFailure(code,429);
 

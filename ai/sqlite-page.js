@@ -8,6 +8,24 @@
   const accountPage=()=>Boolean(globalThis.document?.querySelector?.('meta[name="snow-account"]'));
   // The page keeps these at the top level. Persist them in the account's revisioned settings row.
   const layoutKeys=['appOrder','desktopLayoutVersion','desktopPageCount','appIconStyles','cards'];
+  // A background note can only prepend a signed visit and mirror it on the same plant.
+  function gardenArrival(before,after){
+    const role=before.coupleDesktopRoleId,space=role&&before.couples?.[role];
+    const prior=space?.garden?.dream,garden=after.couples?.[role]?.garden,next=garden?.dream;
+    if(!space?.acceptedAt||!prior?.enabled||!next?.lastVisit||next.lastVisit===prior.lastVisit||
+      !Array.isArray(next.recent)||next.recent.length>12)return;
+    const count=next.recent.findIndex(row=>same(row,prior.recent?.[0]));
+    const added=next.recent.slice(0,count<0?next.recent.length:count);
+    if(!added.length||added.some(entry=>!Number.isSafeInteger(entry?.at)||!same(entry.actions,['note'])||
+      typeof entry.note!=='string'||!entry.note.trim()||entry.note.length>400)||
+      !same(next.recent,[...added,...prior.recent||[]].slice(0,12)))return;
+    const expected={...prior,lastVisit:next.lastVisit,recent:next.recent};
+    if(prior.active)expected.active={...prior.active,notes:[...prior.active.notes||[],...added.reverse()].slice(-12)};
+    // Preserve field order from SQLite when comparing existing fields.
+    if(!same({...garden,dream:{...next,lastVisit:prior.lastVisit,recent:prior.recent,active:prior.active}},space.garden)||
+      !same(expected.active,next.active))return;
+    return {role,garden};
+  }
   function pageSettings(data){
     if(!accountPage())return data.settings;
     const settings={...data.settings};
@@ -718,10 +736,13 @@
             typeof invitation.question==='string'&&invitation.question.trim()&&invitation.question.length<=500||
           Object.keys(invitation).length===3&&invitation.generationError==='invitation_unavailable'
         )?{role,invitation}:undefined;
-        const projected=invite?{couples:{...view.data.couples,[role]:{...priorSpace,invitation}}}:{};
+        const garden=gardenArrival(view.data,updated.data);
+        const projected=invite||garden?{couples:{...view.data.couples}}:{};
+        if(invite)projected.couples[role]={...priorSpace,invitation};
+        if(garden)projected.couples[garden.role]={...projected.couples[garden.role],garden:garden.garden};
         // Only accept newly prepended notes and the server's dispatch marker. Retain local
         // drafts and reject edits or deletions beyond the board's normal 30-entry rollover.
-        if(!incoming.length&&!board&&!invite||changedPlan&&(!plan?.attempt?.startsWith('desktop-note-')||plan.text)||
+        if(!incoming.length&&!board&&!invite&&!garden||changedPlan&&(!plan?.attempt?.startsWith('desktop-note-')||plan.text)||
           added.some(note=>!note.id||!note.roleId||typeof note.text!=='string'||!note.text.trim()||!Number.isSafeInteger(note.createdAt))||
           !same(notes,added.length?[...added,...before].slice(0,30):before)||
           incoming.some(m=>m.author!=='char'||m.kind!=='proactive'||m.revoked||
@@ -739,8 +760,12 @@
             !same(saved.couples[role].invitation,priorSpace.invitation))return false;
           saved.couples[role].invitation=invitation;
         }
+        if(garden){
+          if(saved.coupleDesktopRoleId!==garden.role||!same(saved.couples?.[garden.role]?.garden,view.data.couples[garden.role].garden))return false;
+          saved.couples[garden.role].garden=garden.garden;
+        }
         const version={generation,raw:JSON.stringify(saved)};
-        if(!acceptContacts(expected,version,structuredClone(incoming),structuredClone(board),structuredClone(invite)))return false;
+        if(!acceptContacts(expected,version,structuredClone(incoming),structuredClone(board),structuredClone(invite),structuredClone(garden)))return false;
         current=version;view=updated;stamp=next;
         return true;
       });
@@ -1368,9 +1393,12 @@
         }
         // The local draft can predate an edit, withdrawal or a reply from another tab.
         // Validate against the very revision used by the atomic page transaction.
+        let adoptedBoard;
         if(recovery){
-          const fields=await recovery(view.data,stamp);
-          if(!fields)conflict();
+          const recovered=await recovery(view.data,stamp);
+          if(!recovered)conflict();
+          const {adoptBoard,...fields}=recovered;
+          if(adoptBoard)adoptedBoard=structuredClone(view.data.desktopNotes);
           // Rebuild only the recovered fields against the local baseline. The
           // ordinary three-way merge still owns unrelated changes from other tabs.
           Object.assign(after,fields);
@@ -1378,7 +1406,13 @@
         }
         // A head refresh may have absorbed another tab's revocation or new conversation.
         // Validate the same revision that will supply the transaction sequence.
-        checkSource?.(before,view.data);
+        if(checkSource?.(before,view.data)?.adoptBoard)adoptedBoard=structuredClone(view.data.desktopNotes);
+        if(adoptedBoard){
+          // The transaction carries no board edit. Publish the already verified board
+          // with the local baseline only after the reply has committed.
+          after.desktopNotes=before.desktopNotes;
+          raw=JSON.stringify({...after,desktopNotes:adoptedBoard});
+        }
         avatarCheck?.();
         if(account)checkTimedEdits(before,after,view.data);
         // Do not merge a stale card editor into a different active identity.
@@ -1426,7 +1460,7 @@
             changes.some(({type,body})=>type==='messages'&&
               (body.command.action==='withdraw'||body.command.action==='regenerate'||body.command.replaces?.length||body.command.withdraw?.length||body.command.patch?.bubbleIds))))channel.postMessage(null);
         }else if(!same(stamp,await head()))conflict();
-        current={generation,raw};
+        current={generation,raw,...(adoptedBoard&&{adoptedBoard})};
         return current;
       }
     };

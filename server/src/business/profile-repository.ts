@@ -1,5 +1,6 @@
 export type ContactReply={id:string;at:number;text:string[]};
 import {readSnapshot,applyOperation} from './operation.ts';
+import {noteSchema,NoteWindows} from './note-window.ts';
 import {pluginSchemaSQL,pluginTables} from './plugin-schema.ts';
 import {roleToolReceipt} from './role-tool-receipt.ts';
 import {RoleChanges,turnDigest} from './role-changes.ts';
@@ -70,7 +71,7 @@ import {characterCard,roleProfileFields,wakeContext} from '../core/wake-context.
 import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type AccountLifeClock,type DailyKind} from '../core/daily-input.ts';
 import type {DailyAvailability,DailyProof,DailyScope,DailyState} from '../core/account-daily.ts';
 const bookkeeping=new Set<string>([...pluginTables,...amberTables,...managedTables,...wakeTables,...dailyTables,
-  ...memoryTables,'role_game_matches','role_app_defaults','role_app_grants','background_jobs']);
+  ...memoryTables,'note_success','role_game_matches','role_app_defaults','role_app_grants','background_jobs']);
 const grantKey=(role?:string)=>'role-grants:'+(role?createHash('sha256').update(role).digest('hex'):'all');
 
 // A garden visit advances the shared couple revision without changing the invitation source.
@@ -120,8 +121,9 @@ export class ProfileRepository {
       else if(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovery_head'").get())throw Error('Recovery log required');
     }catch(error){this.db.close();throw error;}
     this.conversations=new ConversationRepository(this.db,run=>this.transaction(run));
-    this.life=new LifeRepository(this.db,run=>this.transaction(run),this.conversations,role=>!!this.noteGrant(role));
-    this.social=new SocialRepository(this.db,run=>this.transaction(run),this.conversations);
+    this.life=new LifeRepository(this.db,run=>this.transaction(run),this.conversations,role=>!!this.noteGrant(role),
+      new NoteWindows(this.db,()=>this.enableSchema(noteSchema)));
+    this.social=new SocialRepository(this.db,run=>this.transaction(run),this.conversations,this.life);
     this.apps=new AppsRepository(this.db,run=>this.transaction(run),this.conversations);
     if(mediaRoot!==undefined)this.library=new LibraryRepository(this.db,run=>this.transaction(run),mediaRoot);
   }
@@ -313,14 +315,13 @@ export class ProfileRepository {
             key:JSON.stringify([role,anchor.id,anchor.createdAt])}:undefined};
       });
     const plan=this.db.prepare(`SELECT role_id AS role,json_extract(payload,'$.day') AS day,
-      json_extract(payload,'$.minute') AS minute,length(trim(json_extract(payload,'$.text'))) AS ready
+      json_extract(payload,'$.minute') AS minute,json_extract(payload,'$.text') AS text
       FROM app_records WHERE domain='desktop-note-plan' AND id='plan' AND deleted=0`).get();
-    const notes=this.db.prepare("SELECT json_extract(payload,'$.createdAt') AS at FROM desktop_notes WHERE deleted=0").all();
     const couple=this.db.prepare(`SELECT c.role_id AS role,c.payload->'invitation' AS invitation
       FROM app_records s JOIN app_records c ON c.id=json_extract(s.payload,'$.togetherRoleId')
       WHERE s.domain='social-settings' AND s.id='selection' AND s.deleted=0 AND c.domain='couple'
       AND c.deleted=0 AND c.role_id=c.id AND json_extract(c.payload,'$.acceptedAt')`).get();
-    return {roles,plan,notes,interval:prefs.interval,couple:couple&&{role:String(couple.role),
+    return {roles,plan,interval:prefs.interval,couple:couple&&{role:String(couple.role),
       invitation:JSON.parse(String(couple.invitation??'null'))}};
   }
   private outreach(role:string,sense:boolean,peer?:ContactReply){
@@ -369,11 +370,14 @@ export class ProfileRepository {
         AND json_extract(c.payload,'$.acceptedAt')>0`).get(role,role);
     if(row)return {gardenRevision:Number(row.revision),revision:[row.profile,this.outreachEpoch,this.outreachRevocations.get(role)??0]};
   }
-  gardenVisitor(role:string){
+  gardenVisitor(role:string,desktop=false){
     this.assertActive();
     const selection=this.db.prepare(`SELECT revision FROM app_records WHERE domain='social-settings'
       AND id='selection' AND deleted=0 AND json_extract(payload,'$.coupleDesktopRoleId')=?`).get(role);
-    if(!selection)return;
+    if(!selection&&(!desktop||this.db.prepare(`SELECT COALESCE(
+      (SELECT NULLIF(json_extract(payload,'$.coupleDesktopRoleId'),'') FROM app_records
+       WHERE domain='social-settings' AND id='selection' AND deleted=0),
+      (SELECT id FROM profiles WHERE kind='char' ORDER BY ordinal,id LIMIT 1)) AS role`).get()?.role!==role))return;
     const row=this.get('char',role);
     if(!row)return;
     const p=JSON.parse(row.payload);
@@ -386,7 +390,9 @@ export class ProfileRepository {
     const history=recent.map(m=>String(m.text));
     const source=accountSettings(this.db).history===0?undefined:recent[0];
     const query=source&&createHash('sha256').update(JSON.stringify([source.id,source.revision,source.text])).digest('hex');
-    return {selection:selection.revision,character,history,query};
+    return {selection:selection?.revision,character,history,query,...(desktop&&{revision:row.revision,
+      author:p.name||p.nickname||'Char',allowed:p.permissions?.[0]===true,
+      messages:recent.map(m=>[m.id,m.revision])})};
   }
   boardSource(role:string,blocked:(text:string)=>boolean){
     const selected=this.db.prepare(`SELECT json_extract(payload,'$.coupleDesktopRoleId') AS role FROM app_records

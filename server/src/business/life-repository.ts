@@ -1,3 +1,4 @@
+import type {NoteKind,NoteWindows} from './note-window.ts';
 import {readSnapshot,applyOperation,canonicalDigest} from './operation.ts';
 import {hosts,habitChange,readControl,saveControl,type CheckinSources} from './wake-repository.ts';
 import type {DatabaseSync,StatementSync} from 'node:sqlite';
@@ -43,9 +44,25 @@ export class LifeRepository{
   private readonly collectionQueries=new Map<string,StatementSync>();
 
   constructor(private readonly db:DatabaseSync,private readonly write:<T>(run:()=>T)=>T,
-    private readonly conversations:ConversationRepository,private readonly hasNoteGrant:(id:string)=>boolean){
+    private readonly conversations:ConversationRepository,private readonly hasNoteGrant:(id:string)=>boolean,
+    private readonly windows:NoteWindows){
     this.imported=db.prepare('SELECT 1 FROM imports WHERE life_summary IS NOT NULL');
     this.character=db.prepare("SELECT revision,payload FROM profiles WHERE kind='char' AND id=?");
+  }
+
+  noteZone?:()=>string|undefined;
+  noteNow(){return hosts.get(this.db)?.now()??Date.now();}
+  noteWindow(role:string,kind:NoteKind,zone?:string,now=this.noteNow()){
+    return this.windows.read(role,kind,this.noteZone?.()||hosts.get(this.db)?.zone||zone||'UTC',now);
+  }
+
+  recordNote(role:string,kind:NoteKind,text:string,at:number){
+    const host=hosts.get(this.db);
+    // The non-account archive editor also accepts historical batches. Live account
+    // writes always use the server clock, never a supplied publication time.
+    const now=this.noteNow();
+    if(!this.noteZone&&!host&&at<now-7*86400000)return;
+    this.windows.save(role,kind,this.noteZone?.()||host?.zone||'UTC',now,text);
   }
 
   import(digest:string,plan:LifeImport){
@@ -209,6 +226,9 @@ export class LifeRepository{
     const payload=domain==='desktop-note-plan'&&previous.day!==change.payload.day?
       {...change.payload}:{...previous,...change.payload};
     this.validate(domain,role,id,payload,previous,row?.deleted!==0);
+    if(domain==='desktop-note'&&role&&(!row||row.deleted||previous.text!==payload.text)){
+      this.recordNote(role,'desktop',String(payload.text),Number(payload.createdAt));
+    }
     const newOrdinal=!row||domain==='calendar'||row.deleted;
     const ordinal=newOrdinal?this.ordinal(domain):row.ordinal;
     if(row)this.db.prepare(`UPDATE ${table} SET role_id=?,ordinal=?,revision=revision+1,deleted=0,payload=? WHERE ${key}`)

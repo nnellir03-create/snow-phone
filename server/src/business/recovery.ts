@@ -1,3 +1,4 @@
+import {noteSchema} from './note-window.ts';
 import {pluginSchemaSQL,pluginTables} from './plugin-schema.ts';
 import {amberSchema,amberTables} from './amber-schema.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
@@ -37,6 +38,7 @@ const recoverySchemas:[string[],string][]=[
   [wakeTables,wakeSchema],
   [dailyTables,dailySchema],
   [['background_jobs'],backgroundSchema],
+  [['note_success'],noteSchema],
   [memoryTables,memorySchema]
 ];
 

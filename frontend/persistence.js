@@ -113,10 +113,12 @@ async function earlierMessages(id,active=()=>true){
   });
 }
 function bindBackgroundContacts(refresh){
-  return legacyStore.onBackgroundContact?.((before,version,rows,board,invite)=>{
+  return legacyStore.onBackgroundContact?.((before,version,rows,board,invite,garden)=>{
     if(saveVersion!==before||pendingStateSave||outstandingSaves||pendingMusicShare||
       rows.some(m=>!state.roles.some(r=>r.id===m.role)||state.messages.some(old=>old.id===m.id)))return false;
-    const stored=(board||invite)&&JSON.parse(before.raw);
+    const stored=(board||invite||garden)&&JSON.parse(before.raw);
+    if(garden&&(state.coupleDesktopRoleId!==garden.role||!state.couples?.[garden.role]?.acceptedAt||
+      !sameSource(state.couples[garden.role].garden,stored.couples?.[garden.role]?.garden)))return false;
     if(invite){
       const space=state.couples?.[invite.role];
       if(state.togetherRoleId!==invite.role||invite.invitation.day!==localDay()||!space?.acceptedAt||
@@ -129,8 +131,9 @@ function bindBackgroundContacts(refresh){
     }
     saveVersion=version;
     if(invite)state.couples[invite.role].invitation=invite.invitation;
+    if(garden)state.couples[garden.role].garden=garden.garden;
     state.messages.push(...rows);
-    queueMicrotask(()=>refresh(rows,board,invite));
+    queueMicrotask(()=>refresh(rows,board,invite,garden));
     return true;
   });
 }
@@ -224,8 +227,17 @@ function conversationSource(data,role,staged=[]){
   return [data.user??null,settings,profile,chatInsights??null,chatDaily?.schedule??null,chatDaily?.diaries??[],
     messages.length,Object.fromEntries(messages.map(row=>[row.id,row]))];
 }
+// Only a newly prepended independent note can supersede an optional attachment.
+// Edits, removals, ordinary board writes and role changes remain conflicts.
+function newIndependentNote(before,latest,role){
+  const old=before.desktopNotes||[],notes=latest.desktopNotes||[];
+  const prior=new Set(old.map(note=>note.id));
+  const added=notes.filter(note=>!prior.has(note.id));
+  return added.length&&added.every(note=>note.source==='independent-note'&&note.roleId===role&&note.id)&&
+    sameSource(notes,[...added,...old].slice(0,30))&&sameSource(before.desktopNotePlan,latest.desktopNotePlan);
+}
 function privateReplyCheck({char,message,replies,turnId,attemptId,board,sourceVersion,signal,session,
-    oldInsights,oldReaction,stagedInsights,stagedReaction},raw){
+    localReply,oldInsights,oldReaction,stagedInsights,stagedReaction},raw){
   const original=JSON.parse(sourceVersion.raw),id=char.id;
   const source=data=>[conversationSource(data,id,replies),data.coupleDesktopRoleId];
   // A previous voice receipt can settle locally during the model request. Only
@@ -257,8 +269,20 @@ function privateReplyCheck({char,message,replies,turnId,attemptId,board,sourceVe
        !sameSource(expected,source(latest),true)||
        !saved.messages.some(m=>m.id===message.id&&m.author==='user'&&m.role===id&&m.turnId===turnId&&!m.revoked)||
        saved.messages.some(m=>m.role===id&&m.author==='char'&&(m.turnId===turnId||m.attemptId===attemptId))||
-       board&&(!note||[saved,latest].some(data=>!sameSource(data.desktopNotes||[],original.desktopNotes||[]))))
-      throw Error('business_revision_conflict');
+       board&&!note)throw Error('business_revision_conflict');
+    const arrival=newIndependentNote(original,latest,id);
+    if((board||arrival&&localReply)&&[saved,latest].some(data=>!sameSource(data.desktopNotes||[],original.desktopNotes||[]))){
+      if(!arrival||!sameSource(saved.desktopNotes||[],original.desktopNotes||[])&&
+        !sameSource(saved.desktopNotes,latest.desktopNotes))throw Error('business_revision_conflict');
+      if(!retry)return {adoptBoard:true};
+      // Rebuild only this turn's validated changes on the saved baseline. Never
+      // replay a tool or copy unrelated local edits from the staged snapshot.
+      const messages=saved.messages.map(row=>row.id===message.id&&row.role===id&&stagedReaction!==oldReaction?
+        {...row,aiReaction:stagedReaction}:row);
+      const fields={adoptBoard:true,messages:[...messages,...replies]};
+      if(stagedInsights!==oldInsights)fields.roles=saved.roles.map(row=>row.id===id?{...row,chatInsights:stagedInsights}:row);
+      return fields;
+    }
     // Reuse only the generated bubbles and attached note after a confirmed rejection.
     if(retry)return {messages:[...saved.messages,...replies],...(note&&{desktopNotes:[note,...saved.desktopNotes||[]].slice(0,30)})};
   };
@@ -272,7 +296,7 @@ function checkGeneratedSource({role,permissions,habit},guard){
     if(!sameSource(input(before),input(latest),true))throw Error('business_revision_conflict');
   };
 }
-async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,privateReply,source,identityEdit,manualEdit,onRejected,onSaveError}){
+async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,privateReply,undoNote,source,identityEdit,manualEdit,onRejected,onSaveError}){
   if(rolePermissionCommit)await rolePermissionCommit.catch(()=>{});
   outstandingSaves++;
   let confirmedShare;
@@ -335,12 +359,29 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
         const raw=JSON.stringify(snapshot);
         const checkSource=privateReply?privateReplyCheck(privateReply,raw):source&&checkGeneratedSource(source);
         const options=checkSource?{checkSource}:delivery?{delivery}:undefined;
+        const stagedBoard=state.desktopNotes;
         try{saveVersion=await legacyStore.commitRaw(raw,saveVersion,options);}
         catch(error){
-          if(!privateReply?.canRetry||!error.rejected||error.unconfirmed||error.status!==409||error.message!=='business_generation_conflict')throw error;
-          const saved=legacyStore.readState();
-          saveVersion=await legacyStore.commitRaw(JSON.stringify(saved),saveVersion,{recovery:latest=>checkSource(saved,latest,true)});
+          if(!error.rejected||error.unconfirmed||error.status!==409)throw error;
+          // A definitive quota rejection rolled back the whole batch. Keep the reply and
+          // its original source checks, dropping only this turn's optional board entry.
+          if(error.message==='note_unavailable'&&undoNote&&outstandingSaves===1&&raw===JSON.stringify(state)){
+            undoNote();
+            const retry=JSON.stringify(state);
+            const verify=privateReply&&privateReplyCheck({...privateReply,board:false},retry);
+            saveVersion=await legacyStore.commitRaw(retry,saveVersion,{delivery,checkSource:verify||undefined});
+          }else{
+            if(!privateReply?.localReply||error.message!=='business_generation_conflict')throw error;
+            const saved=legacyStore.readState();
+            saveVersion=await legacyStore.commitRaw(JSON.stringify(saved),saveVersion,{recovery:latest=>{
+              const fields=checkSource(saved,latest,true);
+              if(!fields.adoptBoard&&!privateReply.canRetry)throw error;
+              return fields;
+            }});
+          }
         }
+        if(privateReply&&state.desktopNotes===stagedBoard&&saveVersion.adoptedBoard)
+          state.desktopNotes=saveVersion.adoptedBoard;
         if(manualEdit)Object.assign(state,manualEdit());
         await syncChatWithdrawals(false);
         if(roleEdit){
@@ -403,17 +444,30 @@ function walletRollback(full=false){
   return ()=>{state=snapshot;Object.defineProperty(state,'wallet',before);};
 }
 // Publish only the confirmed change. Never replay the original request or a tool frame.
-async function saveRecoveredTask(signal,check,changes,delivery,verifySource,onRecoveredAppend){
+async function saveRecoveredTask(signal,check,changes,delivery,verifySource,onRecoveredAppend,noteRole){
   if(signal?.aborted)return false;
   return legacyStore.withSaveLock(async()=>{
     if(signal?.aborted||pendingStateSave||pendingMusicShare||!await check(state))return false;
     const saved=legacyStore.readState();
     if(!await check(saved)||signal?.aborted)return false;
     const raw=JSON.stringify({...saved,...changes(saved)});
-    saveVersion=await legacyStore.commitRaw(raw,saveVersion,{delivery,onRecoveredAppend,
-      recovery:async (latest,stamp)=>!signal?.aborted&&(!verifySource||await verifySource(stamp))&&
-        await check(latest)&&await check(state)&&!signal?.aborted&&changes(saved,latest)});
-    if(await check(state))Object.assign(state,changes(state));
+    const commit=retry=>legacyStore.commitRaw(raw,saveVersion,{delivery,onRecoveredAppend,
+      recovery:async (latest,stamp)=>{
+        if(signal?.aborted||verifySource&&!await verifySource(stamp)||!await check(latest)||!await check(state)||signal?.aborted)return false;
+        const adopt=noteRole&&newIndependentNote(saved,latest,noteRole)&&sameSource(saved.desktopNotes,state.desktopNotes);
+        if(retry&&!adopt)return false;
+        const fields=changes(saved,latest);
+        return adopt?{...fields,adoptBoard:true}:fields;
+      }});
+    try{saveVersion=await commit(false);}
+    catch(error){
+      if(!noteRole||!error.rejected||error.unconfirmed||error.status!==409||error.message!=='business_generation_conflict')throw error;
+      saveVersion=await commit(true);
+    }
+    if(await check(state)){
+      Object.assign(state,changes(state));
+      if(saveVersion.adoptedBoard)state.desktopNotes=saveVersion.adoptedBoard;
+    }
     return true;
   });
 }

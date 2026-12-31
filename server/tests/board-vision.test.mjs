@@ -38,8 +38,16 @@ async function phone(t,behavior4=true){
   return {page,q,enter,image,packets,repo:authority.repo,failures};
 }
 
-test('the desktop character can leave one distinct contextual note per turn without extra requests',async t=>{
+// Similar rehearsal updates become eligible again once their reference window expires.
+function nextRehearsal(t,repo){
+  let offset=0;
+  t.mock.method(repo.life,'noteNow',()=>Date.now()+offset);
+  return ()=>{offset+=8*86400000;};
+}
+
+test('the desktop character can leave one distinct contextual note per eligible turn without extra requests',async t=>{
   const {page,q,enter,packets,repo,failures}=await phone(t);
+  const advance=nextRehearsal(t,repo);
   await enter();
   for(let n=1;n<=3;n++){
     await q('#chatForm textarea[name=message]').fill('Rehearsal '+n);
@@ -49,7 +57,21 @@ test('the desktop character can leave one distinct contextual note per turn with
     assert.equal(notes.length,n);
     assert.equal(new Set(notes.map(row=>row.payload.sourceTurn)).size,n);
     assert.deepEqual(notes.map(row=>row.payload.text),Array.from({length:n},(_,i)=>'About rehearsal '+(n-i)));
+    advance();
     if(n===2){await page.reload({waitUntil:'networkidle'});await enter();}
+  }
+  assert.equal(packets.length,3);
+  assert.deepEqual(failures,[]);
+});
+
+test('a cooling board leaves later chat replies intact without offering another note',async t=>{
+  const {q,enter,packets,repo,failures}=await phone(t);
+  await enter();
+  for(let n=1;n<=3;n++){
+    await q('#chatForm textarea[name=message]').fill('Rehearsal '+n);
+    await q('#chatForm .chat-send').click();
+    await q('#thread').getByText('Received '+n,{exact:true}).waitFor();
+    assert.deepEqual(repo.life.read().collections['desktop-note'].map(r=>r.payload.text),['About rehearsal 1']);
   }
   assert.equal(packets.length,3);
   assert.deepEqual(failures,[]);
@@ -128,11 +150,13 @@ test('the account board displays the daily count without a manual generation but
 
 test('ordinary descriptions and unrelated refusals do not silence current or later desktop notes',async t=>{
   const {q,enter,repo,failures}=await phone(t);
+  const advance=nextRehearsal(t,repo);
   await enter();
   for(const [index,text] of ["I don't need coffee.",'今天特别开心！','Rehearsal went really well.'].entries()){
     await q('#chatForm textarea[name=message]').fill(text);
     await q('#chatForm .chat-send').click();
     await q('#thread').getByText('Received '+(index+1),{exact:true}).waitFor();
+    advance();
   }
   assert.deepEqual(repo.life.read().collections['desktop-note'].map(r=>r.payload.text),['About rehearsal 3','About rehearsal 2','About rehearsal 1']);
   assert.deepEqual(failures,[]);

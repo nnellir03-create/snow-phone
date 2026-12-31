@@ -686,7 +686,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     role,localDay,paintClock,accountWork,openedAt,openingDate,syncWalletSalary,accountMode,
     desktopChar,habitsApi,flushHabitWakeup,desktopNotesApi,refreshPlannedDesktopNote,
     currentCharacterSchedule,dailyCharacterFailures,dailyDates,refreshCharacterDaily,
-    recoverAccountTask,agentNotice,settingsHub,senseApi,refreshSense,coreModelRequest,refreshGarden,
+    recoverAccountTask,agentNotice,settingsHub,senseApi,refreshSense,coreModelRequest,refreshGarden,refreshGardenNotes:dream.refreshNotes,
     invitationsApi,refreshDailyInvitation,completeDeliveries,inspected,phoneActive,phoneNews,
     updatePeekVisit,updateShopOrders,render,checkAccountContact,refreshRecoveredChat});
   const {tick,queueTimedCheck,startTimers}=timedWorkApi;

@@ -130,7 +130,13 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
     }
     return fields;
   };
-  if(!await saveRecoveredTask(signal,data=>matches(data)&&!existing(data).length,changes,delivery))return false;
+  const persist=()=>saveRecoveredTask(signal,data=>matches(data)&&!existing(data).length,changes,delivery,undefined,undefined,role);
+  try{if(!await persist())return false;}
+  catch(error){
+    if(!includeNote||!error.rejected||error.unconfirmed||error.status!==409||error.message!=='note_unavailable')throw error;
+    includeNote=false;
+    if(!await persist())return false;
+  }
   const char=state.roles.find(r=>r.id===role);
   if(char)for(const reply of replies)dailyChange(char).sources.add(reply);
   confirmRecovery();
@@ -157,7 +163,7 @@ async function recoverTimedReply(scene,{role,day,zone,turnId,attemptId},result,s
       return true;
     }
     const pending=data=>matches(data)&&!data.desktopNotePlan.text&&data.desktopNotePlan.minute===undefined&&
-      !data.desktopNotes?.some(note=>localDay(new Date(note.createdAt))===day);
+      !data.desktopNotes?.some(note=>note.roleId===role&&note.text===draft.text&&localDay(new Date(note.createdAt))===day);
     const minute=Math.max(minutes,draft.minute);
     const published=minutes>=draft.minute&&{id:uuid(),roleId:role,author:name(state.roles.find(r=>r.id===role)),
       text:draft.text,createdAt:when.getTime()};

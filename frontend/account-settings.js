@@ -269,6 +269,7 @@ function createAccountSettings({phoneDialogs,state,pageWrites,systemLocale,syste
     'voice-tts':['语音合成','Speech synthesis'],'voice-stt':['语音识别','Transcription'],
     'voice-call-text':['语音通话','Voice call'],'image-generate':['生图','Image generation'],
     'chat-image-scene':['图片场景','Image prompt'],'model-test':['模型测试','Model test'],
+    'desktop-note-evaluate':['桌面留言判断','Desktop note decision'],'garden-note-evaluate':['花园便签判断','Garden note decision'],
     'desktop-note':['桌面留言','Desktop note'],'desktop-note-plan':['留言判断','Note decision'],
     'garden-note':['花园留言','Garden note'],'moment-reply':['动态回复','Moment reply'],
     'moment-update':['动态发布','Moment'],'moment-update-with-image':['图文动态','Moment with image'],

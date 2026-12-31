@@ -152,7 +152,7 @@ test('diary and schedule use the local date, existing history, saved facts and t
 });
 
 test('a saved note may publish at its minute but an unfinished draft cannot restart generation',async t=>{
-  const {repo,file,save,list}=fixture(t);
+  const {repo,file,save,list,grant}=fixture(t);
   const plan={day,roleId:role};
   save('desktop-note-plan','plan',role,plan);
   const openedAt=Date.parse(day)-2*3600000;
@@ -170,6 +170,10 @@ test('a saved note may publish at its minute but an unfinished draft cannot rest
   assert.deepEqual(await list({openedAt:Date.now()}),[]);
   save('desktop-note','n',role,{roleId:role,text:'Manual note',createdAt:Date.now()});
   assert.deepEqual(await list(),[]);
+  t.mock.timers.tick(6*3600000);
+  assert.ok((await list()).includes('desktop-note-plan'));
+  grant(false);
+  assert.ok(!(await list()).includes('desktop-note-plan'));
 });
 
 test('a delayed habit requires inactivity and a saved batch, then shares one dispatch with sense',async t=>{

@@ -50,6 +50,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     ['抽枝','Branching'],['结苞','Budding'],['初绽','First bloom'],['盛开','Full bloom']
   ][level]);
   function signed(entry,char){
+    if(!entry.note)return '<p>'+t('水母邀请','Jellyfish invitation')+' · '+when(entry.at)+'</p>';
     return '<blockquote><p data-keep-language>'+esc(entry.note)+'</p><footer><span data-keep-language>'+esc(name(char))+'</span> · '+when(entry.at)+'</footer></blockquote>';
   }
   // Turn one illustrated page at a time. All pages stay mounted to preserve draft notes.
@@ -116,7 +117,7 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
     const rows=recent.filter((_,index)=>index!==pending).map(row=>'<p>'+row.actions.map(key=>t(...labels[key==='care'?row.task:key])+
       (key==='seed'?' · '+title(row.seed):'')).join(' / ')+'</p>'+signed(row,char));
     const enabled=dream.enabled===true;
-    const settings=accountMode?'<div class="dg-settings"><p>'+t('有共同花园权限的伴侣每天可照料一次，无需主动唤醒，也不消耗模型额度。另开自动到访后，桌面伴侣会在下次打开或刷新网页时尝试写便签或邀请你点水母，每次最多请求一次文字模型。','Garden permission allows daily care without wake or model calls. Optional visits let your desktop partner write a note or invite you to tap a jellyfish on the next page load, using at most one model request.')+'</p>'+
+    const settings=accountMode?'<div class="dg-settings"><p>'+t('花园权限允许伴侣每天照料一次，无需唤醒或调用模型。开启自动到访后，桌面伴侣可在打开或刷新网页时来访。同时开启主动唤醒后，还可自行选择时间留便签。文字模型请求可能产生费用。','Garden access allows daily care without wake or model calls. With visits on, your desktop partner can visit when you open or reload the page. With proactive wake also on, they can choose when to leave a note between visits. Text model calls may incur charges.')+'</p>'+
       action('visits',enabled?t('关闭自动到访','Disable visits'):t('开启自动到访','Enable visits'),'',enabled?'dg-muted':'dg-primary')+
       (enabled&&state.coupleDesktopRoleId!==char.id?
         '<p>'+t('请核对桌面伴侣。','Check the desktop partner.')+'</p>':'')+'</div>':'';
@@ -201,8 +202,8 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       collection(seeds.map(id=>action('plant',thumb(id)+'<span>'+title(id)+'</span>',id)))+
       (accountMode&&dream.enabled===undefined&&state.coupleDesktopRoleId===char.id?
         '<label class="dg-offer"><input type="checkbox" data-dream-offer><span>'+
-        t('下次打开或刷新小手机网页时，邀请已授权的桌面伴侣来访。每次最多请求一次文字模型。可在「便签」关闭。',
-          'Invite your authorized desktop partner on each new page load or reload. At most one text model request per visit. Turn off in Notes.')+'</span></label>':'');
+        t('开启自动到访，允许桌面伴侣在打开或刷新网页时来访。若同时开启主动唤醒，还可自行选择时间留便签。模型调用可能产生费用，可在「便签」关闭到访。',
+          'Allow your desktop partner to visit on page load or reload. With proactive wake also on, they can leave notes between visits. Model charges may apply. Disable visits in Notes.')+'</span></label>':'');
     const info=plant?'<div class="dg-sample">'+thumb(plant.species)+'<h3>'+plantTitle+' · '+stage(level)+'</h3></div>'+
       record(plant,char)+'<p>'+t('每天任意一人照料即可长大，七天盛开。两人同日照料会留下双色花纹。错过几天也不会枯萎。','One of you can help it grow each day. Seven days to bloom. Tend together for two-tone petals. Missed days are fine.')+'</p>'+
       (ready?action('archive',icon('move')+t('移入花园','Move to the bank'),'','dg-primary'):''):bag;
@@ -548,6 +549,17 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       }
     }finally{checking=false;}
   }
+  function refreshNotes(id){
+    if(state.togetherRoleId!==id||!panel)return;
+    pendingVisit=true;
+    const dialog=view.querySelector('[data-couple-dialog=dream-notes][open]');
+    if(dialog){
+      const char=state.roles.find(item=>item.id===id);
+      dialog.querySelector('.couple-section').innerHTML=notes(state.couples[id].garden.dream,char);
+      dialog.scrollTop=0;
+      dialog.addEventListener('close',()=>refreshDay(Date.now()),{once:true,signal:globalThis.snowAccount.signal});
+    }else refreshDay(Date.now());
+  }
   function onOpen(){
     const session=globalThis.snowAccount;
     const page=session?.takeGardenPage?.();
@@ -601,13 +613,8 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
         if(result.actions.includes('invite')&&view.querySelector('[data-together-tab=plant]'))render();
         return;
       }
-      pendingVisit=true;
-      const dialog=view.querySelector('[data-couple-dialog=dream-notes][open]');
-      if(dialog){
-        dialog.querySelector('.couple-section').innerHTML=notes(state.couples[id].garden.dream,char);
-        dialog.scrollTop=0;
-        dialog.addEventListener('close',()=>refreshDay(Date.now()),{once:true,signal});
-      }else refreshDay(Date.now());
+      if(result.note)refreshNotes(id);
+      else{pendingVisit=true;refreshDay(Date.now());}
     }
     if(document.hidden||!navigator.onLine){
       if(!allowed())return;
@@ -615,5 +622,5 @@ function createDreamGarden({plants,scene,view,esc,name,localDay,systemLocale,sta
       window.addEventListener('online',launch,{signal});
     }else launch();
   }
-  return {screen,click,inviteIcon,mount,enter:audio.activate,refreshDay,onOpen,dailyCare};
+  return {screen,click,inviteIcon,mount,enter:audio.activate,refreshDay,refreshNotes,onOpen,dailyCare};
 }

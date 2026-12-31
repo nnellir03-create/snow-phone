@@ -96,7 +96,10 @@ function createDreamPlants(){
     if(!dream?.enabled||result.tool!=='visit_dream_garden'||result.day!==day||
        !id||dream.lastVisit===id||result.started!==(plant?.started??null)||
        !Array.isArray(actions)||!actions.length||actions.length>3||new Set(actions).size!==actions.length||
-       !Number.isSafeInteger(at)||typeof note!=='string'||!note.trim()||note.length>400)return false;
+       !Number.isSafeInteger(at))return false;
+    if(note===undefined){
+      if(actions.includes('note'))return false;
+    }else if(typeof note!=='string'||!note.trim()||note.length>400)return false;
     for(const action of actions){
       if(action==='care'){
         if(!care(garden,plant,'char',result.task,day,at))return false;
@@ -106,13 +109,14 @@ function createDreamPlants(){
         dream.seedDay=day;
       }else if(action==='invite'){
         if(dream.invite||dream.inviteDay===day)return false;
-        dream.invite={at,note};
+        dream.invite={at,...note&&{note}};
         dream.inviteDay=day;
       }else if(action==='touch')dream.touchedAt=at;
       else if(action!=='note')return false;
     }
     const entry={at,note,actions,task:result.task,seed:result.seed};
     dream.lastVisit=id;
+    if(!note)return true;
     dream.recent=[entry,...(dream.recent||[])].slice(0,12);
     if(plant)plant.notes=[...(plant.notes||[]),entry].slice(-12);
     return true;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {randomUUID} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync,mkdtempSync,readFileSync,existsSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -51,7 +52,18 @@ function fixture(t){
   };
   const host={repo,models,transport};
   const pulse=()=>backgroundTick(host,queue,()=>fx.active,controller.signal);
-  const configure=(extra={})=>device(()=>fx.service.configure({settings:{...settings,...extra},role,grants,key:backgroundKey}));
+  const configure=(extra={})=>device(()=>fx.service.configure({settings:{...settings,...extra},role,grants},false,true));
+  // Seed the original on-disk format with a different device key. No public
+  // request can supply or install an independent credential.
+  async function legacy(tagged=false){
+    await models.device.run([{id,base,protocol,key:backgroundKey}],()=>fx.service.configure({settings,role,grants},false,true));
+    const db=new DatabaseSync(file);
+    try{
+      db.exec(tagged?"UPDATE wake_config SET value=json_set(value,'$.keyMode','independent')":
+        "UPDATE wake_config SET value=json_remove(value,'$.keyMode')");
+    }finally{db.close();}
+    return read();
+  }
   const command=cmd=>assert.equal(wakeTurn(repo,role)?.complete(cmd),true);
   const read=()=>fx.service.configure({role});
   const saved=()=>repo.db.prepare("SELECT payload FROM messages WHERE author='char' ORDER BY ordinal").all().map(r=>JSON.parse(r.payload));
@@ -60,7 +72,7 @@ function fixture(t){
   const list=async(openedAt=start)=> (await app.inject({method:'POST',url:'/api/v1/b2/timed-work',payload:{openedAt,zone:'UTC'}})).json().tasks;
   registerTimedWork(app,{authorize(){}},repo,()=>true);
   t.after(async()=>{await app.close();fx.service.close();repo.close();models.close();rmSync(root,{force:true,recursive:true});});
-  return Object.assign(fx,{reopen,configure,command,read,saved,foreground,pulse,host,list});
+  return Object.assign(fx,{reopen,configure,legacy,command,read,saved,foreground,pulse,host,list});
 }
 
 test('fresh settings leave both protections optional and opting out preserves usage counters',async t=>{
@@ -374,9 +386,9 @@ test('changing another role does not discard an accepted decision for this role'
   assert.equal(f.service.configure({role:'other'}).view.history.length,0);
 });
 
-test('background uses the independent credential, persists a message and cannot replay across restart',async t=>{
+test('background uses the legacy independent credential, persists a message and cannot replay across restart',async t=>{
   const f=fixture(t);
-  const response=await f.configure();
+  const response=await f.legacy();
   assert.equal(response.hasKey,true);
   assert.ok(!JSON.stringify(response).includes(backgroundKey));
   assert.ok(!readFileSync(f.file).includes(backgroundKey));
@@ -420,7 +432,7 @@ test('disabled background, session expiry and a live foreground prevent a new ba
 
 test('changing or revoking the active model cannot redirect the background secret',async t=>{
   const f=fixture(t);
-  await assert.rejects(f.device(()=>f.service.configure({settings,key:primaryKey})),/background_key_required/);
+  await assert.rejects(f.device(()=>f.service.configure({settings,key:primaryKey})),/invalid_request/);
   await f.configure();f.command(plan);
   f.models.revoke(base,3);
   t.mock.timers.tick(60000);await f.pulse();
@@ -759,4 +771,271 @@ test('an interrupted response body is an unknown dispatch outcome',async t=>{
   await f.pulse();await f.pulse();
   assert.match(f.read().view.history[0].detail,/unknown/);
   assert.equal(f.read().usage.requests,1);
+});
+
+test('explicit shared authorization probes the bound model and preserves saved keys on failure',async t=>{
+  const f=fixture(t),attempts=[];
+  let status=200,beforeReply;
+  f.app.setErrorHandler((error,_req,reply)=>reply.code(error.status??500).send({error:error.code}));
+  f.service.register(f.app,{authorize(){}},()=>f.active,undefined,async(url,req)=>{
+    assert.equal(req.beforeSend(),true);
+    attempts.push([url.href,req.headers.Authorization]);
+    beforeReply?.();
+    return status===200?Response.json({choices:[{finish_reason:'stop',message:{content:'OK'}}]}):
+      Response.json({error:{message:primaryKey+backgroundKey}},{status});
+  });
+  f.app.addHook('onRequest',(_req,reply,next)=>{
+    void f.device(()=>new Promise(resolve=>{reply.raw.once('finish',resolve);next();}));
+  });
+  const post=payload=>f.app.inject({method:'POST',url:'/api/v1/b2/wake-v2',payload});
+  await f.legacy(true);
+  assert.equal(f.read().keyMode,'independent');
+  const revision=f.read().revision;
+  assert.equal((await post({revision,settings,key:'unauthorized'})).statusCode,400);
+  assert.equal(attempts.length,0);
+  status=401;
+  const rejected=await post({revision,settings,authorizeKey:'shared'});
+  assert.match(rejected.body,/upstream_authentication_failed/);
+  assert.ok(!rejected.body.includes(primaryKey));
+  assert.equal(f.read().revision,revision);
+  assert.equal(f.read().keyMode,'independent');
+  status=200;
+  const accepted=await post({revision,settings,authorizeKey:'shared'});
+  assert.equal(accepted.statusCode,200,accepted.body);
+  assert.equal(accepted.json().keyMode,'shared');
+  assert.equal(attempts.length,2);
+  assert.deepEqual(attempts[1],[base+'chat/completions','Bearer '+primaryKey]);
+  assert.ok(!accepted.body.includes(primaryKey));
+  assert.ok(!readFileSync(f.file).includes(primaryKey));
+  f.command(plan);t.mock.timers.tick(60000);await f.pulse();
+  assert.equal(f.packets[0].key,'Bearer '+primaryKey);
+  const replaced=await post({revision:accepted.json().revision,settings,authorizeKey:'independent',key:backgroundKey});
+  assert.equal(replaced.statusCode,400);
+  assert.equal(attempts.length,2);
+  assert.equal(f.read().keyMode,'shared');
+  const latest=accepted.json().revision;
+  beforeReply=()=>{f.active=false;};
+  assert.equal((await post({revision:latest,settings,authorizeKey:'shared'})).statusCode,409);
+  assert.equal(f.read().keyMode,'shared');
+  f.active=true;
+  beforeReply=()=>f.models.revoke(base,3);
+  assert.equal((await post({revision:latest,settings,authorizeKey:'shared'})).statusCode,409);
+  assert.equal(f.read().keyMode,'shared');
+  assert.equal(f.read().hasKey,false);
+  assert.equal(f.read().revision,latest);
+  assert.equal((await post({revision:latest,settings:{...settings,background:false},key:''})).json().keyStored,false);
+  assert.equal(f.service.background(),undefined);
+});
+
+test('a background authentication failure is visible and stops repeated dispatch until replacement',async t=>{
+  const f=fixture(t);
+  await f.configure();f.command(plan);
+  f.host.transport=async(_url,request)=>{
+    assert.ok(request.beforeSend());
+    return Response.json({error:{message:backgroundKey}},{status:401});
+  };
+  t.mock.timers.tick(60000);await f.pulse();
+  const state=f.read();
+  assert.equal(state.keyFailure.code,'upstream_authentication_failed');
+  assert.ok(!JSON.stringify(state).includes(backgroundKey));
+  assert.ok(state.view.history.some(item=>item.detail?.includes('upstream_authentication_failed')));
+  assert.equal(f.service.background(),undefined);
+  await f.configure();
+  assert.ok(f.service.background());
+});
+
+test('independent board runs without an anchor, shares a durable retry window and leaves chat untouched',async t=>{
+  const f=fixture(t);
+  f.repo.db.exec("UPDATE messages SET deleted=1 WHERE role_id='a'");
+  await f.configure({zone:'Asia/Shanghai'});
+  await f.pulse();
+  t.mock.timers.tick(20*60000);
+  f.reply={decision:'skip'};
+  await Promise.all([f.pulse(),f.pulse()]);
+  assert.equal(f.packets.length,1);
+  assert.equal(f.repo.life.read().collections['desktop-note'].length,0);
+  assert.equal(f.read().usage.requests,1);
+  f.reopen();
+  await f.pulse();
+  assert.equal(f.packets.length,1);
+  t.mock.timers.tick(2*3600000);
+  f.reply={decision:'send',text:'The blue hour suits your windowsill.'};
+  const due=(await f.list()).find(task=>task.kind==='desktop-note-evaluate');
+  assert.deepEqual(due,{kind:'desktop-note-evaluate',role,day:'2030-06-09'});
+  t.mock.timers.tick(76000);
+  await f.pulse();
+  assert.equal(f.packets.length,2);
+  assert.deepEqual(f.saved(),[]);
+  assert.deepEqual(f.repo.life.read().collections['desktop-note'].map(n=>n.payload.text),[f.reply.text]);
+  assert.equal(f.read().view.pending.length,0);
+  assert.doesNotMatch(JSON.stringify(f.packets),/daily quota|How are you|twice a day/i);
+});
+
+test('independent board discards a revoked response and honors a local writing refusal',async t=>{
+  const f=fixture(t);
+  await f.configure();
+  await f.pulse();
+  t.mock.timers.tick(20*60000);
+  f.repo.db.exec("UPDATE messages SET deleted=1 WHERE role_id='a'");
+  f.beforeResponse=()=>f.authorize(false);
+  await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.equal(f.repo.life.read().collections['desktop-note'].length,0);
+  f.authorize();
+  f.repo.conversations.saveMessages(role,randomUUID(),{action:'append',messages:[{id:'no',
+    profile:{role,author:'user',text:'Do not leave desktop notes.',createdAt:Date.now()}}]});
+  t.mock.timers.tick(2*3600000);
+  await f.pulse();
+  assert.equal(f.packets.length,1);
+});
+
+test('background garden has its own retry clock and writes a verified visit even when the board stays silent',async t=>{
+  const f=fixture(t),{repo}=f;
+  repo.db.exec("UPDATE messages SET deleted=1 WHERE role_id='a'");
+  repo.apps.apply(randomUUID(),{action:'edit',kind:'app',id:'settings',revision:1,value:{toggle0:true,behavior4:true,interval:60}});
+  repo.appGrants(true).allow(role,'garden.read');
+  repo.social.saveRecord(randomUUID(),{domain:'social-settings',role:null,id:'selection',expectedRevision:0,
+    value:{coupleDesktopRoleId:role}});
+  repo.social.saveRecord(randomUUID(),{domain:'couple',role,id:role,expectedRevision:0,
+    value:{acceptedAt:start-86400000,garden:{dream:{enabled:true}}}});
+  await f.configure();
+  f.reply={decision:'skip'};
+  f.beforeResponse=()=>{
+    if(f.packets.at(-1).body.messages[0].content.includes('shared garden board'))
+      f.reply={decision:'send',text:'The pond is wearing the moon tonight.'};
+  };
+  await f.pulse();
+  t.mock.timers.tick(16*60000);
+  await f.pulse();
+  const read=()=>repo.social.read(role,'garden').couples[0].payload.garden.dream;
+  assert.equal(f.packets.length,2);
+  const contexts=f.packets.map(p=>JSON.parse(p.body.messages[1].content));
+  assert.equal(contexts[0].garden,undefined);
+  assert.equal(contexts[1].garden.growthDays,0);
+  assert.doesNotMatch(JSON.stringify(contexts),/How are you/);
+  assert.deepEqual(read().recent,[{at:Date.now(),actions:['note'],note:f.reply.text}]);
+  assert.equal(repo.life.read().collections['desktop-note'].length,0);
+  assert.equal(f.read().usage.requests,2);
+  t.mock.timers.tick(2*3600000);
+  await f.pulse();
+  assert.equal(f.packets.length,3);
+  assert.equal(read().recent.length,1);
+  assert.equal(repo.life.read().collections['desktop-note'].length,1);
+});
+
+test('short foreground visits retain the first deadline and a character can defer a fresh decision across restart',async t=>{
+  const f=fixture(t);
+  t.mock.method(Math,'random',()=>.99);
+  await f.configure();
+  await f.list();
+  t.mock.timers.tick(16*60000);
+  f.reopen();
+  f.reply={decision:'skip',afterMinutes:240};
+  await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.match(JSON.stringify(f.packets[0].body),/afterMinutes/);
+  f.reopen();
+  t.mock.timers.tick(239*60000);
+  await f.pulse();
+  assert.equal(f.packets.length,1);
+  t.mock.timers.tick(60000);
+  f.reply={decision:'send',text:'Late light on a paper boat.'};
+  await f.pulse();
+  assert.equal(f.packets.length,2);
+  assert.equal(f.packets.filter(p=>p.body.messages[0].content.includes('afterMinutes')&&
+    p.body.messages[0].content.includes('on the desktop')).length,2);
+  assert.deepEqual(f.saved(),[]);
+  assert.deepEqual(f.repo.life.read().collections['desktop-note'].map(n=>n.payload.text),[f.reply.text]);
+});
+
+test('a stored board plan belongs to the configured date even when the device is a day behind',async t=>{
+  const f=fixture(t);
+  await f.configure({zone:'Asia/Tokyo'});
+  const plan=(day,minute,revision)=>f.repo.life.fromPage(randomUUID(),[{domain:'desktop-note-plan',id:'plan',
+    role,action:'save',expectedRevision:revision,payload:{day,minute,roleId:role,text:'Two paper cranes.'}}]);
+  const read=async()=> (await f.app.inject({method:'POST',url:'/api/v1/b2/timed-work',
+    payload:{zone:'UTC',openedAt:start,desktopRole:role}})).json().tasks.filter(t=>t.kind==='desktop-note-plan');
+  plan('2030-06-08',23*60+1,0);
+  t.mock.timers.tick(61000);
+  assert.deepEqual(await read(),[]);
+  plan('2030-06-09',8*60+1,1);
+  assert.deepEqual((await read()).map(t=>t.day),['2030-06-09']);
+});
+
+test('a due chat consumes the final request before either independent note',async t=>{
+  const f=fixture(t);
+  await f.configure({dailyRequests:1});
+  f.command({...plan,afterMinutes:16});
+  t.mock.timers.tick(16*60000);
+  await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.equal(f.saved().length,1);
+  assert.equal(f.read().usage.requests,1);
+  assert.equal(f.repo.life.read().collections['desktop-note'].length,0);
+});
+
+test('a natural hit runs before a deferred board decision without consuming or replaying it',async t=>{
+  const f=fixture(t),draw=t.mock.method(Math,'random',()=>.99);
+  await f.configure();
+  t.mock.timers.tick(16*60000);
+  f.reply={decision:'skip',afterMinutes:240};
+  await f.pulse();
+  f.reopen();
+  t.mock.timers.tick(239*60000);
+  await f.pulse();
+  draw.mock.mockImplementation(()=>0);
+  t.mock.timers.tick(60000);
+  const isBoard=p=>p.body.messages[0].content.includes('on the desktop');
+  f.beforeResponse=()=>{f.reply={decision:'send',text:isBoard(f.packets.at(-1))?'A little sunshine.':'Did the parcel arrive?'};};
+  await f.pulse();
+  await f.pulse();
+  assert.deepEqual(f.packets.map(isBoard),[true,false,true]);
+  assert.equal(f.read().view.history.filter(x=>x.kind==='natural').length,1);
+  assert.deepEqual(f.saved().map(m=>m.text),['Did the parcel arrive?']);
+  assert.deepEqual(f.repo.life.read().collections['desktop-note'].map(n=>n.payload.text),['A little sunshine.']);
+});
+
+test('obsolete credentials cannot be submitted or reactivated after disabling a legacy authorization',async t=>{
+  const f=fixture(t);
+  let calls=0;
+  f.app.setErrorHandler((error,_req,reply)=>reply.code(error.status??500).send({error:error.code}));
+  f.service.register(f.app,{authorize(){}},()=>true,undefined,async()=>{
+    calls++;
+    return Response.json({choices:[{finish_reason:'stop',message:{content:'OK'}}]});
+  });
+  // Enter the synthetic device scope at Fastify dispatch, as the gateway does.
+  f.app.addHook('onRequest',(req,reply,next)=>{
+    if(req.headers['x-test-share']!=='yes')return next();
+    void f.device(()=>new Promise(resolve=>{reply.raw.once('finish',resolve);next();}));
+  });
+  const post=body=>f.app.inject({method:'POST',url:'/api/v1/b2/wake-v2',
+    headers:body.authorizeKey==='shared'&&body.key===undefined?{'x-test-share':'yes'}:{},
+    payload:{revision:f.read().revision,settings,...body}});
+  for(const body of [{key:backgroundKey},{key:backgroundKey,authorizeKey:'independent'},{key:backgroundKey,authorizeKey:'shared'}]){
+    const result=await post(body);
+    assert.equal(result.statusCode,400);
+    assert.equal(calls,0);
+    assert.equal(f.read().keyStored,false);
+  }
+  await f.legacy(true);
+  assert.equal(f.read().keyMode,'independent');
+  assert.equal((await post({settings:{...settings,quietStart:'01:00',quietEnd:'02:00'}})).statusCode,200);
+  assert.equal(f.read().keyMode,'independent');
+  assert.equal((await post({settings:{...settings,background:false}})).statusCode,200);
+  assert.equal((await post({})).statusCode,422);
+  assert.equal(f.read().keyStored,true);
+  assert.equal(f.service.background(),undefined);
+  assert.equal(calls,0);
+  assert.equal((await post({settings:{...settings,background:false},key:''})).json().keyStored,false);
+  await f.legacy();
+  assert.equal((await post({settings:{...settings,enabled:false}})).statusCode,200);
+  assert.equal((await post({})).statusCode,422);
+  assert.equal(f.service.background(),undefined);
+  assert.equal(f.read().keyMode,'independent');
+  assert.equal(calls,0);
+  const restarted=await post({authorizeKey:'shared'});
+  assert.equal(restarted.statusCode,200,restarted.body);
+  assert.equal(restarted.json().keyMode,'shared');
+  assert.ok(f.service.background());
+  assert.equal(calls,1);
 });
