@@ -46,9 +46,9 @@
 
 账号版的主动联系结果可附带 [头像下的心声](WAKE_V2.md#头像下的心声) `heart: {first, at}`，与 `message` 同级。旧数据可带 `third`，界面只显示 `first`。发送和沉默均可携带，`at` 为服务端毫秒时间戳。已有 `POST /api/v1/b2/timed-work` 通过 `hearts` 返回获准角色的 `role`、`natural` 和可选的 `heart`，供重新打开页面和后台同步使用。
 
-账号版[自主唤醒接口与版本校验](WAKE_V2.md#接口与存储)使用同源 `POST /api/v1/b2/wake-v2`。自然节律配置和角色授权分别校验版本，关页运行须另行授权。固定间隔单独保存。`POST /api/v1/b2/timed-work` 对走自然节律的 idle 和 sense 任务标记 `autonomous: true`，仅用于前台调度，执行时服务端重新检查角色授权。
+账号版[自主唤醒接口与版本校验](WAKE_V2.md#接口与存储)使用同源 `POST /api/v1/b2/wake-v2`。自然节律配置和角色授权分别校验版本，关页运行须另行授权。首次授权或替换密钥时，随全局设置提交 `authorizeKey: "shared"`，使用当前设备文字模型密钥。禁止传入非空 `key` 或其他授权方式，旧客户端提交这些字段将返回 400，且不会发起模型请求。服务端验证当前模型成功后加密保存，返回 `keyMode`、`keyStored`、`hasKey` 和可选的 `keyFailure`（时间及错误码）。省略两字段保留原配置，关闭关页运行并提交空串 `key` 可撤销。`keyMode` 中的 `independent` 仅标识历史存量。旧授权关闭后须授权共用才能重启，否则返回 422。固定间隔单独保存。`POST /api/v1/b2/timed-work` 对走自然节律的 idle 和 sense 任务标记 `autonomous: true`，仅用于前台调度，执行时服务端重新检查角色授权。
 
-[私聊](../server/src/core/private-chat.ts)的 `board` 允许桌面角色在本轮回复附带一条可选的 `desktopNote`，最多 120 字符。[留言板](../frontend/desktop-notes.js)显示今天的实际条数，不设每日配额。私聊、恢复任务和[账号后台唤醒](../server/src/core/account-jobs.ts)按桌面角色和来源轮次去重。后台可在发送或跳过主动消息时附带留言，不额外调用模型。用户的隐私要求和留言拒绝仍有效，前一轮对其他事情的拒绝不会持续禁止留言。旧版定时草稿保留。
+[私聊](../server/src/core/private-chat.ts)的 `board` 允许桌面角色在本轮回复附带一条可选的 `desktopNote`，最多 120 字符。[留言板](../frontend/desktop-notes.js)显示今天的实际条数。每个角色按配置时区每天最多保存两条桌面留言，成功后冷却六小时。私聊、恢复任务和[账号后台唤醒](../server/src/core/account-jobs.ts)按桌面角色和来源轮次去重。后台可在发送或跳过主动消息时附带留言，不额外调用模型。用户的隐私要求和留言拒绝仍有效，前一轮对其他事情的拒绝不会持续禁止留言。旧版定时草稿保留。
 
 [页面同步](../ai/sqlite-page.js)接收单独新增的留言及同批新增的主动消息，保留原有最近 30 条的存储规则。编辑、撤回或未保存的本地改动仍走原冲突处理。[托管任务](../server/src/core/character-wake.ts)按新对话来源核对发出记录，按请求预算取近期内容，不重放结果未知的请求。
 
@@ -74,7 +74,7 @@
 
 账号页在主动唤醒和感知联系中可传入 `format`。其中 `limit` 是本轮气泡上限，`texting` 表示短讯风格，`media` 列出已启用的语音和图片，可选的 `stickers` 只含编号和名称。首条消息仍在 `message`，后续文字在 `following`。可选的 `media` 指定气泡编号和媒体类型，图片附场景描述。客户端按普通私聊流程先保存文字，再请求和保存媒体。详见[主动消息](WAKE_V2.md#主动消息与私聊设置)。
 
-[到访处理](../server/src/core/dream-garden.ts) 在无资格、角色忙碌、重复请求、回复截断、留言与动作明显不符或结果作废时返回空对象。成功返回 `id`、`role`、`tool`、`day`、`at`、`started`、`actions`、`note`，以及可选的 `task` 和 `seed`。客户端复核角色、对应花盆与存档后用原页面保存通道提交。`PUT /api/v1/business/page` 的 `gardenVisit` 携带本次 `id`，只允许对应角色的一条情侣空间变更。事务再次核对会话、权限、日期、配置和存档版本。只有在消费到访标识前明确返回 `409 business_generation_conflict` 时，客户端才可重读同一存档并在目标未变时以原到访编号重新提交一次。写入结果未知时只查回执。模型请求不会重发。详见[到访和存档](DREAM_GARDEN.md#角色到访)。
+[到访处理](../server/src/core/dream-garden.ts) 在无资格、角色忙碌、重复请求、回复截断、留言与动作明显不符或结果作废时返回空对象。成功返回 `id`、`role`、`tool`、`day`、`at`、`started`、`actions`，以及可选的 `note`、`task` 和 `seed`。客户端复核角色、对应花盆与存档后用原页面保存通道提交。`PUT /api/v1/business/page` 的 `gardenVisit` 携带本次 `id`，只允许对应角色的一条情侣空间变更。事务再次核对会话、权限、日期、配置和存档版本。只有在消费到访标识前明确返回 `409 business_generation_conflict` 时，客户端才可重读同一存档并在目标未变时以原到访编号重新提交一次。写入结果未知时只查回执。模型请求不会重发。详见[到访和存档](DREAM_GARDEN.md#角色到访)。
 
 ### 朋友圈、酒吧和花园上下文
 

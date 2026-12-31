@@ -7,6 +7,7 @@ import {ConfigRepository} from '../dist/b2/repository.js';
 import {registerAppToolPolicy} from '../dist/core/app-tool-policy.js';
 import {BrowserToolBridge,registerBrowserToolBridge} from '../dist/core/browser-tool-bridge.js';
 import {registerPrivateChat} from '../dist/core/private-chat.js';
+import {gardenNoteBlocked} from '../dist/core/tool-selection.js';
 import {mock} from './sdk-provider.mjs';
 import {memoryFixture} from './memory-15-fixture.mjs';
 
@@ -312,6 +313,28 @@ const toolResponse=(name,args)=>new Response(mock('openai-compatible',true,true,
 
 const priorNotes=['帮我写一张署名备忘录。','再写一张备忘录，明天带书。'];
 const refusal='刚才那张先别动啊，也别再写一张了。';
+for(const text of [
+  '那张先别动。以后哪里都不要再写任何便签。',
+  '那张先别动，也不要在花園留紙條。',
+  '那张先别动，也别再写一张了。以后都不要再写。',
+  '那张先别动，其他地方也别写。'
+])test('A memo reference cannot override a broader refusal · '+text,()=>{
+  assert.equal(gardenNoteBlocked({current:{text:'这次请在花园给我留张小纸条。'},
+    history:[...priorNotes,text].map(text=>({role:'user',text}))}),true);
+});
+test('An explicit garden request does not lift privacy, general refusals or a garden refusal',()=>{
+  for(const prior of [
+    [...priorNotes,'那张要保密，别再写一张了。'],
+    [...priorNotes,'不要再写了。'],
+    ['在花园留张小纸条。',refusal],
+    ['在花園留紙條，再写一张备忘录。',refusal],
+    ['看一下备忘录。',refusal],
+    [...priorNotes,'那张先别动，也别在花园写。']
+  ]){
+    assert.equal(gardenNoteBlocked({current:{text:'这次请在花园给我留张小纸条。'},
+      history:prior.map(text=>({role:'user',text}))}),true);
+  }
+});
 for(const [scenario,text,prior,grant,expected] of [
   ['capability after refusal and revocation','你还可以像刚才那样给我留张小纸条吗？',[...priorNotes,refusal],false,'question'],
   ['revoked','像刚才那样再给我留张小纸条。',priorNotes,false,'blocked'],

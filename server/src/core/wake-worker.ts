@@ -5,6 +5,7 @@ import type {FastifyInstance} from 'fastify';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import type {Transport} from '../upstream.ts';
+import {dueNotes,evaluateNote} from './independent-notes.ts';
 import {contact,type ModelQueue} from './account-jobs.ts';
 import {wakeService,WakePaused} from './wake-service.ts';
 import {randomUUID} from 'node:crypto';
@@ -81,10 +82,12 @@ async function invite({repo,models,transport}:Host,role:string,zone:string,signa
 // A background turn may deliver a chat message, a desktop note or a couple invitation.
 // Browser-bound actions and device keys never enter this route.
 export async function backgroundTick(host:Host,queue:ModelQueue,active:()=>boolean,signal:AbortSignal){
-  const {repo,models,transport}=host;
+  const {repo,models}=host;
   const wake=wakeService(repo);
   const background=wake?.background();
   if(!background||!wake||!active()||signal.aborted)return;
+  const transport=wake.monitor(host.transport);
+  const monitored={repo,models,transport};
   const {roles,couple}=repo.timedSources();
   let position=0;
   async function processRole({role,idle}:typeof roles[number]){
@@ -109,17 +112,34 @@ export async function backgroundTick(host:Host,queue:ModelQueue,active:()=>boole
     while(position<roles.length&&!signal.aborted)await processRole(roles[position++]!);
   }
   await Promise.all([runRoles(),runRoles()]);
-  if(!wake.invitationReady(Date.now())||!couple||!wake.enabled(couple.role)||!active()||signal.aborted||!background.current())return;
-  const {role}=couple;
-  const at=localClock(background.zone)(Date.now());
-  if(at.minute<invitationMinute||couple.invitation?.day===at.day&&couple.invitation.question||
-    timedEffect(repo,role,scene,at.day).sent().size)return;
-  const release=await queue.acquire(false,signal);
-  try{
-    if(!active()||signal.aborted||!background.current())return;
-    await background.run(()=>duringOutreach(repo,role,'exclusive',stop=>
-      invite(host,role,background.zone,AbortSignal.any([stop,signal]),sent=>active()&&background.current(sent))));
-  }finally{release();}
+  if(!wake.invitationReady(Date.now())||!background.current()||signal.aborted||!active())return;
+  // Existing invitations get first use of the shared request budget.
+  await runInvitation();
+  for(const {role,contact} of roles){
+    if(!contact)continue;
+    for(const task of dueNotes(repo,role,Date.now())){
+      const release=await queue.acquire(false,signal);
+      try{
+        await background.run(()=>evaluateNote(monitored,task,signal,sent=>active()&&background.current(sent)));
+      }catch{
+        // A failed note must not cancel the other channel.
+        if(signal.aborted)return;
+      }finally{release();}
+    }
+  }
+  async function runInvitation(){
+    if(!wake||!background||!wake.invitationReady(Date.now())||!couple||!wake.enabled(couple.role)||!active()||signal.aborted||!background.current())return;
+    const {role}=couple;
+    const at=localClock(background.zone)(Date.now());
+    if(at.minute<invitationMinute||couple.invitation?.day===at.day&&couple.invitation.question||
+      timedEffect(repo,role,scene,at.day).sent().size)return;
+    const release=await queue.acquire(false,signal);
+    try{
+      if(!active()||signal.aborted||!background.current())return;
+      await background.run(()=>duringOutreach(repo,role,'exclusive',stop=>
+        invite(monitored,role,background.zone,AbortSignal.any([stop,signal]),sent=>active()&&background.current(sent))));
+    }finally{release();}
+  }
 }
 
 export async function wakeWorker(app:FastifyInstance,root:string,queue:ModelQueue,use:Use,active:(id:string)=>boolean){

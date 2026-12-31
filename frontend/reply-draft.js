@@ -103,14 +103,15 @@ function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQ
       for(const target of targets)clearMessageAudio(target);
       for(const target of withdrawing)clearWithdrawnMedia(target);
     }
-    const canRetry=!job.attempted?.size&&!job.actions?.length&&
-      Object.entries(result.reply).every(([key,value])=>key==='bubbles'||key==='desktopNote'||
-        key==='reaction'&&!value||key==='insights'&&stagedInsights===oldInsights);
+    // Ordinary page conflicts retain the existing bubble-only retry policy.
+    // A verified board arrival can also preserve this turn's local data changes.
+    const localReply=Object.keys(result.reply).every(key=>['bubbles','desktopNote','reaction','insights'].includes(key));
+    const canRetry=localReply&&!job.actions?.length&&!result.reply.reaction&&stagedInsights===oldInsights;
     const privateReply=accountMode&&job.session&&job.sourceVersion&&message.id&&!targets.length&&!withdrawing.length&&
       !delivery&&!job.attempted?.size&&!job.actions?.some(row=>row.tool!=='react_to_message')&&replies.length?
       {char,message,replies,turnId,attemptId,board:!!undoNote,sourceVersion:job.sourceVersion,
-        signal:controller.signal,session:job.session,canRetry,oldInsights,oldReaction,stagedInsights,stagedReaction}:undefined;
+        signal:controller.signal,session:job.session,canRetry,localReply,oldInsights,oldReaction,stagedInsights,stagedReaction}:undefined;
     return {replies,mediaMessage,temporary,rollback,confirm,notify,
-      save:onSaveError=>delivery||privateReply?saveState({delivery,privateReply,onSaveError}):save(undefined,onSaveError)};
+      save:onSaveError=>delivery||privateReply||accountMode&&undoNote?saveState({delivery,privateReply,undoNote,onSaveError}):save(undefined,onSaveError)};
   };
 }

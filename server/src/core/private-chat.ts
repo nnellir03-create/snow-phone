@@ -16,6 +16,7 @@ import {timeReader} from './time-tool.ts';
 import {GenerationRun} from './app-tool-usage.ts';
 import {billRole,billSource,type BillTask} from './token-bill.ts';
 import {playback,writeTool} from './local-write.ts';
+import {repeatedNote} from '../business/note-window.ts';
 import {AgentTask,recallName,calendarTask,gardenReads,type TaskPilot} from './agent-task.ts';
 import {AgentGate,AgentBudget,type AgentLimits} from './agent-resources.ts';
 import {roleEvents,type AppChange} from './agent-runtime.ts';
@@ -31,7 +32,7 @@ import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact}
 import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenTask,
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
 import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,scopedObject,
-  boardPrivacyBoundary,directAppPackages,discoveryReads,domain,firstReads,gardenLook,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,profilePrivacyBoundary,
+  boardPrivacyBoundary,directAppPackages,discoveryReads,domain,firstReads,gardenLook,gardenNoteBlocked,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,profilePrivacyBoundary,
   priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,orderMandate,paymentTarget,selectPrivateTools,spendsFunds} from './tool-selection.ts';
 import {dreamSpecies,seedNames} from './couple-reading-tools.ts';
 import {dreamGardenChatV1,appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
@@ -391,22 +392,22 @@ async function resolvePrivateTools(calls:readonly ToolCall[],options:{
 type PrivateTool=Parameters<typeof runToolTurns>[1][number];
 type Personal=z.infer<typeof personal>;
 type OfferOptions={
-  options?:Personal;last?:string;changedApps?:readonly AppChange[];
+  options?:Personal;gardenNotes?:boolean;last?:string;changedApps?:readonly AppChange[];
   fixed:boolean;flexible:boolean;library:boolean;game:boolean;listening?:Personal['music'];
   priceRoutes?:readonly string[];directory?:readonly string[];discovery:boolean;musicAllowed:()=>boolean;musicComment:boolean;social:boolean;
 };
 
 // Only project a granted tool onto this plant's available tasks. Never broaden its validator.
-function gardenOffer(bound:PrivateTool,tasks:readonly string[]):PrivateTool{
+function gardenOffer(bound:PrivateTool,tasks:readonly string[],notes=true):PrivateTool{
   const inputSchema=structuredClone(bound.inputSchema);
   const properties=inputSchema.properties as Record<string,unknown>;
   properties.task={type:'string',enum:tasks,description:'Choose one currently available task for this plant.'};
   delete properties.generateNote;
-  if(bound.name==='manage_shared_garden'&&!tasks.includes('leave_note'))delete properties.message;
+  if(!notes||bound.name==='manage_shared_garden'&&!tasks.includes('leave_note'))delete properties.message;
   return {...bound,inputSchema,validateArguments(value){
     if(!bound.validateArguments(value))return false;
     const args=value as Record<string,unknown>;
-    return !Object.hasOwn(args,'generateNote')&&tasks.includes(String(args.task));
+    return !Object.hasOwn(args,'generateNote')&&(notes||!Object.hasOwn(args,'message'))&&tasks.includes(String(args.task));
   }};
 }
 
@@ -444,7 +445,7 @@ function privateOffers(granted:PrivateTool[],eligible:PrivateTool[],input:z.infe
       if(!bound)continue;
       reads=reads.filter(t=>t.name!==name);
       const tasks=name==='manage_shared_garden'?options?.garden:options?.care&&[options.care];
-      if(tasks)reads.push(gardenOffer(bound,tasks));
+      if(tasks)reads.push(gardenOffer(bound,tasks,config.gardenNotes));
     }
     if(options?.catalog){
       const allowed=options.catalog.tools.filter(name=>name!=='place_takeout_order'||canOfferTakeout(input));
@@ -909,7 +910,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const personal=regularChat&&!draftOnly;
     const noteIntent=personal?privateNoteIntent(body.input.current.text,chatContext?.history??body.input.history):undefined;
     let options=personal?body.personal:undefined;
-    if(noteIntent&&options?.garden?.includes('leave_note')){
+    const gardenWindow=origin&&accountRepo&&(options?.garden||options?.care)&&accountRepo.gardenAccess(origin.role)?
+      accountRepo.life.noteWindow(origin.role,'garden'):undefined;
+    const gardenNotes=!noteIntent&&gardenWindow?.available!==false&&!gardenNoteBlocked(policyInput);
+    if(!gardenNotes&&options?.garden?.includes('leave_note')){
       const garden=options.garden.filter(task=>task!=='leave_note');
       options={...options,garden:garden.length?garden:undefined};
     }
@@ -1248,7 +1252,10 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           }
         }
       }
-      const board=!!(body.board&&origin&&chatContext&&regularChat&&!restricted&&!repeat&&!draftOnly&&!boardPrivacyBoundary(body.input.current.text)&&
+      const boardWindow=()=>body.board&&origin&&accountRepo?
+        accountRepo.gardenVisitor(origin.role,true)?accountRepo.life.noteWindow(origin.role,'desktop'):{available:false,recent:[]}:undefined;
+      const desktop=boardWindow();
+      const board=!!(body.board&&desktop?.available!==false&&origin&&chatContext&&regularChat&&!restricted&&!repeat&&!draftOnly&&!boardPrivacyBoundary(body.input.current.text)&&
         !policyInput.history.some(m=>m.role==='user'&&boardPrivacyBoundary(m.text)));
       const guidance=(work?.recovery&&origin&&singlePass?agentRecoveryV1(work.recovery):'')+(board?desktopChatNoteV1:'')+(body.chatImages?chatPicturesV1+[...(avatar?['profile avatar']:[]),...body.chatImages.map(i=>i.kind)].join(', ')+'.':'');
       if(guidance){
@@ -1256,6 +1263,16 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const cost=estimateText(guidance);
         if(cost>memoryRoom(built))return fail(422,'context_budget_exceeded');
         system.content+=guidance;built.tokens.system+=cost;
+      }
+      const gardenReference=gardenNotes&&gardenWindow?.recent.length&&mcp&&!restricted&&!repeat&&
+        (allows('manage_shared_garden')||allows('tend_shared_plant'));
+      if(board&&desktop?.recent.length||gardenReference){
+        const content=JSON.stringify({...board&&{recentDesktopNotes:desktop?.recent},...gardenReference&&{recentGardenNotes:gardenWindow?.recent}});
+        const size=estimateText(content);
+        if(size<=memoryRoom(built)){
+          built.messages.splice(-built.currentCount,0,{role:'user',content});
+          built.tokens.app+=size;
+        }
       }
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;
       if(repository.bill){
@@ -1320,7 +1337,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const directApp=!!(ordinary&&!priceOnly&&(useSnapshot&&(toolTurn||callAvailable||selections.length)||!work&&toolTurn));
         const routes=singlePass?hints:directApp?directAppPackages(policyInput):[];
         const catalogData:Pick<NonNullable<typeof catalog>,'products'|'meals'>&{currentPrices?:Record<string,number>}={};
-        const {reads,changes,prices}=priceOnly?{reads:[],changes:[],prices:undefined}:privateOffers(scopedReads,eligible,policyInput,{
+        const {reads,changes,prices}=priceOnly?{reads:[],changes:[],prices:undefined}:privateOffers(scopedReads,eligible,policyInput,{gardenNotes,
           options,priceRoutes:useSnapshot&&mcp?routes:undefined,last:toolTurn?.lastTool,
           directory:singlePass&&privateOwner&&flexible&&discovery?routes:undefined,
           changedApps:strict||draftOnly?undefined:[...work?.changes??[],...body.changedApps??[]],
@@ -1682,10 +1699,12 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(bar&&lastVisible&&(bar.event||parsed.amberAction==='invite'&&canOfferAmber&&!parsed.gameInvite&&!parsed.toysInvite&&!song)){
           commitBar=()=>commitAmber(bar,parsed.amberAction,canOfferAmber,barSession?bubbles:undefined);
         }
+        const latestBoard=board?boardWindow():undefined;
         result={...result,avatarSession:approvedAvatar?sessionBinding(owner):undefined,
           ...(built.musicIncluded&&{musicJudgmentCalls:calls>0?1:0}),
           reply:{bubbles,reaction:approvedReaction,...(chatActions&&{chatActions}),
-            ...(board&&lastVisible&&typeof parsed.desktopNote==='string'&&parsed.desktopNote.trim()&&parsed.desktopNote.length<=120&&{desktopNote:parsed.desktopNote.trim()}),
+            ...(board&&lastVisible&&typeof parsed.desktopNote==='string'&&parsed.desktopNote.trim()&&parsed.desktopNote.length<=120&&
+              latestBoard?.available!==false&&!repeatedNote(parsed.desktopNote,latestBoard?.recent??[])&&{desktopNote:parsed.desktopNote.trim()}),
             ...(stickerName&&{sticker:{index:parsed.stickerIndex,name:stickerName}}),
             ...(firstVisible&&inviteCall&&!blockedTool&&!commitBar&&!parsed.toysInvite&&!parsed.gameInvite?{voiceCall:true}:{}),
             ...(lastVisible&&game&&{gameInvite:trailInvitation.safeParse(parsed.gameInvite).data}),

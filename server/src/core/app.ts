@@ -35,7 +35,8 @@ import type {IncomingMessage, ServerResponse} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {registerActivity} from './activity.ts';
-import {fail,ServiceError} from '../contracts.ts';
+import {evaluateNote,noteRequest} from './independent-notes.ts';
+import {fail,parse,ServiceError} from '../contracts.ts';
 import {registerAccountHistory} from '../business/conversation-routes.ts';
 import {registerPageRoutes} from '../business/page-routes.ts';
 import type {openAuthority} from '../business/authority.ts';
@@ -340,8 +341,18 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     const visits=accountTools&&accountClaim?gardenVisits(authority.repo,options.repository,chat.transport):undefined;
     if(accountTools&&accountClaim&&visits){
       const autonomous=wakeService(authority.repo)??new WakeService(authority.repo,options.repository);
-      autonomous.register(app,access,accountActive,(req,role)=>!!sense?.outreach(req,role));
+      autonomous.register(app,access,accountActive,(req,role)=>!!sense?.outreach(req,role),chat.transport);
       registerTimedWork(app,access,authority.repo,accountActive,sense);
+      app.post('/api/v1/b2/note-evaluate',{bodyLimit:2048},async(req,reply)=>{
+        access.authorize(req);
+        if(!accountActive(req))return fail(401,'session_required');
+        const task=parse(noteRequest,req.body);
+        const stop=new AbortController();
+        reply.raw.once('close',()=>stop.abort());
+        await evaluateNote({repo:authority.repo,models:options.repository,transport:chat.transport},task,
+          stop.signal,()=>accountActive(req)&&!reply.raw.destroyed);
+        return {pageHead:authority.repo.pageHead()};
+      });
       app.post('/api/v1/b2/garden-care',{bodyLimit:1024},async req=>{
         access.authorize(req);
         if(!accountActive(req))return fail(401,'session_required');

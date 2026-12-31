@@ -194,10 +194,13 @@ for(const [protocol,mode] of [
   await load();
 
 
-  const dates=await page.evaluate(async idle=>{
+  // Keep model grants on the real clock. Seed only the note and its ledger a day earlier.
+  const sampleAt=Date.now()-(mode==='desktop'?86400000:0);
+  const noteClock=mode==='desktop'?t.mock.method(authority.repo.life,'noteNow',()=>sampleAt):undefined;
+  const dates=await page.evaluate(async ({idle,sampleAt})=>{
     const {flow}=globalThis;
     flow.state.settings.behavior4=true;
-    flow.state.desktopNotes=[{roleId:'a',author:'synthetic',text:'sample',createdAt:Date.now()}];
+    flow.state.desktopNotes=[{roleId:'a',author:'synthetic',text:'sample',createdAt:sampleAt}];
     flow.state.roles.push({id:'a',name:'synthetic',permissions:{0:idle,11:!idle,12:true}},{id:'b',name:'other',permissions:{11:true,12:true}});
     const dates=[];
     let toWithdraw;
@@ -222,18 +225,25 @@ for(const [protocol,mode] of [
     const owner=globalThis.document.querySelector('meta[name=snow-account]').content;
     globalThis.localStorage.setItem('snow.device.v1.'+owner+'.text',JSON.stringify({active:['mock'],mock:{}}));
     return dates;
-  },idle);
+  },{idle,sampleAt});
   const [today,day,old,other,revoked,eligible]=dates;
   if(mode==='desktop'){
-    await page.evaluate(()=>globalThis.flow.plan(Date.now()));
+    await page.evaluate(at=>globalThis.flow.plan(at),sampleAt);
     assert.equal(packets.length,0);
     assert.deepEqual(repository.bill.list(),[]);
-    const notes=await page.evaluate(async()=>{
+    await page.evaluate(async()=>{
       const {flow}=globalThis;
       flow.state.desktopNotes=[];
       Object.assign(flow.state.roles[0],{bs:'night shift at a remote observatory'+'星'.repeat(16001)+'dawn shift ends',prompt:'A'.repeat(4050)+'always address as Nebula'});
       delete flow.state.desktopNotePlan;
       if(!await flow.saveFixture())throw Error('fixture failed');
+    });
+    // Removing the sample cannot reset the cooldown. Exercise a genuinely empty day.
+    assert.equal(authority.repo.life.noteWindow('a','desktop',timezoneId).available,false);
+    noteClock.mock.restore();
+    assert.equal(authority.repo.life.noteWindow('a','desktop',timezoneId).available,true);
+    const notes=await page.evaluate(async()=>{
+      const {flow}=globalThis;
       await flow.plan(Date.now());
       await flow.plan(Date.now());
       return flow.state.desktopNotes.map(note=>note.text);

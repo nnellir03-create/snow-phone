@@ -1,3 +1,4 @@
+import {repeatedNote} from '../business/note-window.ts';
 import {boardPrivacyBoundary,notePrivacyBoundary} from './tool-selection.ts';
 import {roleEvents,sendContact,skipContact} from './agent-runtime.ts';
 import {messageParts,contactBubbles} from '../business/chat-context.ts';
@@ -356,6 +357,8 @@ export class CharacterWake{
       if(this.stop.signal.aborted||!settings(db).enabled||selected()!==role||gate.grant(role,'idle')!==grant||
         date(host.now()).schedule!==day)return;
       const plan=record('desktop-note-plan','plan');
+      const window=repo.life.noteWindow(role,'desktop',host.zone,host.now());
+      if(!window.available)return;
       const row=repo.get('char',role);
       if(!row)return;
       const profile=JSON.parse(row.payload);
@@ -376,7 +379,7 @@ export class CharacterWake{
       const latest=rows.find(m=>m.author==='user'),source=latest?.source;
       if(!source||rows.some(m=>m.author==='user'&&boardPrivacyBoundary(m.text)))return;
       const history=rows.reverse().map(({author,text})=>({author,text}));
-      const payload={day,...wakeContext(db,role,profile,prefs.language,history),
+      const payload={day,...wakeContext(db,role,profile,prefs.language,history),...window.recent.length&&{recentDesktopNotes:window.recent},
         history:rows.flatMap(m=>contactBubbles(m.author,m.parts??[m.text]))};
       const fitted=outreachContext(payload,'idle');
       if(!fitted?.payload.history?.some(m=>(m as {author:string}).author==='user'))return;
@@ -420,7 +423,7 @@ export class CharacterWake{
     if(!checked.success||checked.data.decision!=='send')return;
     const note=checked.data.text.slice(0,120);
     repo.transaction(()=>{
-      if(!valid())return;
+      if(!valid()||repeatedNote(note,repo.life.noteWindow(role,'desktop',host.zone,host.now()).recent))return;
       repo.life.mutate(randomUUID(),[{domain:'desktop-note',id:randomUUID(),role,expectedRevision:0,action:'save',
         payload:{roleId:role,author:initial.profile.name||'Char',text:note,createdAt:host.now()}}]);
     });

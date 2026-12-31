@@ -32,7 +32,7 @@ export function clearInteractions(db:DatabaseSync,role:string,requests:Set<strin
     run(`DELETE FROM wallet_ledger WHERE json_extract(payload,'$.orderId') IN (SELECT id FROM orders WHERE role_id=?)
       OR id IN (SELECT domain||':'||id FROM orders WHERE role_id=?)`,role,role);
     for(const table of [...memoryTables,'chat_entries','memory_links','call_sessions','account_message_origins','messages','account_history_messages','role_diaries','role_schedules',
-      'calendar_events','desktop_notes','app_records','shared_playlists','orders','wallets']){
+      'calendar_events','desktop_notes','note_success','app_records','shared_playlists','orders','wallets']){
       if(exists(table))run('DELETE FROM '+table+' WHERE role_id=?',role);
     }
     for(const table of ['role_game_matches','amber_sessions','amber_events','amber_operations','amber_state']){

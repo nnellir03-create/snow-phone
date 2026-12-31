@@ -26,10 +26,16 @@ for(const [fixed,split] of [[true,false],[false,false],[false,true]])test('accou
       await rm(root,{recursive:true,force:true,maxRetries:4});
     }
   });
-  const packets=[],note='Check how the rehearsal went.',reply='See you in a minute.',follow='How was rehearsal?';
+  const secret='fixture-synthetic-text-key';
+  const probes=[],packets=[],note='Check how the rehearsal went.',reply='See you in a minute.',follow='How was rehearsal?';
   const transport=async(_url,request)=>{
     assert.equal(request.beforeSend(),true);
     const packet=JSON.parse(request.body.toString());
+    assert.equal(request.headers.Authorization,'Bearer '+secret);
+    if(packet.messages?.length===1&&packet.messages[0].content==='Reply with OK.'){
+      probes.push(packet.messages);
+      return Response.json({choices:[{finish_reason:'stop',message:{content:'OK'}}]});
+    }
     packets.push(packet);
     if(packet.stream){
       const args={reply:[reply],wakeControl:{action:'schedule',afterMinutes:1,note}};
@@ -43,7 +49,7 @@ for(const [fixed,split] of [[true,false],[false,false],[false,true]])test('accou
     settings:{toggle0:fixed,interval:1440,behavior4:true,replies2:split,maxReplies:2},messages:[]},options=>{
     const models=options.repository,base='https://provider.example/v1/';
     models.approve(base,0);
-    models.activate(models.save({base,key:'synthetic',label:'Offline',model:'Test',protocol,parameters:{}},1),2);
+    models.activate(models.save({base,key:secret,label:'Offline',model:'Test',protocol,parameters:{}},1),2);
     return createCore({...options,chat:{...options.chat,transport}});
   });
   app=target.app;
@@ -126,24 +132,34 @@ for(const [fixed,split] of [[true,false],[false,false],[false,true]])test('accou
   assert.equal(packets.length,2);
 
   // No background worker is running in this isolated core. The control and storage
-  // path still uses the real server, including binding the independent key.
+  // path still uses the real server, including authorization of the active text credential.
   await page.reload();
   await openSettings();
-  const key=q('.wake-page [name=key]'),secret='fixture-synthetic-background';
-  await key.fill(secret);
-  await grant(['background']);
+  const key=q('.wake-page [name=key], .wake-page [name=keyMode]');
+  assert.equal(await key.count(),0);
+  assert.equal(await q('.wake-page [name=authorizeKey]').isChecked(),false);
+  const authorized=page.waitForRequest(r=>r.url().endsWith('/wake-v2')&&r.postDataJSON()?.authorizeKey);
+  await grant(['background','authorizeKey']);
+  assert.deepEqual(probes,[[{role:'user',content:'Reply with OK.'}]]);
+  const posted=(await authorized).postDataJSON();
+  assert.equal(posted.authorizeKey,'shared');
+  assert.ok(!('key' in posted));
+  assert.equal(status().keyMode,'shared');
   assert.equal(status().hasKey,true);
   assert.equal(status().settings.background,true);
-  assert.equal(await key.inputValue(),'');
+  assert.equal(await key.count(),0);
   await page.reload();
   await openSettings();
-  assert.equal(await key.inputValue(),'');
+  assert.equal(await key.count(),0);
   assert.equal((await page.content()).includes(secret),false);
   assert.equal(JSON.stringify(await context.storageState({indexedDB:true})).includes(secret),false);
   await q('.wake-page [name=background]').uncheck();
+  const revoked=page.waitForRequest(r=>r.url().endsWith('/wake-v2')&&r.postDataJSON()?.key==='');
   await grant(['removeKey']);
+  assert.ok(!('authorizeKey' in (await revoked).postDataJSON()));
   assert.equal(status().settings.background,false);
   assert.equal(status().keyStored,false);
+  assert.equal(probes.length,1);
   assert.deepEqual(repo.watermark(),saved);
   assert.deepEqual(sent,['private-chat','account-wake']);
   assert.equal(packets.length,2);
@@ -151,7 +167,7 @@ for(const [fixed,split] of [[true,false],[false,false],[false,true]])test('accou
 
 test('closing the last real page allows one background wake, shown once when chat reopens',async t=>{
   const now=Date.parse('2026-06-06T03:00:00Z'),base='https://local-model.example/v1/',protocol='openai-compatible';
-  const foreground='fixture-only-foreground',background='fixture-only-background';
+  const foreground='fixture-only-foreground';
   const note='Check on the seedlings.',text='How are the new seedlings doing?';
   const root=await mkdtemp(join(tmpdir(),'wake-closed-page-'));
   t.mock.timers.enable({apis:['Date'],now});
@@ -170,7 +186,7 @@ test('closing the last real page allows one background wake, shown once when cha
   models.activate(id,2);
   const transport=async(_url,request)=>{
     assert.equal(request.beforeSend(),true);
-    packets.push({independent:request.headers.Authorization==='Bearer '+background,
+    packets.push({shared:request.headers.Authorization==='Bearer '+foreground,
       containsNote:request.body.toString().includes(note)});
     return new Response(mock(protocol,false,false,false,{text:JSON.stringify({decision:'send',text,heart:{first:'I feel hopeful.',third:'He smiles.'}})}),
       {headers:{'content-type':'application/json'}});
@@ -185,9 +201,9 @@ test('closing the last real page allows one background wake, shown once when cha
   const rows=()=>repo.conversations.list('a',10).items.map(m=>m.profile);
   repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:anchor,
     profile:{role:'a',author:'user',id:anchor,text:'I planted seeds.',turnId:randomUUID(),createdAt:now}}]});
-  models.device.run([{id,base,protocol,key:foreground}],()=>wake.configure({role:'a',key:background,
+  await models.device.run([{id,base,protocol,key:foreground}],()=>wake.configure({role:'a',
     settings:{enabled:true,background:true,dailyRequests:2,dailyTokens:100000,quietStart:'',quietEnd:'',zone:'Asia/Hong_Kong'},
-    grants:{enabled:true,rhythm:true,plan:true}}));
+    grants:{enabled:true,rhythm:true,plan:true}},false,true));
   assert.equal(wake.turn('a').complete({action:'mode',mode:'silent',minutes:120,reason:'No natural wakes'}),true);
   assert.equal(wake.turn('a').complete({action:'schedule',afterMinutes:1,note}),true);
   const queue=new ModelQueue(),signal=new AbortController().signal;
@@ -224,7 +240,7 @@ test('closing the last real page allows one background wake, shown once when cha
   t.mock.timers.tick(15000);
   await pulse();
   await pulse();
-  assert.deepEqual(packets,[{independent:true,containsNote:true}]);
+  assert.deepEqual(packets,[{shared:true,containsNote:true}]);
   assert.deepEqual(rows().map(m=>m.text),['I planted seeds.',text]);
   assert.equal(rows().at(-1).kind,'proactive');
   const saved=repo.watermark();

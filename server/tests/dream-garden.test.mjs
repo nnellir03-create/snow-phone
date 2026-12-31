@@ -6,7 +6,7 @@ import {runInNewContext} from 'node:vm';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {accountAgents} from '../dist/core/agent-runtime.js';
-import {gardenVisits,planGardenVisit} from '../dist/core/dream-garden.js';
+import {gardenVisits,planGardenVisit,independentGarden} from '../dist/core/dream-garden.js';
 import {dreamSpecies} from '../dist/core/couple-reading-tools.js';
 import {consistentResult} from '../dist/core/app-tool-policy.js';
 import {outreachApps} from '../dist/core/outreach-apps.js';
@@ -57,6 +57,51 @@ function fixture(t,{protocol='openai-compatible',response=text,finish,parameters
   const request=(page=api.issue(),role='a',signal=new AbortController().signal)=>api.visit({page,role,zone},()=>true,signal);
   return {repo,grants,settings,desktop,setRole,api,request,packets};
 }
+
+test('a silent visit still tends the plant, without consuming the independent garden note',async t=>{
+  const {repo,request,packets,grants}=fixture(t,{draw:()=>0});
+  repo.naturalWake=()=>true;
+  const result=await request();
+  assert.deepEqual(result.actions,['care']);
+  assert.equal(result.note,undefined);
+  assert.equal(packets.length,0);
+  const draft=structuredClone({dream:saved});
+  assert.equal(plants.visit(draft,result,day),true);
+  assert.equal(draft.dream.recent,undefined);
+  assert.ok(draft.dream.active.days[0].char);
+  repo.social.saveRecord(randomUUID(),{domain:'couple',id:'a',role:'a',expectedRevision:1,value:{garden:draft}});
+  const source=independentGarden(repo,'a',zone,now);
+  assert.equal(source.context.plant,'blush rose');
+  assert.equal(source.context.characterCareToday,'water');
+  assert.equal(source.save(text),true);
+  assert.equal(source.save('Another note.'),false);
+  assert.equal(independentGarden(repo,'a',zone,now),undefined);
+  const garden=repo.social.read('a','garden').couples[0].payload.garden;
+  assert.equal(garden.dream.recent[0].note,text);
+  assert.equal(garden.dream.active.notes[0].note,text);
+  assert.deepEqual(garden.dream.active.days,structuredClone(draft.dream.active.days));
+  t.mock.timers.tick(86400000);
+  const next=independentGarden(repo,'a',zone,Date.now());
+  assert.equal(next.save(text),false);
+  grants.remove('a','garden.read');
+  assert.equal(next.save('A new morning.'),false);
+});
+
+test('independent notes leave jellyfish invitations and seed gifts usable without extra prose',async t=>{
+  const draws=[0,1,4,3,13,0];
+  const {repo,request,packets}=fixture(t,{draw:()=>draws.shift()});
+  repo.naturalWake=()=>true;
+  const result=await request();
+  assert.ok(result.actions.includes('invite'));
+  assert.ok(result.actions.includes('seed'));
+  assert.equal(result.note,undefined);
+  assert.equal(packets.length,0);
+  const draft=structuredClone({dream:saved});
+  assert.equal(plants.visit(draft,result,day),true);
+  assert.equal(draft.dream.invite.at,now);
+  assert.equal(draft.dream.gift,'camellia');
+  assert.equal(draft.dream.recent,undefined);
+});
 
 test('garden permission alone supports care with a dormant old pot and all wake controls off',async t=>{
   const {settings,setRole,request,packets,grants}=fixture(t,{garden:{active:{species:'lemon'},dream:saved},draw:()=>0});

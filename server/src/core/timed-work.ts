@@ -4,6 +4,9 @@ import {fail,parse} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {SenseAccess} from './sense.ts';
+import {repeatedNote} from '../business/note-window.ts';
+import {boardPrivacyBoundary} from './tool-selection.ts';
+import {dueNotes} from './independent-notes.ts';
 import {idleSlot} from './account-jobs.ts';
 import {wakeService} from './wake-service.ts';
 import {invitationMinute,timedEffect} from './agent-runtime.ts';
@@ -12,7 +15,7 @@ import {localClock,type DailyKind} from './daily-input.ts';
 const at=z.int().positive().max(8640000000000000);
 const request=z.strictObject({openedAt:at,zone:z.string().min(1).max(80),
   desktopRole:z.string().min(1).max(256).optional(),lastHabitActivity:at.optional()});
-type Kind=DailyKind|'idle'|'sense'|'habit-wake-up'|'desktop-note-plan'|'together-invite-generate';
+type Kind='desktop-note-evaluate'|'garden-note-evaluate'|DailyKind|'idle'|'sense'|'habit-wake-up'|'desktop-note-plan'|'together-invite-generate';
 
 // A page can ask again after sleep or a missed timer. Listing never claims work.
 // Each execution path checks the saved source, grants and clock again at dispatch.
@@ -28,19 +31,20 @@ export function registerTimedWork(app:FastifyInstance,access:LocalAccess,repo:Pr
     const {day,minute,diary}=clock(now),opening=clock(openedAt);
     const tasks:{kind:Kind;role:string;day:string;habitAt?:number;autonomous?:boolean}[]=[];
     if(openedAt>now)return {now,day,minute,tasks};
-    const {roles,plan,notes,couple,interval}=repo.timedSources();
+    const {roles,plan,couple,interval}=repo.timedSources();
     const wake=wakeService(repo);
     wake?.observePage(now,openedAt);
     const later=day>opening.day;
-    const crossed=(at:number)=>minute>=at&&(later||opening.day===day&&opening.minute<at);
+    const planClock=localClock(wake?.noteZone(zone)??zone),planned=planClock(now),started=planClock(openedAt);
+    const crossed=(at:number)=>planned.minute>=at&&(planned.day>started.day||
+      started.day===planned.day&&started.minute<at);
     const unsent=(role:string,kind:Kind,source:string|number)=>!timedEffect(repo,role,kind,source).sent().has('send');
-    if(desktopRole&&roles.some(r=>r.role===desktopRole)&&
-       !notes.some(({at})=>typeof at==='number'&&at>0&&at<=8640000000000000&&clock(at).day===day)){
-      const kind='desktop-note-plan';
-      if(plan?.day===day){
-        if(plan.ready&&typeof plan.minute==='number'&&crossed(plan.minute)&&roles.some(r=>r.role===plan.role))
-          tasks.push({role:String(plan.role),kind,day});
-      }
+    if(desktopRole&&plan?.role===desktopRole&&plan.day===planned.day&&typeof plan.text==='string'&&plan.text.trim()&&
+      typeof plan.minute==='number'&&crossed(plan.minute)&&!wake?.senseQuiet()){
+      const visitor=repo.gardenVisitor(desktopRole,true);
+      const window=repo.life.noteWindow(desktopRole,'desktop',zone,now);
+      if(visitor?.allowed&&!visitor.history.some(boardPrivacyBoundary)&&window.available&&!repeatedNote(plan.text,window.recent))
+        tasks.push({role:desktopRole,kind:'desktop-note-plan',day:planned.day});
     }
     if(couple&&minute>=invitationMinute&&roles.some(r=>r.role===couple.role&&r.invitationAllowed)){
       const {invitation,role}=couple,kind='together-invite-generate';
@@ -48,6 +52,7 @@ export function registerTimedWork(app:FastifyInstance,access:LocalAccess,repo:Pr
          &&unsent(role,kind,day))tasks.push({role,kind,day});
     }
     for(const {role,contact,idle,sense:granted} of roles){
+      if(contact)tasks.push(...dueNotes(repo,role,now));
       if(contact&&role===desktopRole&&now-(lastHabitActivity??openedAt)>=interval){
         const habit=repo.habitCandidate(role,undefined,now,openedAt);
         if(habit&&unsent(role,'habit-wake-up',habit.stamp))tasks.push({kind:'habit-wake-up',role,day,habitAt:habit.stamp});

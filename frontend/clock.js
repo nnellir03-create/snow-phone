@@ -60,7 +60,7 @@ function createPhoneClock(localDay) {
         if(signal.aborted||!navigator.onLine||!Number.isSafeInteger(now)||now<openedAt||
           localDay(new Date(now))!==day||!Array.isArray(tasks)||zone!==(Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'))return;
         apply(now,day,tasks.filter(task=>task&&typeof task.role==='string'&&
-          (task.day===day||task.kind==='diary')),openedAt,changed);
+          (task.day===day||task.kind==='diary'||task.kind==='desktop-note-plan'||task.kind==='desktop-note-evaluate'||task.kind==='garden-note-evaluate')),openedAt,changed);
       }catch{/* A failed read cannot authorize local guesses about account work. */}
       finally{
         if(pending===signal){

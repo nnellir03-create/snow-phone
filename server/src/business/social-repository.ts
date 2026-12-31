@@ -1,3 +1,5 @@
+import {gardenNotes} from './note-window.ts';
+import type {LifeRepository} from './life-repository.ts';
 import {readSnapshot,applyOperation,canonical,canonicalDigest} from './operation.ts';
 import {toolSettings} from './apps-schema.ts';
 import type {DatabaseSync} from 'node:sqlite';
@@ -30,7 +32,7 @@ const view=(row:Row)=>({id:row.id,role:row.role_id,revision:row.revision,payload
 
 export class SocialRepository{
   constructor(private readonly db:DatabaseSync,private readonly transaction:<T>(run:()=>T)=>T,
-    private readonly conversations:ConversationRepository){}
+    private readonly conversations:ConversationRepository,private readonly life:LifeRepository){}
 
   private role(id:unknown){
     return validId(id)&&this.db.prepare("SELECT 1 FROM profiles WHERE kind='char' AND id=?").get(id)?id:undefined;
@@ -441,6 +443,11 @@ export class SocialRepository{
         (domain==='reel-save'&&typeof value.saved!=='boolean'))return fail(400,'business_social_record_invalid');
       const next={...previous,...value};
       if(domain==='couple'&&Object.hasOwn(value,'garden')&&!next.acceptedAt)return fail(409,'business_garden_unavailable');
+      if(domain==='couple'&&role&&Object.hasOwn(value,'garden')){
+        const before=gardenNotes(previous.garden);
+        const added=gardenNotes(next.garden).filter(n=>!before.some(old=>old.at===n.at&&old.text===n.text));
+        for(const note of added)this.life.recordNote(role,'garden',note.text,note.at);
+      }
       if(domain==='keepsake'&&!['user','char','both'].includes(String(next.by)))return fail(400,'business_keepsake_invalid');
       if(domain==='keepsake'&&!row&&role&&!this.sourceMessage(role,id,false))return fail(404,'business_keepsake_source_missing');
       if(domain==='social-settings'&&['togetherRoleId','coupleDesktopRoleId'].some(field=>

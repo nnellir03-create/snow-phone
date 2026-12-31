@@ -1,6 +1,6 @@
 import {chatFormat,contactFields,contactFormat} from './contact-format.ts';
 import {pluginAgent,type PluginSource} from './plugin-agent.ts';
-import {WakePaused,wakeService,type WakeService} from './wake-service.ts';
+import {backgroundFailure,WakePaused,wakeService,type WakeService} from './wake-service.ts';
 import {readWakeReply,wakeGuidance,wakeRequest} from './wake-model.ts';
 import {accountAgents,duringOutreach,roleEvents,sendContact,skipContact} from './agent-runtime.ts';
 import {outreachContext} from '../context.ts';
@@ -11,6 +11,7 @@ import {decideOutreach,type SenseReader} from './sense-tool.ts';
 import {outreachTime} from './time-tool.ts';
 import {declinesTrail} from './app-tool-policy.ts';
 import {outreachApps} from './outreach-apps.ts';
+import {repeatedNote} from '../business/note-window.ts';
 import {declinesCall,boardPrivacyBoundary} from './tool-selection.ts';
 import {bodyInterrupted,type Transport} from '../upstream.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
@@ -162,7 +163,8 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
       }
       if(background&&'board' in result&&result.board&&valid()&&!stop.aborted&&!signal?.aborted){
         const {sourceTurn,text}=result.board;
-        if(repo.boardSource(task.role,boardPrivacyBoundary)===sourceTurn){
+        const window=repo.life.noteWindow(task.role,'desktop',task.zone);
+        if(window.available&&!repeatedNote(text,window.recent)&&repo.boardSource(task.role,boardPrivacyBoundary)===sourceTurn){
           const profile=JSON.parse(repo.get('char',task.role)!.payload);
           repo.life.mutate(randomUUID(),[{domain:'desktop-note',id:randomUUID(),role:task.role,action:'save',expectedRevision:0,
             payload:{roleId:task.role,author:profile.name||profile.nickname||'Char',sourceTurn,text,createdAt:Date.now()}}]);
@@ -176,6 +178,7 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
     }catch(error){
       if(error instanceof WakePaused){outcome='paused';return {};}
       if(response&&bodyInterrupted(response)&&run?.reserved())outcome='unknown';
+      if(background&&response)outcome=backgroundFailure(response.status)??outcome;
       throw error;
     }finally{run?.finish(run.outcome==='invalid'?'invalid':outcome);}
   })??{};
@@ -188,13 +191,14 @@ async function idleContact({role,zone,independent,format,mcp,voiceCall,proactive
   const event=roleEvents.idle(repo,role);
   if(!event||signal.aborted||!valid())return {};
   const {key,interval,context,timeAware,recent=context.history??[]}=event.state;
-  const sourceTurn=background&&!recent.some(m=>m.author==='user'&&boardPrivacyBoundary(m.text))?repo.boardSource(role,boardPrivacyBoundary):undefined;
+  const board=background?repo.life.noteWindow(role,'desktop',zone,now):undefined;
+  const sourceTurn=board?.available&&!recent.some(m=>m.author==='user'&&boardPrivacyBoundary(m.text))?repo.boardSource(role,boardPrivacyBoundary):undefined;
   // Only the most recent scheduled check is eligible. Never replay missed ticks.
   const scheduled=run?run.opportunity.at:idleSlot(event.state,now,openedAt);
   if(scheduled===undefined)return {};
   const localTime=timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}).format(now):undefined;
   const id=randomUUID();
-  const payload={localTime,trigger:'idle',...context,...(format?.stickers&&{stickers:format.stickers})};
+  const payload={localTime,trigger:'idle',...context,...sourceTurn&&board?.recent.length&&{recentDesktopNotes:board.recent},...(format?.stickers&&{stickers:format.stickers})};
   const projection=run&&wakeRequest(payload,run.turn,48000);
   const input=run?projection:outreachContext(payload);
   if(!input)return {};

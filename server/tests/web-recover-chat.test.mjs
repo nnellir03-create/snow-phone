@@ -123,8 +123,14 @@ for(const mutation of ['edit','delete','source'])test('Recovery checks the commi
 
 test('a concurrent full board does not prevent recovery of the private bubbles',async t=>{
   const {repo,recover,requests}=await conversation(t,{reply:{desktopNote:'Late note'}});
-  for(const text of ['first','second'])repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:randomUUID(),role:'a',
-    action:'save',expectedRevision:0,payload:{text,author:'Synthetic a',roleId:'a',createdAt:Date.now()}}]);
+  // Both independent posts already succeeded when the detached turn returns.
+  let at=Date.parse('2026-12-08T03:00:00Z');
+  t.mock.method(repo.life,'noteNow',()=>at);
+  for(const text of ['first','second']){
+    repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:randomUUID(),role:'a',
+      action:'save',expectedRevision:0,payload:{text,author:'Synthetic a',roleId:'a',createdAt:at}}]);
+    at+=6*3600000;
+  }
   assert.equal(await recover(),true);
   assert.deepEqual(repo.life.read().collections['desktop-note'].map(n=>n.payload.text).sort(),['first','second']);
   assert.deepEqual(repo.conversations.list('a',10).items.map(row=>row.profile.text),[text,...bubbles]);

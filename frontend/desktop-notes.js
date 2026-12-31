@@ -17,19 +17,24 @@ function parsePlannedNote(result,minutes){
   const [hours,mins]=draft.publishAt.split(':').map(Number);
   return {minute:Math.max(minutes,hours*60+mins),text:draft.text.trim().slice(0,120)};
 }
-async function refreshPlannedDesktopNote(now){
+async function refreshPlannedDesktopNote(now,publication){
   if(desktopPlanBusy||now<desktopPlanRetryAt)return;
-  const when=new Date(now),day=localDay(when),char=desktopChar();
+  const when=new Date(now),day=publication?.day??localDay(when),char=desktopChar();
   if(!char)return;
-  const published=note=>localDay(new Date(note.createdAt))===day;
-  if(state.desktopNotes?.some(published))return;
+  // Never pay to generate a legacy plan after a note was posted today.
+  // The server can still allow publication of a different, already written plan.
+  const published=(note,plan)=>localDay(new Date(note.createdAt))===day&&
+    (!accountMode||plan?.day!==day||!plan.text||note.roleId===plan.roleId&&note.text===plan.text);
+  if(state.desktopNotes?.some(note=>published(note,state.desktopNotePlan)))return;
   const minutes=when.getHours()*60+when.getMinutes();
   desktopPlanBusy=true;
   const update=async()=>{
     const stored=legacyStore.readState();
     const notes=stored?.desktopNotes??state.desktopNotes??[];
-    if(notes.some(published))return;
     let plan=stored?.desktopNotePlan??state.desktopNotePlan;
+    if(publication&&(publication.role!==char.id||plan?.roleId!==publication.role||plan.day!==publication.day||
+        !plan.text||plan.text!==state.desktopNotePlan?.text||plan.minute!==state.desktopNotePlan.minute))return;
+    if(notes.some(note=>published(note,plan)))return;
     const retry=retryPlan&&retryPlan===state.desktopNotePlan&&plan?.day===day&&plan.roleId===char.id&&!plan.text;
     if(plan?.day!==day||retry){
       const config=await coreModelRequest('/settings');
@@ -52,7 +57,7 @@ async function refreshPlannedDesktopNote(now){
       if(plan.generationAttemptId)window.snowAccount?.confirmTurn?.(plan.generationAttemptId);
       if(route.page==='desktopBoard'&&minutes<plan.minute)render();
     }
-    if(!plan.text||minutes<plan.minute)return;
+    if(!plan.text||!publication&&minutes<plan.minute)return;
     const author=state.roles.find(item=>item.id===plan.roleId);
     if(!author)return;
     const oldNotes=state.desktopNotes;

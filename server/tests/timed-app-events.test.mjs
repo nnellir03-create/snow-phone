@@ -48,6 +48,32 @@ function fixture(t){
   return {state,gate,send,select,repo};
 }
 
+function postIndependent(repo){
+  repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:randomUUID(),role:'a',action:'save',expectedRevision:0,
+    payload:{text:'A paper boat.',createdAt:Date.now()}}]);
+}
+for(const phase of ['reservation','dispatch'])test('a desktop note preempts paid legacy generation at '+phase,async t=>{
+  const {send,state,repo}=fixture(t);
+  if(phase==='reservation')postIndependent(repo);
+  else state.before=()=>postIndependent(repo);
+  const result=await send(note);
+  assert.equal(state.calls,0);
+  assert.ok(result.statusCode>=400);
+  assert.equal(repo.life.read().collections['desktop-note'].length,1);
+});
+test('a prior success in the configured day still blocks generation after cooldown and deletion',async t=>{
+  const {send,state,repo}=fixture(t);
+  repo.life.noteZone=()=> 'Asia/Kolkata';
+  t.mock.timers.setTime(now-18*3600000);
+  postIndependent(repo);
+  const row=repo.life.read().collections['desktop-note'][0];
+  repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:row.id,role:'a',action:'delete',expectedRevision:1}]);
+  t.mock.timers.setTime(now);
+  assert.equal(repo.life.noteWindow('a','desktop').available,true);
+  assert.equal((await send(note)).statusCode,403);
+  assert.equal(state.calls,0);
+});
+
 for(const scene of [note,invite]){
   test(scene+' cannot be sent again by another page after losing a response',async t=>{
     const {send,state}=fixture(t);

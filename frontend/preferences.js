@@ -313,7 +313,20 @@ function mountWakePage(){
   const row=(left,right)=>'<div class="wake-row"><span>'+left+'</span><span>'+right+'</span></div>';
   const form=body=>'<form class="glass wake-box" autocomplete="off">'+body+
     '<div class="row"><button type="submit" class="black-pill-action">'+t('保存设置','Save settings')+'</button><output role="status"></output></div></form>';
-  function globalPage({settings:s,usage,hasKey,keyStored,configured}){
+  const keyErrors={
+    upstream_authentication_failed:['后台模型认证失败（401），请检查密钥。','Background authentication failed (401). Check the key.'],
+    upstream_permission_denied:['后台模型拒绝访问（403），请检查密钥权限。','Background access denied (403). Check key permissions.'],
+    upstream_payment_required:['后台模型余额不足或需要付费（402）。','Background model payment required (402).'],
+    upstream_endpoint_or_model_unknown:['后台模型或接口不存在（404）。','Background endpoint or model not found (404).'],
+    upstream_model_not_found:['找不到后台模型（404）。','Background model not found (404).'],
+    upstream_endpoint_not_found:['找不到后台接口（404）。','Background endpoint not found (404).'],
+    upstream_rate_limited:['后台模型请求过多（429），请稍后再试。','Background model rate limited (429). Try again later.'],
+    upstream_timeout:['后台模型验证超时。','Background model verification timed out.'],
+    upstream_connection_failed:['无法连接后台模型，请检查服务地址。','Could not connect to the background model. Check the endpoint.'],
+    new_key_required:['请先在本设备设置当前文字模型的 API Key。','Set the active text model API key on this device first.']
+  };
+  function globalPage({settings:s,hasKey,keyStored,configured,keyMode,keyFailure}){
+
     const zone=configured?s.zone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
     const pair=(a,b)=>'<div class="wake-pair">'+a+b+'</div>';
     return form(toggle('enabled',t('启用自然节律','Enable natural rhythm'),s.enabled)+
@@ -324,9 +337,12 @@ function mountWakePage(){
       '<label class="line">'+t('计时时区','Scheduling time zone')+'<select name="zone">'+
         [...new Set([zone,Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC','UTC'])].map(id=>'<option>'+esc(id)+'</option>').join('')+'</select></label>'+
       toggle('background',t('关闭所有页面后继续运行','Run after all pages close'),s.background)+
-      muted(t('后台使用当前文字模型和服务地址，密钥须与前台不同，保存在服务器上并加密。关闭网页后仍可能计费。','Background runs use the current model and endpoint. Use a different key from the foreground key. It is encrypted on the server. Charges can continue after all pages close.'))+
-      field('key',t('后台密钥','Background key'),'password','','autocomplete="new-password" spellcheck="false" autocapitalize="none" maxlength="4096" placeholder="'+
-        (hasKey?t('已设置，留空保留','Saved, leave blank to keep'):t('未设置','Not set'))+'"')+
+      muted(t('后台共用当前文字模型 API Key。授权时会发送一次测试请求，验证成功后将密钥副本加密保存在服务器。验证和关页运行均可能计费。更换本机密钥后需重新授权。','Background runs use the current text model API key. Authorization sends a test request and stores an encrypted copy on the server after verification. Testing and background runs may incur charges. Authorize again after changing your device key.'))+
+      (keyStored?muted(keyMode==='shared'?t('已保存共用密钥副本。','Shared key copy saved.'):
+        t('已保留旧版独立密钥。原授权仍有效时可继续使用，关闭后重新启用须授权共用当前文字模型密钥。你也可以直接移除旧密钥。','Legacy separate key retained. Existing authorization can continue. After disabling it, authorize the current text model key to restart. You can also remove the old key.')):'')+
+      (keyFailure?muted(esc(new Date(keyFailure.at).toLocaleString())+' · '+t(...keyErrors[keyFailure.code])+
+        t(' 后台已暂停，请重新验证并授权。',' Background runs paused. Verify and authorize again.')):'')+
+      toggle('authorizeKey',keyStored?t('验证并授权用当前文字模型密钥替换已保存的副本','Verify and replace the saved copy with the current text model key'):t('验证并授权加密保存当前文字模型密钥副本','Verify and authorize encrypted storage of the current text model key'),false)+
       (keyStored&&!hasKey?muted(t('文字模型已变化。后台已暂停，请重新设置或移除原密钥。','The model has changed. Background runs are paused. Replace or remove the old key.')):'')+
       (keyStored?toggle('removeKey',t('移除已保存的后台密钥','Remove saved key'),false):'')) +
       '<h2 class="section-label">'+t('角色权限与记录','Permissions & history')+'</h2><section class="glass settings-list">'+
@@ -360,7 +376,7 @@ function mountWakePage(){
       return row(title(id),(typeof value==='boolean'?value?available?.[id]===false?t('当前不可用','Unavailable'):t('开启','On'):t('关闭','Off'):'× '+esc(value))+until(item?.expiresAt))+
         (item?.reason?muted(esc(item.reason)):'');
     }).join('');
-    const outcomes={unknown:['已派发，结果未知','Dispatched, result unknown'],not_sent:['未派发','Not dispatched'],send:['已生成消息','Message prepared'],skip:['决定保持沉默','Chose silence'],saved:['消息已保存','Message saved'],
+    const outcomes={...keyErrors,unknown:['已派发，结果未知','Dispatched, result unknown'],not_sent:['未派发','Not dispatched'],send:['已生成消息','Message prepared'],skip:['决定保持沉默','Chose silence'],saved:['消息已保存','Message saved'],
       failed:['运行失败','Run failed'],discarded:['状态已变化，结果已丢弃','State changed, result discarded'],
       invalid:['模型返回无效','Invalid model response'],missed:['未能按时运行','Missed'],save_failed:['保存失败','Save failed']};
     const detail=item=>{
@@ -428,7 +444,7 @@ function mountWakePage(){
     if(!current())return;
     const read=!Object.keys(change).length;
     if(!read&&root.getAttribute('aria-busy')==='true')return;
-    const controls=root.querySelectorAll('input,button');
+    const controls=root.querySelectorAll('input,select,button');
     const status=root.querySelector(change.cancel?'[data-wake-status]':'[role=status]');
     root.setAttribute('aria-busy','true');
     for(const el of controls)el.disabled=true;
@@ -444,6 +460,7 @@ function mountWakePage(){
       if(!read)root.querySelector(change.cancel?'[data-wake-status]':'[role=status]').textContent=
         change.cancel?t('已取消安排','Wake cancelled'):t('已保存','Saved');
       const form=root.querySelector('form');
+      if(!char)form.elements.authorizeKey.checked=false;
       form.onsubmit=async event=>{
         event.preventDefault();
         event.stopPropagation();
@@ -459,13 +476,16 @@ function mountWakePage(){
         const quietStart=f.quietStart.value,quietEnd=f.quietEnd.value,background=f.background.checked;
         const error=msg=>{form.querySelector('output').textContent=msg;};
         if(!!quietStart!==!!quietEnd||quietStart&&quietStart===quietEnd)return error(t('请填写不同的起止时间，或同时留空。','Enter two different times or leave both empty.'));
-        const key=f.key.value.trim(),remove=f.removeKey?.checked;
-        if(key&&remove)return error(t('不能同时替换和移除密钥。','Choose either replacement or removal.'));
-        if(background&&(remove||!data.hasKey&&!key))return error(t('关页运行需要独立后台密钥。','Enter a separate background key.'));
+        const remove=f.removeKey?.checked,authorize=f.authorizeKey.checked;
+        if(authorize&&remove)return error(t('不能同时替换和移除密钥。','Choose either replacement or removal.'));
+        if(remove&&background)return error(t('请先关闭关页运行再移除密钥。','Turn off background runs to remove the key.'));
+        const restarting=data.keyMode==='independent'&&(!data.settings.background||enabled&&!data.settings.enabled);
+        if(!authorize&&background&&(!data.hasKey||data.keyFailure||restarting))
+          return error(t('请先授权共用当前文字模型密钥。','Authorize the current text model key first.'));
         const zone=f.zone.value;
-        f.key.value='';
+        f.authorizeKey.checked=false;
         void request({revision:data.revision,settings:{enabled,background,quietStart,quietEnd,zone},
-          ...(remove||key?{key}: {})});
+          ...(remove?{key:''}:authorize?{authorizeKey:'shared'}:{})});
       };
     }catch(error){
       if(!current())return;
@@ -476,9 +496,11 @@ function mountWakePage(){
         return;
       }
       status.textContent=read?t('读取失败，请重试。','Could not load settings.'):
+        Object.hasOwn(keyErrors,error.message)?t(...keyErrors[error.message]):
         error.message==='llm_not_configured'?t('请先启用并确认文字模型。','Set up and approve the text model first.'):
-        error.message==='background_key_required'?t('请使用与前台不同的后台密钥。','Use a separate key for background runs.'):
+        ['background_key_required','background_authorization_required'].includes(error.message)?t('请先授权共用当前文字模型密钥。','Authorize the current text model key first.'):
         error.message==='wake_not_pending'?t('此安排已失效，请返回后重新查看。','This wake is no longer pending. Reopen to refresh.'):
+        change.authorizeKey?t('后台模型验证未确认，请检查连接和模型设置后重新读取。','Verification unconfirmed. Check the connection and model settings, then reload.'):
         t('未确认保存，请重新读取后核对。','Save not confirmed. Reload to verify.');
       if(read)root.innerHTML='<p role="status">'+status.textContent+'</p><button type="button" class="soft" data-wake-retry>'+t('重新读取','Reload')+'</button>';
     }finally{

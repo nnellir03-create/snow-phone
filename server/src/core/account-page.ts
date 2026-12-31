@@ -98,21 +98,21 @@ form.onsubmit=e=>{
 `;
 
 // The authenticated gateway can finish these requests after the document detaches.
-export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|garden-visit|sense-contact|account-organize|private-chat|language\/[\w-]+|voice\/(?:tts|stt)|image\/generate)|business\/memory\/action)$/;
+export const modelPath=/^\/api\/v1\/(?:b2\/(?:account-wake|note-evaluate|garden-visit|sense-contact|account-organize|private-chat|language\/[\w-]+|voice\/(?:tts|stt)|image\/generate)|business\/memory\/action)$/;
 export const diagnosticPath=/^\/api\/v1\/b2\/(?:probe|draft-models|voice\/stt\/test|(?:voice|image)\/catalog)$/;
 export const accountClient=`(()=>{
   const modelPath=${modelPath};
   const diagnostics=${diagnosticPath};
   const timedWork='/api/v1/b2/timed-work';
   const withoutDevice=new Set([timedWork,'/api/v1/b2/settings-session','/api/v1/b2/sense']);
-  // A background key is checked against the active text key only when replacing it.
+  // Obsolete key submissions must never receive a device credential.
   // Reads, permission changes, cancellations and key removal never need the device vault.
   function needsDevice(path,init){
     if(path!=='/api/v1/b2/wake-v2')return !withoutDevice.has(path);
     if(init.method!=='POST'||typeof init.body!=='string')return false;
     try{
-      const key=JSON.parse(init.body)?.key;
-      return typeof key==='string'&&key.trim().length>0;
+      const {key,authorizeKey}=JSON.parse(init.body);
+      return authorizeKey==='shared'&&key===undefined;
     }catch{return false;}
   }
   let sessionWork=new AbortController();
@@ -340,7 +340,7 @@ export const accountClient=`(()=>{
     }
     const managed=modelPath.test(path)||diagnostics.test(path)||path==='/api/v1/business/memory/transfer';
     // A visit belongs to the document that opened it. Never resume it in a later one.
-    const dispatch=continueTask&&init.method==='POST'&&managed&&path!=='/api/v1/b2/garden-visit'?continueTask:send;
+    const dispatch=continueTask&&init.method==='POST'&&managed&&path!=='/api/v1/b2/garden-visit'&&path!=='/api/v1/b2/note-evaluate'?continueTask:send;
     const result=await dispatch(resource,{...init,headers,redirect:'error'});
     if(result.ok&&path.startsWith('/api/v1/business/memory/')){
       const slot=result.headers?.get('X-SP-Embedding-Slot');

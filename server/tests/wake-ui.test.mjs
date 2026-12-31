@@ -70,11 +70,14 @@ test('account wake settings are explicit, validated and isolated by role, with n
   assert.deepEqual(calls,[{}]);
   assert.equal(await input('enabled').isChecked(),false);
   assert.equal(await input('background').isChecked(),false);
-  assert.equal(await input('key').getAttribute('type'),'password');
+  assert.equal(await input('key').count(),0);
   await input('enabled').check();
+  assert.equal(await input('keyMode').count(),0);
+  assert.match(await q('.wake-page form').innerText(),/共用当前文字模型|current text model/i);
+  assert.equal(await input('authorizeKey').isChecked(),false);
   await input('background').check();
   await q('.wake-page [type=submit]').click();
-  assert.match(await q('.wake-page output').innerText(),/独立后台密钥|separate background key/);
+  assert.match(await q('.wake-page output').innerText(),/当前文字模型|current text model/i);
   await input('background').uncheck();
   await input('quietStart').fill('22:30');
   await q('.wake-page [type=submit]').click();
@@ -237,7 +240,7 @@ test('two open views cannot restore a revoked role grant or erase a newer plan',
   assert.match(await q('.wake-page').innerText(),/未授权|不可用|未连接|Unavailable|Not connected/);
 });
 
-test('only a non-empty background key submission needs the foreground binding for comparison',async t=>{
+test('only explicit sharing without a supplied key needs the foreground binding',async t=>{
   const {page}=await phone(t);
   const attached=[];
   await page.route('**/api/v1/b2/wake-v2',async route=>{
@@ -248,9 +251,72 @@ test('only a non-empty background key submission needs the foreground binding fo
     const user=globalThis.document.querySelector('meta[name=snow-account]').content;
     const id='synthetic-profile',profile={id,base:'https://provider.example/v1',protocol:'openai-compatible',key:'fixture-only'};
     localStorage.setItem('snow.device.v1.'+user+'.text',JSON.stringify({active:[id],[id]:profile}));
-    for(const data of [{},{role:'a'},{role:'a',cancel:'example'},{key:''},{key:'different-fixture'}]){
+    for(const data of [{},{role:'a'},{role:'a',cancel:'example'},{key:''},{key:'different-fixture'},{authorizeKey:'independent',key:'obsolete'},{authorizeKey:'shared',key:'obsolete'},{authorizeKey:'shared'}]){
       await fetch('/api/v1/b2/wake-v2',{method:'POST',body:JSON.stringify(data)});
     }
   });
-  assert.deepEqual(attached,[false,false,false,false,true]);
+  assert.deepEqual(attached,[false,false,false,false,false,false,false,true]);
+});
+
+test('the account form requires fresh consent for replacement and explains a rejected key',async t=>{
+  const {page,q,input,settings,ready}=await phone(t);
+  await settings();
+  const calls=[];
+  await page.route('**/api/v1/b2/wake-v2',async route=>{
+    const body=route.request().postDataJSON();
+    calls.push(body);
+    if(calls.length===1)return route.fulfill({status:502,json:{error:'upstream_authentication_failed'}});
+    await route.fulfill({json:{...body,revision:1,configured:true,keyMode:'shared',keyStored:true,hasKey:true}});
+  });
+  await input('enabled').check();
+  await input('background').check();
+  await input('authorizeKey').check();
+  const submit=async()=>{
+    await Promise.all([page.waitForResponse('**/api/v1/b2/wake-v2'),q('.wake-page [type=submit]').click()]);
+    await ready();
+  };
+  await submit();
+  assert.match(await q('.wake-page output').innerText(),/401/);
+  assert.equal(await input('authorizeKey').isChecked(),false);
+  assert.equal(calls[0].authorizeKey,'shared');
+  assert.ok(!('key' in calls[0]));
+  assert.equal(await input('keyMode').count(),0);
+  assert.equal(await input('key').count(),0);
+  await input('authorizeKey').check();
+  await submit();
+  assert.equal(calls[1].authorizeKey,'shared');
+  assert.ok(!('key' in calls[1]));
+  assert.equal(await input('authorizeKey').isChecked(),false);
+  assert.match(await q('.wake-page form').innerText(),/已保存共用密钥副本|Shared key copy saved/);
+  await submit();
+  assert.ok(!('key' in calls[2])&&!('authorizeKey' in calls[2]));
+});
+
+test('legacy status is read-only and a disabled legacy grant requires explicit sharing to restart',async t=>{
+  const {page,q,input,settings,save,calls,changes}=await phone(t);
+  let current={enabled:true,background:true,zone:'UTC',quietStart:'',quietEnd:''};
+  let revision=1,mode='independent';
+  await page.route('**/api/v1/b2/wake-v2',async route=>{
+    const data=route.request().postDataJSON();
+    if(data.settings){current=data.settings;revision++;}
+    if(data.authorizeKey==='shared')mode='shared';
+    await route.fulfill({json:{settings:current,revision,configured:true,keyMode:mode,keyStored:true,hasKey:true}});
+  });
+  await settings();
+  assert.equal(await input('key').count()+await input('keyMode').count(),0);
+  assert.match(await q('.wake-page form').innerText(),/旧版独立密钥|Legacy separate key/);
+  assert.equal(await input('authorizeKey').isChecked(),false);
+  await input('background').uncheck();
+  await save();
+  assert.equal(calls.length,2);
+  assert.ok(!('key' in calls[1])&&!('authorizeKey' in calls[1]));
+  await input('background').check();
+  await q('.wake-page [type=submit]').click();
+  assert.match(await q('.wake-page output').innerText(),/当前文字模型|current text model/i);
+  assert.equal(calls.length,2);
+  await input('authorizeKey').check();
+  await save();
+  assert.equal(calls[2].authorizeKey,'shared');
+  assert.ok(!('key' in calls[2]));
+  assert.deepEqual(changes,[]);
 });

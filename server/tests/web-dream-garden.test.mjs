@@ -13,7 +13,9 @@ const date=n=>new Date(now+n*oneDay).toISOString().slice(0,10);
 const opened=now-40*oneDay;
 const note='A quiet moment for us.';
 function visitText(packet){
-  const {focus,foundSeed}=JSON.parse(packet.messages.at(-1).content);
+  const {focus,foundSeed,recentGardenNotes}=JSON.parse(packet.messages.at(-1).content);
+  if(recentGardenNotes?.length)return focus==='invitation'?'Come tap a jellyfish with me by the pond.':
+    focus==='seed'?'A '+foundSeed+' seed is waiting by the gate.':'The little pond caught the sunrise.';
   return focus==='invitation'?'Shall we tap a glowing jellyfish together?':
     focus==='seed'?'I found a '+foundSeed+' seed for you.':note;
 }
@@ -365,7 +367,7 @@ test('Garden audio decodes the seven cues, keeps one loop through a redraw and s
   assert.equal(writes.length,1);
 });
 
-test('A visit uses one local model request per page only for the opted-in desktop partner',async t=>{
+test('A visit uses one local model request per eligible page only for the opted-in desktop partner',async t=>{
   const {page,packets,writes,visits,saved,action,grants}=await gardenPage(t,{provider:true});
   await page.goto(origin,{waitUntil:'networkidle'});
   await openGarden(page);
@@ -375,7 +377,14 @@ test('A visit uses one local model request per page only for the opted-in deskto
   assert.equal(visits.length,0);
   const before=saved('b');
   for(let n=1;n<=2;n++){
-    await page.reload({waitUntil:'networkidle'});
+    if(n===2){
+      // Close the earlier document before the simulated overnight gap, so its
+      // foreground poll cannot run against an expired session.
+      await page.goto('about:blank');
+      t.mock.timers.tick(oneDay);
+      await page.clock.setFixedTime(new Date(now+oneDay));
+      await page.goto(origin,{waitUntil:'networkidle'});
+    }else await page.reload({waitUntil:'networkidle'});
     assert.equal(visits.length,n);
     assert.equal(visits.at(-1).role,'a');
     assert.equal(packets.length,n);
@@ -384,6 +393,10 @@ test('A visit uses one local model request per page only for the opted-in deskto
     assert.equal(input.character.personality,'Voice a');
     assert.equal(input.history,undefined);
     assert.equal(saved().dream.recent.length,n);
+    if(n===2){
+      assert.deepEqual(input.recentGardenNotes,[visitText(packets[0])]);
+      assert.notEqual(saved().dream.recent[0].note,saved().dream.recent[1].note);
+    }
     assert.equal(saved().dream.recent[0].note,visitText(packets.at(-1)));
     assert.equal(saved().dream.recent[0].actions.length,input.actions.length);
     await openGarden(page);
@@ -406,6 +419,23 @@ test('A visit uses one local model request per page only for the opted-in deskto
   await page.reload({waitUntil:'networkidle'});
   assert.equal(packets.length,2);
   assert.deepEqual(saved(),state);
+});
+
+test('a second page on the same day cares for a new plant without another garden note or model request',async t=>{
+  const {page,repo,packets,visits,saved,failures}=await gardenPage(t,{provider:true,dream:{enabled:true}});
+  await page.goto(origin,{waitUntil:'networkidle'});
+  assert.equal(packets.length,1);
+  const garden=saved(),recent=structuredClone(garden.dream.recent);
+  assert.equal(recent.length,1);
+  garden.dream.active={species:'pinkrose',started:now,days:[]};
+  const space=repo.social.read('a','garden').couples[0];
+  repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',expectedRevision:space.revision,value:{garden}});
+  await page.reload({waitUntil:'networkidle'});
+  assert.equal(visits.length,2);
+  assert.equal(packets.length,1);
+  assert.deepEqual(saved().dream.recent,recent);
+  assert.ok(saved().dream.active.days[0].char.task);
+  assert.deepEqual(failures,[]);
 });
 
 test('A pending invitation hides only its own copy, even when visits share a timestamp',async t=>{

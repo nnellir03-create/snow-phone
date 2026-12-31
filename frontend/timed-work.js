@@ -2,7 +2,7 @@ function createTimedWork({syncHearts,collapseHeart,state,pageWrites,systemLocale
     openingDate,syncWalletSalary,accountMode,desktopChar,habitsApi,flushHabitWakeup,
     desktopNotesApi,refreshPlannedDesktopNote,currentCharacterSchedule,dailyCharacterFailures,
     dailyDates,refreshCharacterDaily,recoverAccountTask,agentNotice,settingsHub,senseApi,refreshSense,
-    coreModelRequest,refreshGarden,invitationsApi,refreshDailyInvitation,completeDeliveries,
+    coreModelRequest,refreshGarden,refreshGardenNotes,invitationsApi,refreshDailyInvitation,completeDeliveries,
     inspected,phoneActive,phoneNews,updatePeekVisit,updateShopOrders,render,
     checkAccountContact,refreshRecoveredChat}){
 function tick(){
@@ -52,10 +52,40 @@ function checkTimedWork(){
 // A server-side change may be visible while the page is still reading back its save.
 function scheduleAccountContact(since,tasks){
   if(pageWrites.deferContact(globalThis.snowAccount.signal,recheckAccountContact))return;
-  void checkAccountContact({scheduled:true,since,tasks});
+  return checkAccountContact({scheduled:true,since,tasks});
 }
 function recheckAccountContact(signal){
   if(!away&&signal===globalThis.snowAccount?.signal&&navigator.onLine)void pollAccount(true);
+}
+// A slow note must not hold the heartbeat or a private conversation open.
+const evaluating=new Map(),priorityWork=new Set();
+let lastNotePoll;
+function prioritize(work){
+  const pending=Promise.resolve(work);
+  priorityWork.add(pending);
+  const done=()=>priorityWork.delete(pending);
+  pending.then(done,done);
+}
+async function afterContacts(tasks){
+  const session=globalThis.snowAccount.signal;
+  lastNotePoll=tasks;
+  if(priorityWork.size)await Promise.allSettled([...priorityWork]);
+  if(lastNotePoll!==tasks||priorityWork.size||away||session.aborted||session!==globalThis.snowAccount.signal)return;
+  for(const task of tasks){
+    if(task.kind==='desktop-note-evaluate'||task.kind==='garden-note-evaluate')void evaluateNote(task);
+  }
+}
+async function evaluateNote({kind,role,day}){
+  const session=globalThis.snowAccount.signal,key=kind+'|'+role;
+  if(session.aborted||document.hidden||!navigator.onLine||evaluating.get(key)===session)return;
+  evaluating.set(key,session);
+  try{
+    const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+    const signal=AbortSignal.any([session,AbortSignal.timeout(45000)]);
+    const result=await coreModelRequest('/note-evaluate',{method:'POST',body:{kind,role,day,zone},signal});
+    if(!away&&!signal.aborted&&result?.pageHead)await refreshBackgroundContacts?.(result.pageHead,signal);
+  }catch{/* The next heartbeat checks the saved result and the server's retry deadline. */}
+  finally{if(evaluating.get(key)===session)evaluating.delete(key);}
 }
 const pollAccount=accountWork(async(clock,signal)=>{
   const activity=habitsApi.lastHabitActivity;
@@ -71,21 +101,29 @@ const pollAccount=accountWork(async(clock,signal)=>{
   if(away)return;
   const plan=state.desktopNotePlan,desktop=desktopChar()?.id;
   const due=(kind,role)=>tasks.find(task=>task.kind===kind&&task.role===role);
-  if(plan?.day===day&&plan.text&&due('desktop-note-plan',plan.roleId))void refreshPlannedDesktopNote(now);
-  if(due('together-invite-generate',state.togetherRoleId))void refreshDailyInvitation(now,{automatic:true});
+  const publication=plan?.text&&due('desktop-note-plan',plan.roleId);
+  if(publication&&publication.day===plan.day)prioritize(refreshPlannedDesktopNote(now,publication));
+  if(due('together-invite-generate',state.togetherRoleId))prioritize(refreshDailyInvitation(now,{automatic:true}));
   const habit=due('habit-wake-up',desktop);
-  if(habit)void flushHabitWakeup(now,since,habit);
+  if(habit)prioritize(flushHabitWakeup(now,since,habit));
   // A fresh source can change eligibility, but cannot add a daily call to its own private turn.
   if(!changed||tasks.some(task=>task.kind==='schedule'||task.kind==='diary'))
     void refreshCharacterDaily(new Date(now),undefined,openingDaily,tasks);
-  if(tasks.some(task=>task.kind==='sense'||task.kind==='idle'))scheduleAccountContact(since,tasks);
+  lastNotePoll=tasks;
+  if(tasks.some(task=>task.kind==='sense'||task.kind==='idle')){
+    const contact=scheduleAccountContact(since,tasks);
+    if(!contact)return; // A pending page save will request a fresh list.
+    prioritize(contact);
+  }
+  if(tasks.some(task=>task.kind==='desktop-note-evaluate'||task.kind==='garden-note-evaluate'))void afterContacts(tasks);
 });
 let timedCheck;
 function queueTimedCheck(){
   clearTimeout(timedCheck);
   timedCheck=setTimeout(()=>{if(!away)void pollAccount(true);},250);
 }
-const refreshBackgroundContacts=accountMode&&pageWrites.bindBackgroundContacts((rows,board,invite)=>{
+const refreshBackgroundContacts=accountMode&&pageWrites.bindBackgroundContacts((rows,board,invite,garden)=>{
+  if(garden)refreshGardenNotes(garden.role);
   if(invite&&route.page==='app'&&route.appName==='情侣空间'&&view.querySelector('.together-invite,.together-invite-history'))render();
   if(board){
     if(route.page==='desktopBoard')render();
