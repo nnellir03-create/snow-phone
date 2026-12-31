@@ -1,6 +1,6 @@
 // Stage the actual reply rows once. Keep the original references for rollback and
 // expose them to playback only after the existing save path confirms this attempt.
-function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQuotes,attachListeningChoice,
+function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQuotes,mergeChatInsights,attachListeningChoice,
     canInviteTrail,attachToysInvitation,logAction,savedReactions,hasForegroundTools,
     activityReceipt,charMediaEnabled,uuid,withdrawalNotice,save,saveState,accountMode,
     dailyChange,showIncomingMessage,clearMessageAudio,clearWithdrawnMedia}){
@@ -9,9 +9,8 @@ function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQ
     const {turnId,attemptId,reply:{chatActions}}=result;
     const oldReaction=message.aiReaction;
     const oldInsights=char.chatInsights;
-    if(result.reply.insights&&Object.keys(result.reply.insights).length){
-      char.chatInsights={...oldInsights,...result.reply.insights};
-    }
+    const merged=mergeChatInsights(oldInsights,result.reply.insights);
+    if(merged!==oldInsights)char.chatInsights=merged;
     const targets=result.reply.bubbles.length?siblings:[];
     const previous=targets.length?state.messages.slice():[];
     const index=targets.length?state.messages.indexOf(targets[0]):state.messages.length;
@@ -105,7 +104,7 @@ function createReplyDraft({desktopNotesApi,state,amber,toolBindingApi,applyChatQ
     }
     const canRetry=!job.attempted?.size&&!job.actions?.length&&
       Object.entries(result.reply).every(([key,value])=>key==='bubbles'||key==='desktopNote'||
-        key==='reaction'&&!value||key==='insights'&&value&&Object.keys(value).length===0);
+        key==='reaction'&&!value||key==='insights'&&stagedInsights===oldInsights);
     const privateReply=accountMode&&job.session&&job.sourceVersion&&message.id&&!targets.length&&!withdrawing.length&&
       !delivery&&!job.attempted?.size&&!job.actions?.some(row=>row.tool!=='react_to_message')&&replies.length?
       {char,message,replies,turnId,attemptId,board:!!undoNote,sourceVersion:job.sourceVersion,

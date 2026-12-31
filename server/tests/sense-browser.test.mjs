@@ -713,3 +713,71 @@ test('automatic Sense polls keep the server opening time across old and new serv
   assert.deepEqual(requests.map(r=>r.openedAt),[result.openedAt,result.openedAt]);
   assert.deepEqual(errors,[]);
 });
+test('Independent scheduled sense and idle start together and both saved replies survive',async t=>{
+  const {page,roles,errors}=await accountPage(t),role=roles[0],seen=[];
+  const first=Promise.withResolvers(),release=Promise.withResolvers(),both=Promise.withResolvers();
+  const ids=[randomUUID(),randomUUID()];
+  await page.evaluate(async role=>{
+    Object.defineProperty(globalThis.navigator,'onLine',{configurable:true,value:true});
+    const {state,save}=globalThis.testPage;
+    Object.assign(state.settings,{toggle0:true,interval:1440});
+    for(const char of state.roles)char.permissions={0:char.id===role,14:true};
+    state.coupleDesktopRoleId=role;
+    globalThis.testPage.go('home',role);
+    state.messages.push({id:globalThis.crypto.randomUUID(),role,author:'user',text:'Earlier',createdAt:Date.now()});
+    if(!await save())throw Error('Cannot prepare contact');
+  },role);
+  for(const [index,name] of ['sense-contact','account-wake'].entries())await page.route('**/'+name,async route=>{
+    seen.push(name);first.resolve();
+    if(seen.length===2)both.resolve();
+    if(!index)await release.promise;
+    await route.fulfill({json:{handled:true,message:{id:ids[index],role,author:'char',kind:'proactive',text:name,createdAt:Date.now()}}});
+  });
+  const work=page.evaluate(role=>globalThis.testPage.checkAccountContact({scheduled:true,tasks:[{role,kind:'sense'},{role,kind:'idle'}]}),role);
+  await Promise.race([first.promise,new Promise(resolve=>setTimeout(resolve,2000))]);
+  await Promise.race([both.promise,new Promise(resolve=>setTimeout(resolve,2000))]);
+  const concurrent=seen.length;
+  try{
+    await page.waitForFunction(id=>globalThis.testPage.state.messages.some(m=>m.id===id),ids[1],{timeout:2500});
+  }finally{release.resolve();}
+  await work;
+  assert.equal(concurrent,2);
+  assert.deepEqual(await page.evaluate(ids=>globalThis.testPage.state.messages.filter(m=>ids.includes(m.id)).map(m=>m.id).sort(),ids),ids.sort());
+  assert.deepEqual(errors,[]);
+});
+for(const scenario of ['sense fails','idle fails','revoke sense','revoke used sense','change profile'])
+test('Independent receipt isolation: '+scenario,async t=>{
+  const {page,roles,errors}=await accountPage(t),role=roles[0],ids=[randomUUID(),randomUUID()];
+  const receipts=[],responses=Promise.withResolvers(),seen=[];
+  await page.evaluate(async role=>{
+    const {state,save}=globalThis.testPage;
+    Object.assign(state.settings,{toggle0:true,interval:1440});
+    for(const char of state.roles)char.permissions={0:char.id===role,14:true};
+    state.messages.push({id:globalThis.crypto.randomUUID(),role,author:'user',text:'Earlier',createdAt:Date.now()});
+    if(!await save())throw Error('Cannot prepare contact');
+  },role);
+  await page.route('**/token-bill/result',async route=>{
+    receipts.push(route.request().postDataJSON());
+    await route.fulfill({json:{updated:true}});
+  });
+  for(const [index,name] of ['sense-contact','account-wake'].entries())await page.route('**/'+name,async route=>{
+    seen.push(name);
+    if(seen.length===2)responses.resolve();
+    await responses.promise;
+    if(!index&&scenario==='sense fails'||index&&scenario==='idle fails')return route.fulfill({status:503,json:{}});
+    if(!scenario.endsWith('fails'))await page.evaluate(({role,scenario})=>{
+      const char=globalThis.testPage.state.roles.find(r=>r.id===role);
+      char.permissions={...char.permissions,14:false};
+      if(scenario==='change profile')char.name='Changed';
+    },{role,scenario});
+    await route.fulfill({json:{handled:true,senseUsed:!index||scenario==='revoke used sense',
+      message:{id:ids[index],role,author:'char',kind:'proactive',text:name,createdAt:Date.now()}}});
+  });
+  await page.evaluate(role=>globalThis.testPage.checkAccountContact({scheduled:true,tasks:[{role,kind:'sense'},{role,kind:'idle'}]}),role);
+  const expected=scenario==='idle fails'?[ids[0]]:['sense fails','revoke sense'].includes(scenario)?[ids[1]]:[];
+  assert.deepEqual(await page.evaluate(ids=>globalThis.testPage.state.messages.filter(m=>ids.includes(m.id)).map(m=>m.id),ids),expected);
+  const reported=scenario.endsWith('fails')?expected:ids;
+  for(let i=0;i<50&&receipts.length<reported.length;i++)await new Promise(resolve=>setTimeout(resolve,20));
+  assert.deepEqual(receipts.map(r=>[r.task,r.outcome]).sort(),reported.map(id=>[id,expected.includes(id)?'saved':'discarded']).sort());
+  assert.deepEqual(errors,[]);
+});

@@ -68,10 +68,10 @@ test('local calendar and reminder events are exact, role scoped, payload free, r
   settings();character('a',false);assert.deepEqual(read().events,[]);
   character('a');grants.remove('a','calendar.read');assert.deepEqual(read().events,[]);
 });
-function liveCalendar(t){
+function liveCalendar(t,text='secret chat'){
   t.mock.timers.enable({apis:['Date'],now:now-minute});
   const {repo,grants,event,message}=fixture(t);
-  grants.allow('a','calendar.read');message('a','user',now-2*minute);
+  grants.allow('a','calendar.read');message('a','user',now-2*minute,'text',{text});
   const wake=new WakeService(repo,{});
   t.after(()=>wake.close());
   const role='a',allow={enabled:true,rhythm:true,plan:true};
@@ -111,9 +111,16 @@ test('a delayed authorized calendar poll records missed events once without repl
   assert.deepEqual(read().history.filter(x=>x.kind==='missed').map(x=>x.detail).sort(),['calendar','reminder']);
   assert.equal(read().missed.length,0);
 });
+test('a private message stays protected when its author is stored only in the message column',t=>{
+  const {wake,role}=liveCalendar(t);
+  const turn=wake.turn(role);
+  assert.equal(turn.rhythm,false);
+  assert.equal(turn.complete({action:'source',source:'sense',enabled:false,minutes:5,reason:'rest'}),false);
+});
+
 test('revoking rhythm controls cannot replay a calendar event muted when it arrived',t=>{
-  const {wake,role,allow,read}=liveCalendar(t);
-  for(const source of ['calendar','reminder'])wake.turn(role).complete({action:'source',source,enabled:false,minutes:2,reason:'Quiet'});
+  const {wake,role,allow,read}=liveCalendar(t,'Good morning');
+  for(const source of ['calendar','reminder'])assert.equal(wake.turn(role).complete({action:'source',source,enabled:false,minutes:2,reason:'Quiet'}),true);
   t.mock.timers.tick(minute+1000);
   wake.configure({role,grants:{...allow,rhythm:false}});
   t.mock.method(Math,'random',()=>.99);
@@ -157,7 +164,7 @@ test('calendar and reminder dispatch guards reject source changes, a revoke foll
 test('a suppressed device event is never offered after the source opens, even on a later poll or a different device tab',async t=>{
   t.mock.timers.enable({apis:['Date'],now});
   const {repo,message}=fixture(t);
-  message('a','user',now-minute);
+  message('a','user',now-minute,'text',{text:'Good morning'});
   const wake=new WakeService(repo,{});
   t.after(()=>wake.close());
   wake.configure({settings:{enabled:true,background:false,zone,quietStart:'',quietEnd:'',dailyRequests:20,dailyTokens:100000},

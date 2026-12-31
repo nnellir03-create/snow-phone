@@ -1,5 +1,6 @@
-import {notePrivacyBoundary} from './tool-selection.ts';
+import {boardPrivacyBoundary,notePrivacyBoundary} from './tool-selection.ts';
 import {roleEvents,sendContact,skipContact} from './agent-runtime.ts';
+import {messageParts,contactBubbles} from '../business/chat-context.ts';
 import {outreachContext} from '../context.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {WakeEvents,type EventHost} from '../business/wake-events.ts';
@@ -111,7 +112,8 @@ export class CharacterWake{
     const scheduleGrant=host.scheduleGrant?.(role);
     const characterActivity=scheduleGrant?activeSchedule(this.db,role,host.zone,now,today):undefined;
     const data={characterActivity,followUp,...wakeContext(this.db,role,p,prefs.language,history),today,
-      trigger,activity:event?.summary,records:habit?.items,history};
+      trigger,activity:event?.summary,records:habit?.items,history:history.flatMap(m=>
+        contactBubbles(m.author,m.parts??[m.text]))};
     const context=outreachContext(data,trigger);
     if(!context)return;
     const content=context.request;
@@ -317,16 +319,17 @@ export class CharacterWake{
     });
   }
 
-  private history(role:string,since?:number){
+  private history(role:string,since?:number,limit=8){
     const history=[];
-    const rows=this.db.prepare(`SELECT payload FROM messages WHERE role_id=? AND deleted=0
-      AND author IN ('user','char') AND source_ordinal IS NULL ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 32`).all(role);
+    if(!limit)return [];
+    const rows=this.db.prepare(`SELECT id,payload FROM messages WHERE role_id=? AND deleted=0
+      AND author IN ('user','char') AND source_ordinal IS NULL ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT ?`).iterate(role,limit*4);
     for(const r of rows){
       const m=JSON.parse(String(r.payload));
       if(since!==undefined&&(!Number.isSafeInteger(m.createdAt)||m.createdAt<=since||m.createdAt>this.host.now()))continue;
       if(m.revoked||!plain(m.text)||m.kind&&!['voiceMessage','text','habitCheckin','proactive'].includes(m.kind))continue;
-      history.push({author:m.author,text:m.text});
-      if(history.length===8)break;
+      history.push({author:m.author,text:m.text,...(m.author==='user'&&m.bubbleParts?{parts:messageParts(m)}:{}),...since!==undefined&&{source:String(r.id)}});
+      if(history.length===limit)break;
     }
     return history;
   }
@@ -334,55 +337,60 @@ export class CharacterWake{
   private async board(){
     const {host,db,repo}=this,gate=host.managed;
     if(!gate?.owner||this.stop.signal.aborted||!settings(db).enabled)return;
-    const date=calendar(host.zone),day=date(host.now()).schedule,token='desktop-note-'+day;
+    const date=calendar(host.zone),day=date(host.now()).schedule;
     const record=(domain:string,id:string)=>{
       const row=db.prepare("SELECT payload FROM app_records WHERE domain=? AND id=? AND deleted=0").get(domain,id);
       return row&&JSON.parse(String(row.payload));
     };
     const selected=()=>{
       const plan=record('desktop-note-plan','plan');
-      return plain(plan?.day===day?plan.roleId:record('social-settings','selection')?.coupleDesktopRoleId)||host.desktop();
+      return plain(plan?.day===day&&!plan.attempt?plan.roleId:record('social-settings','selection')?.coupleDesktopRoleId)||host.desktop();
     };
     const role=selected();
     if(!role)return;
     const grant=gate.grant(role,'idle');
     if(!grant)return;
-    const exists=()=>db.prepare("SELECT 1 FROM managed_calls WHERE token=?").get(token);
-    let claimed=false;
+    const exists=(key:string)=>db.prepare("SELECT 1 FROM managed_calls WHERE token=?").get(key);
+    let claimed:string|undefined;
     const read=()=>{
       if(this.stop.signal.aborted||!settings(db).enabled||selected()!==role||gate.grant(role,'idle')!==grant||
         date(host.now()).schedule!==day)return;
-      if(db.prepare("SELECT payload FROM desktop_notes WHERE deleted=0").all().some(row=>{
-        const created=JSON.parse(String(row.payload)).createdAt;
-        return Number.isSafeInteger(created)&&date(created).schedule===day;
-      }))return;
       const plan=record('desktop-note-plan','plan');
       const row=repo.get('char',role);
       if(!row)return;
       const profile=JSON.parse(row.payload);
       // A blank same-day plan is a pending or uncertain foreground request. Never retry it.
-      if(claimed&&(plan?.day!==day||plan.roleId!==role||plan.text||plan.attempt!==token))return;
-      if(plan?.day===day&&!claimed){
+      if(claimed&&(plan?.day!==day||plan.roleId!==role||plan.text||plan.attempt!==claimed))return;
+      if(plan?.day===day&&plan.attempt==='desktop-note-'+day)return;
+      if(plan?.day===day&&!claimed&&!plan.attempt){
         if(plan.roleId!==role||typeof plan.text!=='string'||!plan.text.trim()||!Number.isInteger(plan.minute)||plan.minute<0||plan.minute>1439)return;
+        if(db.prepare("SELECT payload FROM desktop_notes WHERE deleted=0 AND role_id=?").all(role)
+          .some(row=>{const note=JSON.parse(String(row.payload));return note.text===plan.text&&Number.isSafeInteger(note.createdAt)&&date(note.createdAt).schedule===day}))return;
         const [h,m]=new Intl.DateTimeFormat('en-GB',{timeZone:host.zone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(host.now())).split(':').map(Number);
         if(h!*60+m!<plan.minute)return;
         return {profile,draft:plan.text};
       }
       const previous=db.prepare("SELECT payload FROM desktop_notes WHERE deleted=0 AND role_id=?").all(role)
         .reduce((last,row)=>Math.max(last,Number(JSON.parse(String(row.payload)).createdAt)||0),0);
-      const history=this.history(role,previous).reverse();
-      if(!history.some(m=>m.author==='user')||history.some(m=>m.author==='user'&&notePrivacyBoundary(m.text)))return;
-      const content=JSON.stringify({day,...wakeContext(db,role,profile,settings(db).language,history),history});
-      if(Buffer.byteLength(content)>16384)return;
-      return {profile,content};
+      const prefs=settings(db),rows=this.history(role,previous,prefs.history??32);
+      const latest=rows.find(m=>m.author==='user'),source=latest?.source;
+      if(!source||rows.some(m=>m.author==='user'&&boardPrivacyBoundary(m.text)))return;
+      const history=rows.reverse().map(({author,text})=>({author,text}));
+      const payload={day,...wakeContext(db,role,profile,prefs.language,history),
+        history:rows.flatMap(m=>contactBubbles(m.author,m.parts??[m.text]))};
+      const fitted=outreachContext(payload,'idle');
+      if(!fitted?.payload.history?.some(m=>(m as {author:string}).author==='user'))return;
+      return {profile,content:fitted.request,source,history};
     };
     const initial=read();
     if(!initial)return;
+    const token='desktop-note-'+digest([role,initial.source]);
     const fingerprint=digest(initial);
-    const valid=()=>{repo.assertActive();const value=read();return value&&digest(value)===fingerprint};
+    let memoryCurrent=()=>true;
+    const valid=()=>{repo.assertActive();const value=read();return value&&digest(value)===fingerprint&&memoryCurrent()};
     let text=initial.draft;
     if(!text){
-      if(exists()||!initial.content)return;
+      if(exists(token)||!initial.content)return;
       const snap=this.models.snapshot(),p=snap.parameters;
       const bound=p.tokens??(snap.protocol==='anthropic-native'?4096:p.contextWindow??undefined);
       if(!bound&&gate.read()?.p.risk!=='explicit-unlimited')return;
@@ -390,18 +398,21 @@ export class CharacterWake{
       const ticket=gate.ticket(role,'idle',token,snap,reservation);
       ticket.preflight();
       const signal=AbortSignal.any([this.stop.signal,AbortSignal.timeout(35000)]);
+      const recall=await this.memory?.activityRecall(role,initial.history,signal);
+      const content=recall&&withWakeRead(initial.content,{kind:'memory.read',value:recall.value});
+      if(content&&recall)memoryCurrent=recall.valid;
       text=await abortable(callModel({url:target(snap.base,snap.protocol,snap.model,false),model:snap.model,
         key:snap.key,protocol:snap.protocol,signal,stream:false,strictSingle:true,transport:ticket.wrap(this.transport),
-        messages:[{role:'system',content:systemPrompt('desktop-note',{})},{role:'user',content:initial.content}],
+        messages:[{role:'system',content:systemPrompt('desktop-note',{})},{role:'user',content:content??initial.content}],
         nativeParameters:{top_k:p.topK,stop:p.stop},
         parameters:{frequency_penalty:p.frequency,presence_penalty:p.presence,temperature:p.temperature,top_p:p.topP,max_tokens:p.tokens},
         onHeaders(){},onProgress(){},onDispatch:bytes=>repo.transaction(()=>{
-          if(signal.aborted||exists()||!valid())throw Error('Stale board input');
+          if(signal.aborted||exists(token)||!valid())throw Error('Stale board input');
           ticket.reserve(bytes);
           const revision=db.prepare("SELECT revision FROM app_records WHERE domain='desktop-note-plan' AND id='plan'").get()?.revision;
           repo.life.mutate(randomUUID(),[{domain:'desktop-note-plan',id:'plan',role,expectedRevision:Number(revision??0),
             action:'save',payload:{day,roleId:role,attempt:token}}]);
-          claimed=true;
+          claimed=token;
         })}),signal);
       if(signal.aborted||!ticket.current()||!db.prepare("SELECT 1 FROM managed_calls WHERE token=? AND role=? AND state='settled'").get(token,role))return;
     }

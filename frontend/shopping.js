@@ -1,6 +1,6 @@
 function createShopping({state,systemLocale,systemText,route,view,esc,pic,role,name,messages,eligibleChatContext,
     save,saveState,walletRollback,runWalletTask,walletDebit,walletPaymentInfo,
-    walletPaymentError,requestGlobalText,textRequestFailure,generateAppImage,uiIcon,imageAPI,
+    walletPaymentError,requestGlobalText,characterPersona,textRequestFailure,generateAppImage,uiIcon,imageAPI,
     voiceAddressText,requiresArrivalConfirmation,arrivalButton,completeDeliveries,itemArt,
     itemChatCard,storeSearch,storeHeader,render,uuid}){
 const shopCatalog=[
@@ -257,15 +257,13 @@ async function shopRecommend({withImages=false}={}){
   const char=shopRole();
   const context=char?messages(char.id).filter(eligibleChatContext).filter(row=>typeof row.text==='string'&&row.text.trim()).slice(-16)
     .map(row=>({speaker:row.author==='user'?'User':'Char',text:row.text.slice(0,500)})):[];
-  if(!context.length){
-    shop.note='这段聊天暂无文字内容可用于推荐。';
-    shopRefresh();return;
-  }
+  if(!char)return;
+  const existingNames=(shopData().recommendations[char.id]||[]).slice(0,24).map(item=>item.title);
   shop.busy=true;shop.note='';shopRefresh();
   try{
     const answer=await requestGlobalText('shopping-recommendation',{
-      current:{text:'Recommend fictional shopping items.'},history:[],
-      app:{categories:JSON.stringify(shopModelCategories),conversation:JSON.stringify(context)}
+      current:{text:'Recommend fictional shopping items.'},history:[],persona:characterPersona(char),
+      app:{categories:JSON.stringify(shopModelCategories),conversation:JSON.stringify(context),existingNames:JSON.stringify(existingNames)}
     },AbortSignal.timeout(35000),undefined,{role:char?.id});
     const rows=JSON.parse(String(answer||'').trim().replace(/^```(?:json)?\s*|\s*```$/gi,''));
     const products=Array.isArray(rows)?rows.slice(0,6).flatMap(row=>{

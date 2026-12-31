@@ -10,13 +10,14 @@ export const receiptLimits={resultBytes:3584,totalBytes:8192};
 const estimate=(bytes:number)=>Math.ceil(bytes/3);
 const defaults={concurrency:1,queue:4,waitMs:5000,stepMs:20000,tokens:196608,
   ...receiptLimits,modelCalls:3,toolCalls:6};
+type ContactKind='exclusive'|'sense'|'idle'|'garden';
 type Pending={role:string;foreground:boolean;start:()=>void;cancel:(error:unknown)=>void};
 const limit=(code:string)=>new DirectFailure(code,429);
 
 // One instance per Fastify host. No pages or model arguments can change these limits.
 export class AgentGate {
   private readonly roles=new Set<string>();
-  private readonly contacts=new Map<string,AbortController>();
+  private readonly contacts=new Map<string,Map<ContactKind,AbortController>>();
   private readonly waiting:Pending[]=[];
   readonly limits:Readonly<Required<AgentLimits>>;
   constructor(config:AgentLimits={}){
@@ -33,16 +34,20 @@ export class AgentGate {
   mustWait(role:string){return this.busy(role)||this.roles.size>=this.limits.concurrency;}
   // Idle and sense checks skip busy roles before taking a claim. They already
   // hold a gateway slot and must not block a different role's chat tools.
-  async duringContact<T>(role:string,run:(signal:AbortSignal)=>Promise<T>):Promise<T|undefined>{
-    if(this.busy(role)||this.waiting.some(item=>item.role===role))return;
+  async duringContact<T>(role:string,run:(signal:AbortSignal)=>Promise<T>,kind:ContactKind='exclusive'):Promise<T|undefined>{
+    const active=this.contacts.get(role)??new Map<ContactKind,AbortController>();
+    if(this.roles.has(role)||this.waiting.some(item=>item.role===role)||active.has('exclusive')||
+       active.has(kind)||kind==='exclusive'&&active.size)return;
     const contact=new AbortController();
-    this.contacts.set(role,contact);
+    active.set(kind,contact);
+    this.contacts.set(role,active);
     try{return await run(contact.signal);}
     catch(error){
       if(contact.signal.aborted&&error===contact.signal.reason)return;
       throw error;
     }finally{
-      this.contacts.delete(role);
+      active.delete(kind);
+      if(!active.size)this.contacts.delete(role);
       this.drain();
     }
   }
@@ -82,7 +87,7 @@ export class AgentGate {
       const index=foreground?this.waiting.findIndex(item=>!item.foreground):-1;
       this.waiting.splice(index<0?this.waiting.length:index,0,entry);
       // An accepted chat supersedes idle work. Cleanup still owns the role until it finishes.
-      if(foreground)this.contacts.get(role)?.abort();
+      if(foreground)for(const contact of this.contacts.get(role)?.values()??[])contact.abort();
       this.drain();
     });
   }

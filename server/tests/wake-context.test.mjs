@@ -47,7 +47,7 @@ function fixture(t,additionalProfile=false){
         repo,models,transport,undefined,()=>true,new AbortController().signal,undefined,attempt,{run:batch},undefined,true);
     }finally{batch.finish(attempt.result??'failed');}
   }
-  return {calls,run,schedule,report:()=>wake.configure({role}),original:()=>repo.contactCandidate(role).context.history.at(-1).text};
+  return {calls,run,schedule,repo,report:()=>wake.configure({role}),original:()=>repo.contactCandidate(role).context.history.at(-1).text};
 }
 
 for(const sense of [false,true])for(const excess of ['pending','missed','profile']){
@@ -96,4 +96,29 @@ for(const sense of [false,true])test((sense?'Sense':'Fixed idle')+' keeps its tr
   const sent=JSON.parse(outreachContext(input).request);
   assert.deepEqual(sent,{...input,history:[]});
   assert.equal(input.history.length,2);
+});
+
+test('proactive context protects the recent exchange before optional background',()=>{
+  const history=[{author:'user',text:'A'.repeat(9000)},{author:'char',text:'Just answered'}];
+  for(const trigger of [undefined,'idle','event']){
+    const source={history,characterActivity:'B'.repeat(24000)};
+    const sent=JSON.parse(outreachContext(source,trigger).request);
+    assert.deepEqual(sent.history.map(m=>m.text.length),[9000,13]);
+    assert.deepEqual(sent.history,history);
+    assert.equal(sent.characterActivity,undefined);
+  }
+});
+
+for(const sense of [false,true])test((sense?'Sense':'Idle')+' receives recent user bubbles and the actual answer in order',async t=>{
+  const f=fixture(t);
+  const parts=['It was sunny.\nThen it rained.','I am home now.'];
+  const messages=[{author:'user',text:parts.join('\n'),bubbleParts:parts},{author:'char',text:'Glad you got home.'}];
+  for(const [i,m] of messages.entries())f.repo.conversations.saveMessages(role,randomUUID(),{action:'append',
+    messages:[{id:randomUUID(),profile:{role,...m,createdAt:start+1+i}}]});
+  f.schedule(6,note);
+  t.mock.timers.tick(6*minute);
+  await f.run(sense);
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(f.calls[0].record.history.slice(-3),[...parts.map(text=>({author:'user',text})),messages[1]]);
+  assert.equal(f.repo.contactCandidate(role).recent.at(-2).text,parts.join('\n'));
 });

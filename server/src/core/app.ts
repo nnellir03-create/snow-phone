@@ -6,6 +6,7 @@ import {promisify} from 'node:util';
 import {contact,type IdleClaim} from './account-jobs.ts';
 import {registerTimedWork} from './timed-work.ts';
 import {WakeService,wakeService} from './wake-service.ts';
+import {bindActivityMemory} from './activity-context.ts';
 import {registerMusic} from './private-music.ts';
 import type {ManagedBudget} from '../business/managed-budget.ts';
 import {gardenTarget} from './garden-write.ts';
@@ -220,6 +221,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     };
     const {memory,wakeWorker,dailyWorker}=authority&&(wake||daily)
       ?authority.repo.transaction(initialize):initialize();
+    if(accountId&&memory)bindActivityMemory(memory);
     if(authority){
       if(businessProfiles!==authority.repo)throw Error('Inconsistent business generation');
       // Account page reads only. Leave credentials, task streams, media, errors and ranges untouched.

@@ -10,7 +10,7 @@ const topic='那盏便携夹式阅读灯看起来正合适，你愿意把它当�
 const card='送给你的模拟订单 · 便携夹式阅读灯';
 
 async function replay(t,{user=topic,reply=card,at=9,link='same',extra={},role='A',hidden=false,
-  question=query,stored=reply,conflict=false}={}){
+  question=query,stored=reply,conflict=false,bubbleParts,storedUser=user}={}){
   t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-26T00:04:07Z')});
   const f=memoryFixture(t),history=[];
   for(let n=0;n<120;n++)f.add('演练日记 #'+n+'，散步。',{hours:2});
@@ -19,13 +19,13 @@ async function replay(t,{user=topic,reply=card,at=9,link='same',extra={},role='A
     const text=n===2?tea:n===at?user:n===10&&conflict?'后来我喝了杯梨汁。':'听歌散步 '+n;
     const answer=n===at?reply:'好的 '+n;
     const opts=n===at?{role,extra}:{};
-    const turn=f.add(text,{...opts,hours:((20-n)*40+10)/3600});
+    const turn=f.add(n===at?storedUser:text,{...opts,hours:((20-n)*40+10)/3600});
     const id=f.add(n===at?stored:answer,{author:'char',hours:((20-n)*40-10)/3600,
       role:n===at?role:'A',turn:n!==at||link==='same'?turn:link==='different'?randomUUID():null,
       extra:n===at&&link==='unbound'?{shopOrderId:'gift-'+turn}:
         n===at&&link==='wrong'?{shopOrderId:'gift-'+randomUUID()}:{}});
     if(n===at){userId=turn;replyId=id;}
-    history.push({role:'user',text},{role:'assistant',text:answer});
+    history.push({role:'user',text,...(n===at&&bubbleParts&&{bubbleParts})},{role:'assistant',text:answer});
     if(n===at&&link==='unbound'){
       f.add('那就选它吧。',{author:'char',turn,hours:((20-n)*40-20)/3600});
       history.push({role:'assistant',text:'那就选它吧。'});
@@ -76,4 +76,20 @@ for(const [name,options] of [
   ['conflicting drink',{conflict:true}]
 ])test('A recap cannot rely on '+name,async t=>{
   assert.equal((await replay(t,options)).hit,false);
+});
+
+test('A visible multi-bubble gift request corroborates the full source once',async t=>{
+  const bubbleParts=['我刚刚看见了一件东西。',topic],user=bubbleParts.join('\n');
+  const {before,after,hit,verify}=await replay(t,{user,bubbleParts,extra:{bubbleParts}});
+  assert.equal(before.includes(JSON.stringify(user)),false);
+  for(const part of bubbleParts)assert.equal(after.split(part).length,2);
+  assert.equal(after.split(card).length,2);
+  assert.ok(hit);
+  verify();
+});
+
+test('One matching bubble cannot corroborate a different saved gift request',async t=>{
+  const bubbleParts=['这是别人说的。',topic];
+  const result=await replay(t,{user:bubbleParts.join('\n'),bubbleParts,storedUser:topic});
+  assert.equal(result.hit,false);
 });

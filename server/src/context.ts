@@ -1,6 +1,6 @@
 import {Buffer} from 'node:buffer';
 import {z} from 'zod';
-import {fail, section, ServiceError, textInput} from './contracts.ts';
+import {fail, userBubbles, section, ServiceError, textInput} from './contracts.ts';
 import type {Message, ModelParams, TokenSections} from './contracts.ts';
 import type {ChatContext,ChatEntry,ChatRef,LocalMemoryRef} from './business/chat-context.ts';
 import {isCharacterScene,memoryPromptsV1,privateActivityV1,systemPrompt} from './prompts.ts';
@@ -9,7 +9,7 @@ type TextInput = z.infer<typeof textInput>;
 
 // Keep replies with the user message that opened their turn.
 export function trimOutreachTurn(history:readonly unknown[]){
-  const user=(row:unknown)=>!!row&&typeof row==='object'&&'author' in row&&row.author==='user';
+  const user=(row:unknown)=>!!row&&typeof row==='object'&&'author' in row&&row.author==='user'&&!('continuation' in row);
   const next=history.findIndex((row,i)=>i>0&&user(row));
   return next>0?history.slice(next):user(history[0])?history:history.slice(1);
 }
@@ -21,13 +21,13 @@ export function outreachContext(input:{history?:readonly unknown[];character?:{u
   const payload={...input};
   let request=JSON.stringify(payload);
   const tooLarge=()=>Buffer.byteLength(request)>limit;
-  if(managed)for(const field of ['insights','characterActivity','worldbook'] as const){
+  for(const field of ['insights','characterActivity','worldbook'] as const){
     if(!tooLarge())break;
     delete payload[field];
     request=JSON.stringify(payload);
   }
   while(tooLarge()&&payload.history&&payload.history.length>1){
-    const rest=managed?payload.history.slice(1):trimOutreachTurn(payload.history);
+    const rest=trimOutreachTurn(payload.history);
     if(rest===payload.history)break;
     payload.history=rest;
     request=JSON.stringify(payload);
@@ -111,11 +111,11 @@ export class LanguageScenes {
     'moment-update-with-image': {operations:['text'],history:0,worldbook:true},
     'habit-wake-up': {operations:['text'],history:8,defaultOutput:256},
     'together-invite-generate': {operations:['text'],history:12},
-    'together-invite': {operations:['text'],history:0},
+    'together-invite': {operations:['text'],history:12},
     'chat-image-scene': {operations:['text'],history:0,defaultOutput:512,context:z.strictObject({dialogue:section.min(1)})},
     'delivery-shops': {operations: ['text'], history: 0, defaultOutput: 3072, context: z.strictObject({theme: section, existingNames: section})},
     'phone-sync': {operations: ['text'], history: 0, defaultOutput: 4096, context: z.strictObject({phoneContext: section})},
-    'shopping-recommendation': {operations: ['text'], history: 0, defaultOutput: 2048, context: z.strictObject({categories: section, conversation: section})},
+    'shopping-recommendation': {operations: ['text'], history: 0, defaultOutput: 2048, context: z.strictObject({categories: section, conversation: section, existingNames:section.optional()})},
     'toys-chat': {operations: ['text'], history: 30, worldbook: true, context: z.strictObject({interactionPreferences: section})},
     'forum-generate': {operations: ['text', 'stream'], history: 0, output: generatedPosts,
       context: z.strictObject({locale, responseLanguage, countries: section.optional(), postCount: z.string().regex(/^(?:[1-9]|1\d|20)$/).optional(),
@@ -188,7 +188,7 @@ const estimate = (content: string) => Buffer.byteLength(content, 'utf8') + 12;
 export const estimateText = estimate;
 
 export type Selection={worldbook?:string;memory?:string;otherMemoryIncluded?:boolean;history?:string;requestedTurns?:number;includedTurns?:number;availableTurns?:number;historyReason?:string};
-type MemoryContext={localMemoryRefs?:LocalMemoryRef[];inputLimit?:number;selection?:Selection;tokens:TokenSections;messages:Message[];dialogueStart?:number;framingEstimate?:number};
+type MemoryContext={dialogueSources?:Map<Message,Message>;currentCount?:number;localMemoryRefs?:LocalMemoryRef[];inputLimit?:number;selection?:Selection;tokens:TokenSections;messages:Message[];dialogueStart?:number;framingEstimate?:number};
 export const memoryRoom=(context:MemoryContext)=>(context.inputLimit??24000)-(context.framingEstimate??0)-Object.values(context.tokens).reduce((n,cost)=>n+cost,0);
 
 // Old clients send a single opaque block. Never guess boundaries from user text.
@@ -337,7 +337,7 @@ export class ContextBuilder {
         for(const row of rows)if(picked.has(row.content)&&picked.get(row.content)!==row.id)omitted.set(row.id,'duplicate');
       }
       messages[0].content=instruction+(hasSource?memoryPromptsV1.materials:'')+'\n'+messages[0].content;
-      context.messages.splice(context.messages.length-1,0,...messages);
+      context.messages.splice(-(context.currentCount??1),0,...messages);
     }
     context.tokens.memory+=tokens;
     return {selected,tokens};
@@ -380,15 +380,18 @@ export class ContextBuilder {
       return true;
     };
 
-    const rules = systemPrompt(name, {actorKind:input.app?.actorKind,phoneContext:input.app?.phoneContext,maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
+    const rules = systemPrompt(name, {hasPerspective:Boolean(input.app?.perspective?.trim()),hasWish:Boolean(input.app?.wish?.trim()),
+      actorKind:input.app?.actorKind,phoneContext:input.app?.phoneContext,maxReplies: input.app?.singleBubble ? 1 : params.settings.maxReplies,
       media: Boolean(input.app?.media),habitStatus: Boolean(input.app?.habitStatus),
       toolReactions: !!params.mcp&&Boolean(input.app?.reactions), stickers:Boolean(input.app?.stickers),
       reactions: !params.mcp&&Boolean(input.app?.reactions), texting: Boolean(input.app?.texting), avatarChange:!params.mcp&&input.app?.avatarChange==='enabled', musicShare:!params.mcp&&Boolean(input.app?.musicComments), splitBubbles:input.app?.splitBubbles==='enabled'&&!input.app?.singleBubble})+
       (input.userAvatar?' The attached image is the user’s profile avatar. Use it only as visual reference for the user’s appearance.':'');
-    if (!take('system', 'system', rules) || !take('current', 'user', input.current.text)) {
+    const chat=name==='private-chat'?params.chat:undefined;
+    const parts=userBubbles(input.current.text,chat?chat.currentParts:name==='private-chat'?input.current.bubbleParts:undefined);
+    if (!take('system', 'system', rules) || !parts.every(text=>take('current','user',text))) {
       return fail(422, 'context_budget_exceeded');
     }
-    const current = messages.pop()!;
+    const current=messages.splice(-parts.length);
     const appContent=input.app?'Application context\n'+JSON.stringify(input.app):undefined;
     const {characterActivity,...baseApp}=input.app??{};
     const optionalActivity=name==='private-chat'&&characterActivity!==undefined;
@@ -396,7 +399,7 @@ export class ContextBuilder {
     if (input.persona) {
       const personaContent='Persona\n'+JSON.stringify(input.persona);
       const forumAuthor=name==='forum-character-post';
-      const selectFields=isCharacterScene(name,input.app?.actorKind);
+      const selectFields=name==='shopping-recommendation'||isCharacterScene(name,input.app?.actorKind);
       const personaBudget=remaining-(selectFields&&requiredApp?estimate(requiredApp):0);
       if (estimate(personaContent)<=personaBudget) take('persona','user',personaContent);
       else if (selectFields) {
@@ -426,7 +429,6 @@ export class ContextBuilder {
     }
     if(context&&!take('app','user',context))return fail(422,'context_budget_exceeded');
     const selection:Selection={};
-    const chat=name==='private-chat'?params.chat:undefined;
     // Keep every visible chat bubble and its reference together in the same budget.
     // Calls and notices retain their position without receiving an action target.
     const header='Message references in dialogue order, current last. Use IDs before ":". U=user, A=archived user, C=character, W=withdrawable character, null=no reference.\n';
@@ -442,8 +444,8 @@ export class ContextBuilder {
       return JSON.stringify(register(target)+':'+tag);
     };
     if(chat){
-      lines.push(registerLine(chat.current));
-      const baseCost=estimate(header+'['+lines[0]+']');
+      lines.push(...parts.map(()=>registerLine(chat.current)));
+      const baseCost=estimate(header+'['+lines.join(',')+']');
       if(baseCost<=remaining)remaining-=baseCost;
       else {refs.length=0;lines.length=0;ids.clear();}
     }
@@ -474,7 +476,10 @@ export class ContextBuilder {
     const history:ChatEntry[] = chat?.history??input.history.filter(item => !(input.current.id && item.id === input.current.id) &&
       !(item === latest && !item.id && item.role === 'user' && item.text === input.current.text));
     const count = (name === 'voice-call-text' ? params.settings.callHistory : params.settings.history) ?? scene.history;
-    const {window,available}=historyWindow(history,chat?.summary&&count?history.length:count);
+    const {window:turns,available}=historyWindow(history,chat?.summary&&count?history.length:count);
+    // Expand after selecting turns so a single send stays atomic for history and budgeting.
+    const window=name==='private-chat'?turns.map(turn=>turn.flatMap(m=>
+      m.role==='user'&&m.bubbleParts?userBubbles(m.text,m.bubbleParts).map(text=>({...m,text})):m)):turns;
     // Quotes and required fields take precedence. Protect the most recent
     // complete turn when possible, then leave the authorized recall its share.
     const latestTurn=window.at(-1)??[];
@@ -507,7 +512,7 @@ export class ContextBuilder {
     const latestFits=name==='private-chat'&&latestCost<=free;
     const keepLatest=latestFits?latestCost:0;
     // A verified mark still needs its own space when its turn cannot travel.
-    const net=chat&&latestCost>free?memories:memories.filter(text=>!latestTurn.some(m=>m.text===text));
+    const net=chat&&latestCost>free?memories:memories.filter(text=>!turns.at(-1)?.some(m=>m.text===text));
     // Bound chat and recall-aware requests keep the last exchange intact.
     // Legacy unbound marked replies retain their atomic saved-memory fallback.
     const protectLatest=latestFits&&latestTurn.length&&
@@ -540,7 +545,7 @@ export class ContextBuilder {
         quoteCost-=quoteCredit.get(ref.id)!;
         quoteCredit.delete(ref.id);
       }
-      if(unseen.length)unseen=unseen.filter(text=>!turn.some(row=>row.text===text));
+      if(unseen.length)unseen=unseen.filter(text=>!turns[index].some(row=>row.text===text));
       // A longer suffix can free more space by eliminating escaped JSON text.
       if(cost+refCost+quoteCost+(reserve?memoryCost(unseen):0)>remaining)continue;
       reserved=refCost+quoteCost;
@@ -573,15 +578,24 @@ export class ContextBuilder {
       for(const {target,content,pointer} of quoted)
         take('app','user',target&&included.has(target.id)?pointer:content);
       if(lines.length){
-        remaining+=estimate(header+'['+lines[0]+']');
-        const index=lines.slice(0,selected.length+1).reverse();
+        remaining+=estimate(header+'['+lines.slice(0,parts.length).join(',')+']');
+        const index=lines.slice(0,selected.length+parts.length).reverse();
         take('app','user',header+'['+index.join(',')+']');
         for(let i=0;i<visibleRefs;i++)chatRefs.set('m'+(i+1),refs[i]);
       }
     }
-    messages.push(...selected.map(({role, text}) => ({role, content: text})), current);
-    const recent=window.slice(Math.max(first,window.length-3)).flat().filter(m=>!m.withdrawn).map(m=>m.text);
-    return {messages,tokens,selection,framingEstimate:4,dialogueStart,recent,...(chatRefs&&{chatRefs}),
+    // Match recall evidence against whole sends. Key each original by its first
+    // visible bubble, keeping reference labels and partial sends out of the proof.
+    const dialogue=selected.map(({role,text})=>({role,content:text}));
+    const dialogueSources=new Map<Message,Message>();
+    let offset=0;
+    for(const turn of turns.slice(first))for(const row of turn){
+      dialogueSources.set(dialogue[offset],{role:row.role,content:row.text});
+      offset+=name==='private-chat'&&row.role==='user'&&row.bubbleParts?userBubbles(row.text,row.bubbleParts).length:1;
+    }
+    messages.push(...dialogue,...current);
+    const recent=turns.slice(Math.max(first,turns.length-3)).flat().filter(m=>!m.withdrawn).map(m=>m.text);
+    return {messages,tokens,selection,framingEstimate:4,dialogueStart,dialogueSources,recent,currentCount:current.length,...(chatRefs&&{chatRefs}),
       ...(localMemoryRefs.length&&{localMemoryRefs})};
   }
 }

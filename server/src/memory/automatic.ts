@@ -2,6 +2,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {fail} from '../contracts.ts';
 import {automaticWeights,spaceId,spaceLinks,spacePolicy} from './spaces.ts';
 import {topical,type LocalIndex} from './hybrid.ts';
+import {embeddingTimeoutMs} from './cloud.ts';
 import {declinesLookup,memoryPrivacyBoundary,scopedObject} from '../core/tool-selection.ts';
 import {catalog,materialRows,materials,tagged} from './catalog.ts';
 import {detailsFor,retired,staleReceipts} from './facts.ts';
@@ -17,7 +18,11 @@ import type {MemoryService} from './service.ts';
 // the receipt under its actual author, including a revoked or replaced source.
 export function currentMemories(w:MemoryWriter,role:string,rows:Bucket[]){
   if(!rows.length)return rows;
-  const past=retired(w,role),info=detailsFor(w,role,rows);
+  return activeMemories(w,role,rows,detailsFor(w,role,rows));
+}
+
+function activeMemories(w:MemoryWriter,role:string,rows:Bucket[],info:ReadonlyMap<string,{state?:string}|undefined>){
+  const past=retired(w,role);
   const extracted=rows.filter(r=>r.material?.extracted).map(r=>r.id);
   if(extracted.length){
     const ids=JSON.stringify(extracted),live=new Set<string>();
@@ -230,7 +235,12 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   if(phrase?.refused||!keys.length)return empty('no_topic');
   const weights=automaticWeights(w,role);
   const space=spaceId(w,role),revision=service.revision(role),schedule=spacePolicy(w,space).revision;
-  const rows=currentMemories(w,role,service.modelRows(role,materialRows(materials(w,role),false,false)));
+  // These rows come directly from the authorized account store. Use the
+  // same snapshot for state and content. Revalidate after asynchronous
+  // work and at dispatch, never reuse a snapshot across turns.
+  const snapshot=materials(w,role,undefined,true);
+  const rows=activeMemories(w,role,materialRows(snapshot,false,false).filter(row=>!w.filteredDomain(row)),
+    new Map(snapshot.map(m=>[m.id,m.details])));
   // An isolated phrase is insufficient. Require one literal referent in
   // current evidence and physical placement in the original body, never
   // tags or a bare location that could describe an audience.
@@ -248,7 +258,10 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   const related:Bucket[]=[],scores=new Map<string,number>(),matched=new Map<string,number[]>();
   const topicTerms=keys.filter(k=>!(/^(?:work|home|time|place|people|stuff|things|feel|today|every|会让|让我|时候|怎么|什么|事情|地方)$/u.test(k)));
   const patterns=topicTerms.map(k=>/^\p{Script=Han}/u.test(k)?k:new RegExp('(?<![\\p{L}\\d])'+k+'(?![\\p{L}\\d])','u'));
-  const pool=tagged(rows,catalog(w,role)).filter(row=>{
+  const original=new Map(rows.map(r=>[r.id,r]));
+  const withLabels=(items:Bucket[])=>weights.enabled&&weights.tags?tagged(items,catalog(w,role)):items;
+  const candidates=withLabels(rows);
+  const pool=candidates.filter(row=>{
     if(referent&&row.id!==referent.id)return false;
     const body=(row.title+' '+row.content).normalize('NFKC').toLowerCase();
     if(!limits.allow(row)||match&&!match(row)||day!==undefined&&weekday(body)!==day||phrase?.strict&&!phrase.literal.test(body)||
@@ -265,12 +278,19 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   guard();
   trace.eligible=pool.length;
   if(!pool.length)return empty('empty');
-  const ordered=[...scores.values()].sort((a,b)=>b-a),best=ordered[0],margin=best-(ordered[1]??0);
+  let best=0,second=0;
+  for(const score of scores.values()){
+    if(score>=best){second=best;best=score}
+    else if(score>second)second=score;
+  }
+  const margin=best-second;
   const local=best?pool.filter(row=>scores.get(row.id)===best):related.length===1?related:[];
   const literal=keys.join(' '),eligible=new Set(local.map(r=>r.id));
   const branches=[{text:literal,tokens:new Set(spaceQuery(literal).tokens),ids:eligible}];
   const threshold=spaceThreshold(weights);
-  const localRank=rankSpace(pool,literal,weights,[],[],best?[]:local,threshold,branches);
+  // Only branch members can earn a local score. Keep the full pool for
+  // semantic comparison and relationship expansion later.
+  const localRank=rankSpace(local,literal,weights,[],[],best?[]:local,threshold,branches);
   // Count candidates before disambiguation. Only the final ranking can
   // attribute a channel to a row delivered to the conversation.
   for(const {parts} of localRank.diagnostics){
@@ -351,18 +371,23 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
         verify();bound.verify();
         if(index.encoder?.version!==version||index.encoder.dimensions!==dimensions)fail(403,'memory_stale');
       };
-      const stop=AbortSignal.timeout(500);
+      const stop=AbortSignal.timeout(embeddingTimeoutMs);
       const signal=options?.signal?AbortSignal.any([options.signal,stop]):stop;
       const stamp=w.db.prepare('SELECT total_changes() AS changes,data_version FROM pragma_data_version');
       let previous=stamp.get();
-      const current=()=>{
-        guard();verifyIndex();
+      const verifySnapshot=()=>{
+        verifyIndex();
         const now=stamp.get();
         if(isDeepStrictEqual(previous,now))return;
-        if(service.modelRows(role,expand).length!==expand.length||index.status(role,expand).ready!==trace.vectorReady)
+        // Another application may commit during encoding. Validate source
+        // rows without their ranking labels, then compare live labels too.
+        const live=service.modelRows(role,expand.map(r=>original.get(r.id)!));
+        if(live.length!==expand.length||!isDeepStrictEqual(withLabels(live),expand)||
+          currentMemories(w,role,live).length!==expand.length||index.status(role,expand).ready!==trace.vectorReady)
           fail(403,'memory_stale');
         previous=now;
       };
+      const current=()=>{guard();verifySnapshot()};
       const result=await spaceSemantic(index,role,expand,text,weights,signal,current,undefined,{ready:trace.vectorReady,episodes});
       guard();verify();
       if(stop.aborted||!result){
@@ -371,7 +396,7 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
       }else{
         trace.semantic=trace.vectorReady<expand.length?'partial':'ready';
         semantic=result;
-        if(result.length)verifyVector=verifyIndex;
+        if(result.length)verifyVector=verifySnapshot;
       }
     }
   }
@@ -408,7 +433,6 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
     if(links>0){parts.links=links;trace.hits.links++}
     trace.contributions.set(hit.id,parts);
   }
-  const original=new Map(rows.map(r=>[r.id,r]));
   trace.verify=()=>{
     verify();verifyVector?.();
     if(episodes&&!isDeepStrictEqual(relations,relevantLinks()))fail(403,'memory_stale');

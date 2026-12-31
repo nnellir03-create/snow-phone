@@ -29,11 +29,17 @@ export const modelParams = z.strictObject({
 });
 export type ModelParams = z.infer<typeof modelParams>;
 export const section = z.string().max(16000);
+// A bubble boundary may only subdivide the original text, never replace it.
+export function userBubbles(text:string,parts:unknown):string[]{
+  return Array.isArray(parts)&&parts.length>1&&parts.length<=text.length&&
+    parts.every(value=>typeof value==='string'&&value.length>0)&&parts.join('\n')===text?parts:[text];
+}
+const bubbleParts=z.array(section.min(1)).max(8000).optional();
 export const textInput = z.strictObject({
-  current: z.strictObject({id: id.optional(), text: section.min(1)}),
+  current: z.strictObject({id: id.optional(), text: section.min(1), bubbleParts}),
   persona: z.record(id, section).optional(),
   userAvatar: z.string().max(65536).regex(/^[A-Za-z0-9+/]+={0,2}$/).optional(),
-  history: z.array(z.strictObject({id: id.optional(), role: z.enum(['user', 'assistant']), text: section})).max(100),
+  history: z.array(z.strictObject({id: id.optional(), role: z.enum(['user', 'assistant']), text: section, bubbleParts})).max(100),
   worldbook: section.optional(),
   worldbookLimited: z.boolean().optional(),
   // UTF-16 lengths of the heading and each complete entry, in wire order.

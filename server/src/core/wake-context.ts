@@ -14,6 +14,12 @@ function tokens(s:string){
   const wide=(s.match(/[\u2e80-\u9fff\uac00-\ud7af]/gu)||[]).length;
   return wide+Math.ceil((Array.from(s).length-wide)/4);
 }
+// Project the same saved character card before each scene applies its own audience and byte budget.
+export function characterCard(p:Record<string,unknown>){
+  return {name:p.name||p.nickname||'Char',nickname:p.nickname,gender:p.gender,personality:p.personality,
+    identity:p.identity,behavior:p.behavior,chatPrompt:p.chatPrompt,background:p.bs,relation:p.relation,prompt:p.prompt,
+    foodLikes:p.foodLikes,foodDislikes:p.foodDislikes,foodReview:p.foodReview};
+}
 export function roleProfileFields(profile:Record<string,unknown>,budget:number):Record<string,string>{
   // Preserve short fields. Only the request gets explicitly labelled excerpts of over-budget fields.
   const fields=Object.fromEntries(Object.entries(profile).filter((entry):entry is [string,string]=>typeof entry[1]==='string'));
@@ -33,10 +39,7 @@ export function roleProfileFields(profile:Record<string,unknown>,budget:number):
 }
 export function wakeContext(db:DatabaseSync,role:string,p:Record<string,unknown>,language:unknown,history:readonly {text:string}[]){
   const user=JSON.parse(String(db.prepare("SELECT payload FROM profiles WHERE kind='user'").get()?.payload??'{}'));
-  const character={...roleProfileFields({name:plain(p.name),nickname:plain(p.nickname),gender:plain(p.gender),personality:plain(p.personality),
-    identity:plain(p.identity),behavior:plain(p.behavior),chatPrompt:plain(p.chatPrompt),
-    background:plain(p.bs),relation:plain(p.relation),prompt:plain(p.prompt),
-    foodLikes:plain(p.foodLikes),foodDislikes:plain(p.foodDislikes),foodReview:plain(p.foodReview)},12000),
+  const character={...roleProfileFields(characterCard(p),12000),
     userName:plain(user.name),
     userNickname:plain(user.nickname),userPersona:plain(user.persona)};
   const blocks:string[]=[];

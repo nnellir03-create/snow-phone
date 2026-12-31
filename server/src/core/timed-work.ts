@@ -42,7 +42,7 @@ export function registerTimedWork(app:FastifyInstance,access:LocalAccess,repo:Pr
           tasks.push({role:String(plan.role),kind,day});
       }
     }
-    if(couple&&crossed(invitationMinute)){
+    if(couple&&minute>=invitationMinute&&roles.some(r=>r.role===couple.role&&r.invitationAllowed)){
       const {invitation,role}=couple,kind='together-invite-generate';
       if((invitation?.day!==day||!invitation.done&&!invitation.question&&!invitation.generationAttempted&&!invitation.generationError)
          &&unsent(role,kind,day))tasks.push({role,kind,day});

@@ -127,13 +127,14 @@ export function profile(w:MemoryWriter,role:string,rows:Bucket[],meta=catalog(w,
   });
 }
 
-export function materials(w:MemoryWriter,role:string,ids?:string[]):Material[]{
+export function materials(w:MemoryWriter,role:string,ids?:string[],notesOnly=false):Material[]{
   const rows=w.account||sharedSpace(w,role)?[]:ids?w.db.prepare('SELECT * FROM memory_materials WHERE role_id=? AND id IN (SELECT value FROM json_each(?))')
     .all(role,JSON.stringify(ids)):w.db.prepare('SELECT * FROM memory_materials WHERE role_id=?').all(role);
   const result:Material[]=rows.map(row=>({...JSON.parse(String(row.value)),kind:row.kind,id:row.id}));
   if(w.account){
     const space=spaceId(w,role);
-    const nodes=w.db.prepare('SELECT * FROM memory_entities WHERE space=? AND (role_id IS NULL OR role_id=?) AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))')
+    const nodes=w.db.prepare('SELECT * FROM memory_entities WHERE space=? AND (role_id IS NULL OR role_id=?) AND (? IS NULL OR id IN (SELECT value FROM json_each(?)))'+
+      (notesOnly?" AND kind<>'document'":''))
       .all(space,role,ids?1:null,JSON.stringify(ids??[]));
     // Old space records predate the history marker. Resolve the author via
     // the receipt even when another member is reading a shared space. Either

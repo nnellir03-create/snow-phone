@@ -141,6 +141,44 @@ test('A temporal particle following the noun does not veto an exact Chinese matc
   assert.equal(f.calls.length,0);
 });
 
+test('Automatic ranking reads the account material snapshot once before dispatch',async t=>{
+  const f=await fixture(t);
+  const sql=t.mock.method(f.db,'prepare');
+  const {rows}=await f.search(paraphrase);
+  assert.deepEqual(rows,[original]);
+  const loads=sql.mock.calls.filter(({arguments:[query]})=>/SELECT \* FROM memory_entities WHERE space=/.test(query));
+  assert.equal(loads.length,1);
+});
+
+for(const changed of [false,true])test('Tagged ranking revalidates only current evidence during other writes • '+changed,async t=>{
+  const f=await fixture(t,{index:false,hybrid:{...weights,tags:1}});
+  const id=await f.add('The summer camp choir sang at sunset.','Trip',['summer camp']);
+  await f.action({action:'indexBatch'});
+  f.before=()=>{
+    if(changed)f.db.prepare("UPDATE memory_entities SET tags='[]' WHERE id=?").run(id);
+    else f.db.exec('CREATE TEMP TABLE activity(n INTEGER); INSERT INTO activity VALUES(1)');
+  };
+  if(changed)await assert.rejects(f.search(paraphrase));
+  else assert.deepEqual((await f.search(paraphrase)).rows,[original]);
+});
+
+test('Slow whole-turn semantic evidence survives the former 500 ms cutoff',async t=>{
+  const f=await fixture(t,{index:false,hybrid:{...weights,tags:1}});
+  const answer='The summer camp choir sang at sunset.';
+  await f.add(answer,'Trip',['summer camp']);
+  for(let i=0;i<10;i++)await f.add('The summer camp lantern workshop in '+(2001+i)+'.','Trip',i<2?['summer camp']:[]);
+  await f.action({action:'indexBatch'});
+  f.calls.length=0;
+  f.before=()=>new Promise(resolve=>setTimeout(resolve,650));
+  const query='I miss those summer camp evenings.';
+  const {rows,trace}=await f.search(query);
+  assert.deepEqual(f.calls,[['query: '+query]]);
+  assert.equal(trace.hits.lexical,11);
+  assert.equal(trace.hits.tags,3);
+  assert.equal(trace.semantic,'ready');
+  assert.deepEqual(rows,[answer]);
+});
+
 for(const mode of ['failed','timeout','cancel','changed','revoked']){
   test('Semantic query safety • '+mode,async t=>{
     const f=await fixture(t,{policy:'always'});

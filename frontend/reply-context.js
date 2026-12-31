@@ -19,11 +19,18 @@ function createReplyContext({state,messages,eligibleChatContext,worldbookContext
       .filter(key=>typeof state.settings[key]==='number').map(key=>[key,state.settings[key]]));
     return {prior,memories,allowReaction,parameters};
   }
-  function compose({id,char,turnId,text,prior}){
+  function boundaries(item){
+    if(item?.author!=='user'||!Array.isArray(item.bubbleParts))return;
+    const parts=item.bubbleParts;
+    if(item.kind==='voiceMessage'&&item.voiceCaption&&item.text.startsWith(item.voiceCaption+'\n'))
+      return {bubbleParts:[...parts,item.text.slice(item.voiceCaption.length+1)]};
+    return {bubbleParts:parts};
+  }
+  function compose({id,char,turnId,text,prior,message}){
     const worldbookLayout=[];
     const worldbook=worldbookContext('chat',id,[...prior.map(item=>String(item.text)),text],16000,worldbookLayout);
-    return {current:{id:turnId,text},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
-        text:String(item.text)})),persona:chatPersona(char),worldbook:worldbook||undefined,worldbookLayout:worldbookLayout.length?worldbookLayout:undefined,
+    return {current:{id:turnId,text,...boundaries(message)},history:prior.map((item,index)=>({id:'prior-'+index,role:item.author==='user'?'user':'assistant',
+        text:String(item.text),...boundaries(item)})),persona:chatPersona(char),worldbook:worldbook||undefined,worldbookLayout:worldbookLayout.length?worldbookLayout:undefined,
         worldbookLimited:worldbookLayout.limited||undefined};
   }
   function stickerCatalog(restricted){

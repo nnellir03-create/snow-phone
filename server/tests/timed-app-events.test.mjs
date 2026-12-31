@@ -36,15 +36,15 @@ function fixture(t){
   const transport=async(_,request)=>{
     await state.before?.();
     if(request.beforeSend?.()===false)throw Error('cancelled');
-    state.calls++;
+    state.last=JSON.parse(request.body);state.calls++;
     await state.sent?.(request.signal);
     return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:'{"publishAt":"17:30","text":"See you."}'}}]});
   };
   registerPrivateChat(app,{authorize:()=> 'synthetic'},config,transport,{},...Array(14).fill(undefined),
     gate,...Array(5).fill(undefined),()=>state.active,undefined,repo.conversations,repo);
-  const send=(scene,timed={role:'a',day,zone:'UTC'},role='a',appData)=>app.inject({method:'POST',url:'/api/v1/b2/language/'+scene,
+  const send=(scene,timed={role:'a',day,zone:'UTC'},role='a',appData,chatImages)=>app.inject({method:'POST',url:'/api/v1/b2/language/'+scene,
     headers:{'x-sp-bill-role':role},payload:{turnId:randomUUID(),attemptId:randomUUID(),stream:false,context:{},
-      ...(timed&&{timed}),input:{current:{text:'Write a note.'},history:[],app:appData??(scene===note?{localTime:'17:02'}:{invitationKind:'guess'})}}});
+      ...(timed&&{timed}),chatImages,input:{current:{text:'Write a note.'},history:[],app:appData??(scene===note?{localTime:'17:02'}:{invitationKind:'guess'})}}});
   return {state,gate,send,select,repo};
 }
 
@@ -88,6 +88,20 @@ for(const scene of [note,invite]){
   });
 }
 
+for(const mode of ['manual','denied','granted','revoked'])test('automatic account invitation dispatch '+mode,async t=>{
+  const {repo,send,state}=fixture(t);
+  const grant=enabled=>repo.save('char','a',repo.get('char','a').revision,{name:'a',permissions:{0:enabled}},randomUUID(),randomUUID());
+  grant(mode==='granted'||mode==='revoked');
+  repo.social.saveRecord(randomUUID(),{domain:'couple',id:'a',role:'a',expectedRevision:1,value:{
+    acceptedAt:now-10000,invitation:{day,generationAttempted:true,...(mode!=='manual'&&{generationAutomatic:true})}}});
+  if(mode==='revoked')state.before=()=>grant(false);
+  const response=await send(invite,undefined,'a',{invitationKind:'open'});
+  const expected=mode==='manual'||mode==='granted';
+  assert.equal(state.calls,expected?1:0);
+  if(expected)assert.equal(response.statusCode,200,response.body);
+  else assert.ok(response.statusCode>=400);
+});
+
 test('a standalone habit check-in needs an eligible persisted batch even without sense access',async t=>{
   const {send,state,repo}=fixture(t);
   const scene='habit-wake-up',habitAt=now-80000;
@@ -109,6 +123,16 @@ test('a standalone habit check-in needs an eligible persisted batch even without
   assert.equal(accepted.statusCode,200,accepted.body);
   assert.equal((await run()).statusCode,403);
   assert.equal(state.calls,1);
+});
+
+for(const change of ['garden','relationship','invitation'])test('page invitation during concurrent '+change+' update',async t=>{
+  const {repo,send,state}=fixture(t);
+  const value=change==='garden'?{garden:{name:'new'}}:change==='relationship'?{acceptedAt:now-5000}:
+    {invitation:{day,kind:'guess',generationAttempted:true,question:'Replacement'}};
+  state.sent=()=>repo.social.saveRecord(randomUUID(),{domain:'couple',id:'a',role:'a',expectedRevision:1,value});
+  const result=await send(invite);
+  assert.equal(state.calls,1);
+  assert.equal(result.statusCode,change==='garden'?200:409,result.body);
 });
 
 test('an invitation rechecks the selected couple just before dispatch',async t=>{
@@ -148,7 +172,7 @@ test('private chat cancels a running desktop plan and waits for cleanup',async t
 for(const legacy of [false,true])for(const busy of [note,invite,undefined])test(
   (legacy?'Unknown session lifetime: ':'Known session lifetime: ')+(busy?
   'account page retries '+busy+' once after the private turn releases the role':
-  'a refused renewal after seventeen hours cannot write or replay the missed invitation on reload'),{timeout:30000},async t=>{
+  'a refused renewal cannot write and a restored session catches up the invitation once'),{timeout:30000},async t=>{
   const root=await mkdtemp(join(tmpdir(),'timed-app-'));
   let app,browser,channel;
   t.after(async()=>{
@@ -163,7 +187,7 @@ for(const legacy of [false,true])for(const busy of [note,invite,undefined])test(
     const content=calls.length===1?'{"publishAt":"19:00","text":"Synthetic note."}':'Which one?';
     return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content}}]});
   };
-  const target=await account(root,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{}}],
+  const target=await account(root,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}}],
     settings:{systemLanguage:'zh-CN'},messages:[],notes:[],togetherRoleId:'a',couples:{a:{acceptedAt:Date.parse(day)-86400000}}},options=>{
     const config=options.repository,base='https://synthetic.example/v1/';
     config.approve(base,0);
@@ -265,19 +289,26 @@ for(const legacy of [false,true])for(const busy of [note,invite,undefined])test(
     assert.equal(polls.length,priorPolls+(legacy?1:0));
     assert.deepEqual(repo.watermark(),before);
     await page.unroute(renew);
+    const delivered=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/api/v1/business/page')&&
+      r.request().postData().includes('"question":"Which one?"'));
     await page.reload({waitUntil:'networkidle'});
     await page.locator('#dock [data-go=messages]').waitFor();
+    await advance(61000);
+    assert.equal((await delivered).status(),200);
+    await page.waitForFunction(()=>globalThis.settled());
     const read=page.waitForResponse(r=>r.url().endsWith('/timed-work')&&r.status()===200);
     await advance(61000);
     assert.deepEqual((await (await read).json()).tasks,[]);
     await page.waitForLoadState('networkidle');
-    assert.deepEqual(requests,[note]);
-    assert.equal(calls.length,1);
-    assert.equal(invitation(),undefined);
-    assert.deepEqual(repo.watermark(),before);
+    assert.deepEqual(requests,[note,invite]);
+    assert.equal(calls.length,2);
+    assert.equal(invitation().question,'Which one?');
+    assert.deepEqual(plan(),saved);
+    assert.notDeepEqual(repo.watermark(),before);
     return;
   }
   await deliver(17*3600000,invite);
+  assert.equal(invitation().generationAutomatic,true);
   assert.equal(invitation().question,'Which one?');
   await advance(125000);
   await page.waitForLoadState('networkidle');
@@ -286,4 +317,33 @@ for(const legacy of [false,true])for(const busy of [note,invite,undefined])test(
   assert.ok(polls.every(item=>item.openedAt===Date.parse(day)-2000&&item.zone==='UTC'&&item.desktopRole==='a'));
   assert.equal(calls.length,2);
   assert.deepEqual(plan(),saved);
+});
+for(const kind of ['answer','photo','guess'])test('open generation accepts an unfinished legacy invitation of type '+kind,async t=>{
+  const {repo,send,state}=fixture(t);
+  repo.social.saveRecord(randomUUID(),{domain:'couple',id:'a',role:'a',expectedRevision:1,
+    value:{invitation:{day,kind,generationAttempted:true}}});
+  const generated=await send(invite,undefined,'a',{invitationKind:'open'});
+  assert.equal(generated.statusCode,200,generated.body);
+  assert.equal(state.calls,1);
+  assert.equal((await send(invite,undefined,'a',{invitationKind:'open'})).statusCode,403);
+  assert.equal(state.calls,1);
+});
+
+test('a daily invitation can choose its own topic and request one photo',async t=>{
+  const {repo,send,state}=fixture(t);
+  repo.social.saveRecord(randomUUID(),{domain:'couple',id:'a',role:'a',expectedRevision:1,
+    value:{invitation:{day,generationAttempted:true}}});
+  const generated=await send(invite,undefined,'a',{invitationKind:'open'});
+  assert.equal(generated.statusCode,200,generated.body);
+  assert.match(state.last.messages[0].content,/"kind".*"question"/);
+  assert.doesNotMatch(state.last.messages[0].content,/guess invitation|supplied activity/);
+  const base64=Buffer.from([255,216,255,...Array(20).fill(0),255,217]).toString('base64');
+  const photo={kind:'photo',base64},app={invitationKind:'photo',question:'Show me your garden?'};
+  const reply=(photos,fields=app)=>send('together-invite',null,'a',fields,photos);
+  assert.equal((await reply([photo])).statusCode,200);
+  assert.ok(JSON.stringify(state.last).includes(base64));
+  assert.equal((await reply([photo,photo])).statusCode,400);
+  assert.equal((await reply([photo],{invitationKind:'answer'})).statusCode,400);
+  assert.equal((await reply([{...photo,kind:'sticker'}])).statusCode,400);
+  assert.equal(state.calls,2);
 });

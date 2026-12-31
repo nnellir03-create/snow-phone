@@ -111,9 +111,20 @@ test('a selected couple may trigger at 17:00, while an attempted invitation stay
   assert.deepEqual(await list(),[]);
   t.mock.timers.tick(1000);
   assert.deepEqual(await list(),['together-invite-generate']);
-  assert.deepEqual(await list({openedAt:Date.now()}),[]);
+  assert.deepEqual(await list({openedAt:Date.now()}),['together-invite-generate']);
   social('couple',role,role,{acceptedAt,invitation:{day,kind:'guess',generationAttempted:true}},1);
   assert.deepEqual(await list(),[]);
+});
+
+test('automatic account invitation listing follows only the selected role’s contact permission',async t=>{
+  const {repo,list,grant}=fixture(t);
+  repo.social.saveRecord(randomUUID(),{domain:'social-settings',id:'selection',role:null,expectedRevision:0,value:{togetherRoleId:role}});
+  repo.social.saveRecord(randomUUID(),{domain:'couple',id:role,role,expectedRevision:0,value:{acceptedAt:start-10000}});
+  t.mock.timers.tick(1000);
+  grant(false);
+  assert.deepEqual(await list({openedAt:Date.now()}),[]);
+  grant(true);
+  assert.deepEqual(await list({openedAt:Date.now()}),['together-invite-generate']);
 });
 
 test('a malformed legacy permission value cannot block other roles or enable timed contact',async t=>{
@@ -183,4 +194,11 @@ test('a delayed habit requires inactivity and a saved batch, then shares one dis
   const reopen=new ProfileRepository(file);
   try{assert.equal(run(reopen),undefined);}
   finally{reopen.close();}
+});
+test('late opening offers today’s invitation once, without backfilling past days',async t=>{
+  const {repo,list}=fixture(t);
+  repo.social.saveRecord(randomUUID(),{domain:'social-settings',id:'selection',role:null,expectedRevision:0,value:{togetherRoleId:role}});
+  repo.social.saveRecord(randomUUID(),{domain:'couple',id:role,role,expectedRevision:0,value:{acceptedAt:start-86400000}});
+  t.mock.timers.tick(45*60000);
+  assert.ok((await list({openedAt:Date.now()})).includes('together-invite-generate'));
 });

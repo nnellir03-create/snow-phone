@@ -18,9 +18,10 @@ import {mock} from './sdk-provider.mjs';
 
 for(const single of [false,true])for(const [protocol,packages,read,write,args] of [
   ['openai-compatible',['relationship','reading'],'read_shared_discussion','couple_question',{question:'今天最开心的是什么？'}],
+  ['openai-compatible',['relationship','reading'],'read_shared_discussion','couple_question',{question:'能给我看看你画的向日葵吗？',kind:'photo'}],
   ['anthropic-native',['relationship'],'get_couple_overview','keep_message',{comment:'我也记下这朵花。'}],
   ['gemini-native',['garden'],'read_garden_journal','comment_garden_harvest',{species:'lemon',comment:'这次的果实很清香。'}]
-])test(protocol+(single?' account uses one request for '+packages.join('+'):' account opens '+packages.join('+'))+', reads '+read+' and persists '+write,async t=>{
+])test(protocol+(single?' account uses one request for '+packages.join('+'):' account opens '+packages.join('+'))+', reads '+read+' and persists '+write+(args.kind?' '+args.kind:''),async t=>{
   const root=realpathSync(mkdtempSync(join(tmpdir(),'cr-'))),business=join(root,'b');
   mkdirSync(business);
   await initialize(business);
@@ -196,7 +197,11 @@ for(const single of [false,true])for(const [protocol,packages,read,write,args] o
   assert.ok(!replay.names.includes(write),'a saved action must not be offered again for its original turn');
   assert.equal(replay.blocked,false);
   assert.equal(replay.retained,false);
-  if(write==='couple_question')assert.equal(space.invitation?.question,args.question);
+  if(write==='couple_question'){
+    assert.equal(space.invitation?.question,args.question);
+    assert.equal(space.invitation.kind,args.kind??'answer');
+    assert.equal(space.invitation.options,undefined);
+  }
   if(write==='keep_message'){
     const saved=Object.values(space.keepsakes);
     assert.equal(saved.length,1);

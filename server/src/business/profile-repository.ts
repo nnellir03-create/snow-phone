@@ -1,3 +1,4 @@
+export type ContactReply={id:string;at:number;text:string[]};
 import {readSnapshot,applyOperation} from './operation.ts';
 import {pluginSchemaSQL,pluginTables} from './plugin-schema.ts';
 import {roleToolReceipt} from './role-tool-receipt.ts';
@@ -5,7 +6,7 @@ import {RoleChanges,turnDigest} from './role-changes.ts';
 import {amberSchema,amberTables} from './amber-schema.ts';
 import {managedSchema,managedTables} from './managed-budget.ts';
 import {wakeSchema,wakeTables} from './wake-schema.ts';
-import {contactHistory} from './chat-context.ts';
+import {contactHistory,messageParts,contactBubbles,contactSources} from './chat-context.ts';
 import {readWakeInput} from './wake-input.ts';
 import {dailySchema,dailyTables} from './daily-schema.ts';
 import {backgroundSchema} from './background-schema.ts';
@@ -65,12 +66,17 @@ const migrations=[
 ];
 
 import {settings as accountSettings,confirmed,pending} from './wake-repository.ts';
-import {roleProfileFields,wakeContext} from '../core/wake-context.ts';
+import {characterCard,roleProfileFields,wakeContext} from '../core/wake-context.ts';
 import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type AccountLifeClock,type DailyKind} from '../core/daily-input.ts';
 import type {DailyAvailability,DailyProof,DailyScope,DailyState} from '../core/account-daily.ts';
 const bookkeeping=new Set<string>([...pluginTables,...amberTables,...managedTables,...wakeTables,...dailyTables,
   ...memoryTables,'role_game_matches','role_app_defaults','role_app_grants','background_jobs']);
 const grantKey=(role?:string)=>'role-grants:'+(role?createHash('sha256').update(role).digest('hex'):'all');
+
+// A garden visit advances the shared couple revision without changing the invitation source.
+function invitationStamp({garden,...source}:Record<string,unknown>){
+  return createHash('sha256').update(JSON.stringify(source)).digest('hex');
+}
 
 function affectsPage({entity,after}:{entity:string;after:string|null}){
   if(bookkeeping.has(entity))return false;
@@ -281,14 +287,14 @@ export class ProfileRepository {
     const original=stamp();
     return ()=>!!original&&original===stamp();
   }
-  private idleAnchor(role:string){
+  private idleAnchor(role:string,before=Number.MAX_SAFE_INTEGER){
     return this.db.prepare(`SELECT id,json_extract(payload,'$.createdAt') AS createdAt FROM messages
-      WHERE role_id=? AND deleted=0 AND author IN ('user','char')
+      WHERE role_id=? AND deleted=0 AND ordinal<? AND author IN ('user','char')
         AND COALESCE(json_extract(payload,'$.revoked'),0) IN (0,'')
         AND json_type(payload,'$.text')='text' AND json_extract(payload,'$.text')<>''
         AND json_type(payload,'$.createdAt')='integer'
         AND json_extract(payload,'$.createdAt') BETWEEN -9007199254740991 AND 9007199254740991
-      ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 1`).get(role);
+      ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 1`).get(role,before);
   }
   idleAvailable?:(task:string,time:number,interval:number)=>boolean;
   // Only project identifiers, timestamps and gates. A timer read does not need
@@ -301,7 +307,7 @@ export class ProfileRepository {
         const permissions=JSON.parse(String(row.grants??'null'));
         const role=String(row.id),contact=permissions?.[0]===true&&(prefs.enabled||this.naturalWake?.(role)===true);
         const anchor=contact&&this.idleAnchor(role);
-        return {role,sense:contact&&permissions?.[14]===true,contact,
+        return {role,invitationAllowed:permissions?.[0]===true,sense:contact&&permissions?.[14]===true,contact,
           idle:anchor?{time:Number(anchor.createdAt)+prefs.interval,interval:prefs.interval,
             key:JSON.stringify([role,anchor.id,anchor.createdAt])}:undefined};
       });
@@ -316,26 +322,38 @@ export class ProfileRepository {
     return {roles,plan,notes,interval:prefs.interval,couple:couple&&{role:String(couple.role),
       invitation:JSON.parse(String(couple.invitation??'null'))}};
   }
-  private outreach(role:string,sense:boolean){
+  private outreach(role:string,sense:boolean,peer?:ContactReply){
     const p=this.get('char',role);
     const prefs=accountSettings(this.db);
     if(!p||!prefs.enabled&&!this.naturalWake?.(role))return;
     const profile=JSON.parse(p.payload);
     if(profile.permissions?.[0]!==true||sense&&profile.permissions?.[14]!==true)return;
-    const rows=this.db.prepare(`SELECT id,payload FROM messages WHERE role_id=? AND deleted=0
-      AND author IN ('user','char') ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 12`).all(role);
-    const messages=rows.map(r=>({...JSON.parse(String(r.payload)),id:r.id})).filter(m=>!m.revoked&&typeof m.text==='string'&&m.text);
+    let before=Number.MAX_SAFE_INTEGER;
+    if(peer){
+      const tail=this.db.prepare(`SELECT id,ordinal,payload FROM messages WHERE role_id=? AND deleted=0
+        AND author IN ('user','char') ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT ?`).all(role,peer.text.length).reverse();
+      if(tail.length===peer.text.length&&tail[0]?.id===peer.id&&tail.every((row,i)=>{
+        const item=JSON.parse(String(row.payload));
+        return item.author==='char'&&item.kind==='proactive'&&!item.revoked&&
+          item.createdAt===peer.at+i&&item.text===peer.text[i];
+      }))before=Number(tail[0].ordinal);
+    }
+    const rows=this.db.prepare(`SELECT id,author,payload FROM messages WHERE role_id=? AND deleted=0 AND ordinal<?
+      AND author IN ('user','char') ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 12`).all(role,before);
+    const messages=rows.map(r=>({...JSON.parse(String(r.payload)),id:r.id,author:r.author})).filter(m=>!m.revoked&&typeof m.text==='string'&&m.text);
     // Keep the original context window, including untimed legacy text. Only idle
     // scheduling needs a dated anchor, which can precede the entire window.
     let last=sense?messages[0]:messages.find(m=>Number.isSafeInteger(m.createdAt));
     if(!sense&&!last&&rows.length===12){
-      last=this.idleAnchor(role);
+      last=this.idleAnchor(role,before);
     }
-    const history=messages.reverse().filter(m=>m.kind!=='amber').map(m=>({author:m.author,text:m.text}));
+    const visible=messages.reverse().filter(m=>m.kind!=='amber');
+    const history=visible.map(m=>({author:m.author,text:m.text}));
     // Keep local refusal checks independent of the selected model history window.
-    const selected=prefs.history===undefined?history:contactHistory(this.db,role,prefs.history);
+    const selected=prefs.history===undefined?visible.flatMap(m=>
+      contactBubbles(m.author,m.author==='user'?messageParts(m):[m.text])):contactHistory(this.db,role,prefs.history,before);
     return {last,interval:prefs.interval,revision:p.revision,settingsRevision:prefs.revision,timeAware:prefs.timeAware,
-      recent:history,context:{...wakeContext(this.db,role,profile,prefs.language,selected),history:selected}};
+      recent:history,context:{...wakeContext(this.db,role,profile,prefs.language,contactSources(selected)),history:selected}};
   }
   gardenAccess(role:string){
     this.assertActive();
@@ -355,18 +373,45 @@ export class ProfileRepository {
     const row=this.get('char',role);
     if(!row)return;
     const p=JSON.parse(row.payload);
-    const character=roleProfileFields({name:p.name,nickname:p.nickname,gender:p.gender,personality:p.personality,identity:p.identity,behavior:p.behavior,chatPrompt:p.chatPrompt,
-      background:p.bs,relation:p.relation,prompt:p.prompt},12000);
-    // Check refusals locally. No message contents, user profile, notes or worldbooks go into this request.
-    const history=this.db.prepare(`SELECT author,payload FROM messages WHERE role_id=? AND deleted=0
-      AND author IN ('user','char') ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 12`).all(role)
-      .filter(m=>m.author==='user').map(m=>JSON.parse(String(m.payload)))
-      .filter(m=>!m.revoked&&m.kind!=='amber'&&typeof m.text==='string')
-      .map(m=>String(m.text));
-    return {selection:selection.revision,character,history};
+    const character=roleProfileFields(characterCard(p),12000);
+    // Chat text stays local for refusals and authorized memory selection.
+    const recent=this.db.prepare(`SELECT id,revision,author,payload FROM messages WHERE role_id=? AND deleted=0
+      AND replaced_by_attempt IS NULL AND author IN ('user','char') ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 12`).all(role)
+      .filter(m=>m.author==='user').map(m=>({...JSON.parse(String(m.payload)),id:m.id,revision:m.revision}))
+      .filter(m=>!m.revoked&&m.kind!=='amber'&&typeof m.text==='string');
+    const history=recent.map(m=>String(m.text));
+    const source=accountSettings(this.db).history===0?undefined:recent[0];
+    const query=source&&createHash('sha256').update(JSON.stringify([source.id,source.revision,source.text])).digest('hex');
+    return {selection:selection.revision,character,history,query};
   }
-  contactCandidate(role:string){
-    const entry=this.outreach(role,false);
+  boardSource(role:string,blocked:(text:string)=>boolean){
+    const selected=this.db.prepare(`SELECT json_extract(payload,'$.coupleDesktopRoleId') AS role FROM app_records
+      WHERE domain='social-settings' AND id='selection' AND deleted=0`).get()?.role||
+      this.db.prepare("SELECT id FROM profiles WHERE kind='char' ORDER BY ordinal,id LIMIT 1").get()?.id;
+    if(selected!==role)return;
+    const row=this.db.prepare(`SELECT id,turn_id,payload FROM messages WHERE role_id=? AND author='user' AND deleted=0
+      AND source_ordinal IS NULL AND replaced_by_attempt IS NULL ORDER BY ordinal DESC,bubble DESC,id DESC LIMIT 1`).get(role);
+    if(!row)return;
+    const source=JSON.parse(String(row.payload));
+    if(source.revoked||source.kind==='amber'||!source.text||typeof source.text!=='string'||blocked(source.text))return;
+    const sourceTurn=String(row.turn_id||row.id);
+    if(this.db.prepare("SELECT 1 FROM desktop_notes WHERE deleted=0 AND role_id=? AND json_extract(payload,'$.sourceTurn')=?").get(role,sourceTurn))return;
+    return sourceTurn;
+  }
+  invitationSource(role:string,day:string){
+    const row=this.db.prepare(`SELECT c.revision,s.revision AS selection,c.payload
+      FROM app_records c JOIN app_records s ON json_extract(s.payload,'$.togetherRoleId')=c.id
+      WHERE s.domain='social-settings' AND s.id='selection' AND s.deleted=0 AND c.domain='couple'
+      AND c.id=? AND c.role_id=c.id AND c.deleted=0 AND json_extract(c.payload,'$.acceptedAt')`).get(role);
+    if(!row)return;
+    const data=JSON.parse(String(row.payload)),invitation=data.invitation;
+    if(invitation?.day===day&&(invitation.done||invitation.question||invitation.generationAttempted||invitation.generationError))return;
+    const source=this.outreach(role,false);
+    if(source)return {revision:Number(row.revision),couple:invitationStamp(data),selection:row.selection,profile:source.revision,
+      settings:source.settingsRevision,context:source.context};
+  }
+  contactCandidate(role:string,peer?:ContactReply){
+    const entry=this.outreach(role,false,peer);
     if(!entry?.last||!Number.isSafeInteger(entry.last.createdAt))return;
     const {last,interval,context,revision,settingsRevision,timeAware,recent}=entry;
     const time=last.createdAt+interval;
@@ -457,8 +502,8 @@ export class ProfileRepository {
     return {stamp:Number(at),key:JSON.stringify([settings.revision,profile.revision,signature]),
       records:batch.map(([date,details])=>({date,...details}))};
   }
-  senseCandidate(role:string){
-    const entry=this.outreach(role,true);
+  senseCandidate(role:string,peer?:ContactReply){
+    const entry=this.outreach(role,true,peer);
     if(!entry)return;
     const {last,revision,settingsRevision,context}=entry;
     return {key:JSON.stringify([revision,settingsRevision,last?.id,last?.createdAt,context,entry.recent]),context,recent:entry.recent,timeAware:entry.timeAware};
@@ -478,11 +523,14 @@ export class ProfileRepository {
       return [profile.revision,row.revision].join(':');
     }
     const invitation=data.invitation;
-    if(!data.acceptedAt||invitation?.day!==day||invitation.kind!==kind||invitation.generationAttempted!==true||
+    if(invitation?.generationAutomatic===true&&JSON.parse(profile.payload).permissions?.[0]!==true)return;
+    // An unfinished legacy reservation can still carry its old suggested format.
+    const formatMatches=kind==='open'?[undefined,'answer','photo','guess'].includes(invitation?.kind):invitation?.kind===kind;
+    if(!data.acceptedAt||invitation?.day!==day||!formatMatches||invitation.generationAttempted!==true||
       invitation.done||invitation.question||invitation.generationError)return;
     const selection=this.db.prepare(`SELECT revision FROM app_records WHERE domain='social-settings' AND id='selection'
       AND deleted=0 AND json_extract(payload,'$.togetherRoleId')=?`).get(role);
-    if(selection)return [profile.revision,row.revision,selection.revision].join(':');
+    if(selection)return [profile.revision,invitationStamp(data),selection.revision].join(':');
   }
   dailyDispatch?:(proof:DailyProof,phase:'ready'|'send'|'sent')=>boolean;
   dailyStamp(proof:DailyProof,history:readonly {role:string;text:string}[]){

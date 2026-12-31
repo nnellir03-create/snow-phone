@@ -357,7 +357,7 @@ export function roleToolReceipt(db:DatabaseSync,account:boolean,role:string,turn
     if(name==='couple_question'){
       const invitation=after.data.invitation;
       return before.data.invitation?.sourceTurn!==turn&&invitation?.sourceTurn===turn&&
-        invitation.kind==='answer'&&invitation.question===args.question;
+        invitation.kind===(args.kind??'answer')&&invitation.question===args.question;
     }
     return gardenEffect(before.data.garden??{},after.data.garden??{},turn,args,value,zone);
   };

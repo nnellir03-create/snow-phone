@@ -505,3 +505,47 @@ test('The dialogue index separates read-only user archives from earlier live use
   assert.match(index.content,/A=archived user/);
   assert.deepEqual(JSON.parse(index.content.split('\n')[1]),['m3:A','m2:U','m1:U']);
 });
+
+test('SQLite user bubbles remain separate in current and prior turns with stable action references',t=>{
+  const {put,repo}=fixture(t,undefined,true,false);
+  const prior=['First\nline','Second'],current=['Now','Now again'];
+  put('bad',8,'user','Original',{bubbleParts:['Injected','Text']});
+  put('q',9,'user',prior.join('\n'),{bubbleParts:prior});
+  put('a',10,'char','Reply');
+  put('now',11,'user',current.join('\n'),{turnId:'turn',bubbleParts:current});
+  const text=current.join('\n');
+  const chat=repo.conversations.chatContext(source,'turn',text,2);
+  const result=new ContextBuilder().build('private-chat',scene,{current:{text},history:[]},
+    {input:24000,settings:{history:2},chat});
+  assert.deepEqual(result.messages.slice(-6).map(m=>m.content),['Original',...prior,'Reply',...current]);
+  assert.equal(result.selection.includedTurns,2);
+  const index=result.messages.find(m=>m.content.startsWith('Message references in dialogue order'));
+  assert.deepEqual(JSON.parse(index.content.split('\n')[1]),[null,'m4:U','m3:U','m3:U','m2:W','m1:U','m1:U']);
+  assert.equal(result.tokens.current,current.reduce((s,t)=>s+Buffer.byteLength(t)+12,0));
+  assert.doesNotMatch(wire(result),/Injected/);
+});
+
+test('proactive contact keeps every user bubble of the latest configured turn',async t=>{
+  const {put,db}=fixture(t,undefined,true,false);
+  const {contactHistory}=await import('../dist/business/chat-context.js');
+  const parts=['First\nline','Second'];
+  put('older',8,'user','Older');
+  put('q',9,'user',parts.join('\n'),{bubbleParts:parts});
+  put('a',10,'char','Reply');
+  assert.deepEqual(contactHistory(db,'r',1),[...parts.map(text=>({author:'user',text})),{author:'char',text:'Reply'}]);
+  assert.deepEqual(contactHistory(db,'r',0),[]);
+});
+
+test('bubble metadata cannot alter text or expose part of an over-budget send',async t=>{
+  const {contactBubbles,contactSources}=await import('../dist/business/chat-context.js');
+  const {outreachContext}=await import('../dist/context.js');
+  const parts=['x'.repeat(9000),'y'.repeat(8000)];
+  const history=[...contactBubbles('user',parts),{author:'char',text:'Reply'}];
+  assert.equal(outreachContext({history},'idle'),undefined);
+  assert.deepEqual(contactSources(history),[{author:'user',text:parts.join('\n')},{author:'char',text:'Reply'}]);
+  const built=new ContextBuilder().build('private-chat',scene,
+    {current:{text:'source',bubbleParts:['forged','text']},history:[{role:'user',text:parts.join('\n'),bubbleParts:parts}]},
+    {input:12000,settings:{history:1}});
+  assert.equal(built.messages.at(-1).content,'source');
+  assert.equal(built.tokens.history,0);
+});

@@ -138,7 +138,19 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .garden-log time{grid-column:2;grid-row:1;white-space:nowrap}
 .garden-log .garden-log-name{grid-column:1}
 .garden-log :is(time,.garden-log-name){font-size:.78em;color:var(--ink-secondary)}
-.together-invite-history li>span{white-space:pre-wrap}
+.together-invite-history{display:grid;gap:9px;min-width:0;margin-top:14px}
+.together-invite-history h2{margin:6px 4px 0;font-size:.96em}
+.together-invite-history details{min-width:0;border-radius:17px;background:#fff;border:1px solid #e8e8ea;box-shadow:var(--shadow-card)}
+.together-invite-history summary{display:flex;align-items:center;gap:10px;padding:13px 14px;min-height:44px;cursor:pointer;list-style:none}
+.together-invite-history summary::-webkit-details-marker{display:none}
+.together-invite-history summary::after{content:"";flex:none;width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);opacity:.5}
+.together-invite-history details[open] summary::after{transform:rotate(45deg)}
+.together-invite-history summary span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.together-invite-history :is(time,small){color:var(--ink-secondary);font-size:.78em}
+.invite-exchange{margin:0 14px;padding:12px 0 15px;border-top:1px solid #17171712;display:grid;gap:12px}
+.invite-exchange p,.together-invite>p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.invite-exchange p{margin:3px 0 0}
+.invite-exchange img.photo{display:block;max-width:100%;max-height:320px;border-radius:12px;object-fit:contain;margin:5px 0}
 .together-stat [data-couple-panel=date]{display:block;margin-left:auto}
 .takeout-shop-hero{background:#18181b;color:#fff}
 .takeout-shop-hero :is(h2,p,small){color:inherit}

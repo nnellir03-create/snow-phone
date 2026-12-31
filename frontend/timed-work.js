@@ -38,7 +38,7 @@ function pageEvents(){
      !accountMode&&(later||plan?.day===today&&plan.minute>openingMinutes&&date.getHours()*60+date.getMinutes()>=plan.minute))
     void refreshPlannedDesktopNote(now);
   if(!accountMode&&(later||openingMinutes<17*60)||invitationsApi.retryInvitation?.day===today&&invitationsApi.retryInvitation===state.couples?.[state.togetherRoleId]?.invitation)
-    void refreshDailyInvitation(now);
+    void refreshDailyInvitation(now,{automatic:true});
   if(!accountMode)void flushHabitWakeup(now,openedAt);
   else if(lastPollMinute!==Math.floor(now/60000))checkTimedWork();
   tick();
@@ -72,7 +72,7 @@ const pollAccount=accountWork(async(clock,signal)=>{
   const plan=state.desktopNotePlan,desktop=desktopChar()?.id;
   const due=(kind,role)=>tasks.find(task=>task.kind===kind&&task.role===role);
   if(plan?.day===day&&plan.text&&due('desktop-note-plan',plan.roleId))void refreshPlannedDesktopNote(now);
-  if(due('together-invite-generate',state.togetherRoleId))void refreshDailyInvitation(now);
+  if(due('together-invite-generate',state.togetherRoleId))void refreshDailyInvitation(now,{automatic:true});
   const habit=due('habit-wake-up',desktop);
   if(habit)void flushHabitWakeup(now,since,habit);
   // A fresh source can change eligibility, but cannot add a daily call to its own private turn.
@@ -85,8 +85,15 @@ function queueTimedCheck(){
   clearTimeout(timedCheck);
   timedCheck=setTimeout(()=>{if(!away)void pollAccount(true);},250);
 }
-const refreshBackgroundContacts=accountMode&&pageWrites.bindBackgroundContacts(rows=>{
-  for(const row of rows)if(row.kind==='proactive')collapseHeart?.(row.role);
+const refreshBackgroundContacts=accountMode&&pageWrites.bindBackgroundContacts((rows,board,invite)=>{
+  if(invite&&route.page==='app'&&route.appName==='情侣空间'&&view.querySelector('.together-invite'))render();
+  if(board){
+    if(route.page==='desktopBoard')render();
+    const preview=view.querySelector('[data-desktop-note-preview]');
+    if(preview)preview.outerHTML=desktopNotesApi.desktopNotePreview();
+  }
+  if(!rows.length)return;
+  for(const row of rows)if(row.kind==='proactive')collapseHeart?.(row.role,row.createdAt);
   refreshRecoveredChat(rows.some(m=>m.role===route.roleId)?route.roleId:rows[0].role);
 });
 function resumePage(){
@@ -118,6 +125,12 @@ function startTimers(){
       else void pollAccount(true);
     },5000);
     window.addEventListener('snow-account-restored',()=>{away=false;resumePage();});
+  }else if(openingMinutes>=17*60&&state.togetherRoleId){
+    const partner=state.togetherRoleId;
+    setTimeout(()=>{
+      if(!away&&state.togetherRoleId===partner&&localDay()===openingDay)
+        return refreshDailyInvitation(Date.now(),{automatic:true});
+    },5000);
   }
   window.addEventListener('pagehide',()=>{away=true;clearTimeout(timedCheck);});
   window.addEventListener('pageshow',event=>{if(event.persisted&&!accountMode){away=false;resumePage();}});

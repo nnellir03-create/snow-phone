@@ -65,7 +65,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       try{reading=legacyStore.currentReading?await legacyStore.currentReading(id):sharedBookForRole(id);}catch{}
       if(!valid())throw Error('request_cancelled');
     }
-    const input=replyContext.compose({id,char,turnId,text,prior});
+    const input=replyContext.compose({id,char,turnId,text,prior,message});
     input.userAvatar=await userAvatarForModel();
     input.memories=memories;
     input.app=replyContext.preferences({id,job,allowReaction,media,thought,perspective,wish,

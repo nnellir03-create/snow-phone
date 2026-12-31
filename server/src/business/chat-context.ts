@@ -1,18 +1,18 @@
 import type {DatabaseSync} from 'node:sqlite';
 import {chatId} from './chat-timeline.ts';
-import {fail} from '../contracts.ts';
+import {fail,userBubbles} from '../contracts.ts';
 import {recentOrderPriceIntent} from '../core/tool-selection.ts';
 import {hasAccountHistory} from './account-history.ts';
 import {canWithdraw,quotePreview} from './chat-actions.ts';
 import {record,validId} from './conversation-import.ts';
 
 export type ChatRef={id:string;archived?:true;attemptId?:string;revision:number;author:string;withdrawable:boolean;preview:string};
-export type ChatEntry={role:'user'|'assistant';text:string;ref?:ChatRef;withdrawn?:true};
+export type ChatEntry={role:'user'|'assistant';text:string;bubbleParts?:string[];ref?:ChatRef;withdrawn?:true};
 export type OrderPriceTool='read_shopping_orders'|'read_takeout_orders';
 type OrderPrice={tool:OrderPriceTool;title:string;cents:number;verify:()=>boolean};
 export type LocalMemoryRef={call:string|null;id:string;revision:number};
 export type SummaryBoundary={ordinal:number;bubble:number;id:string};
-export type ChatContext={spaceProfile?:string;summary?:string;dialogueReview?:string;history:ChatEntry[];historyLimited?:true;hasEarlierTurn?:true;current:ChatRef;quotes:(ChatRef|null)[];
+export type ChatContext={spaceProfile?:string;summary?:string;dialogueReview?:string;history:ChatEntry[];historyLimited?:true;hasEarlierTurn?:true;current:ChatRef;currentParts?:string[];quotes:(ChatRef|null)[];
   recentOrderPrice?:(allowed:(tool:OrderPriceTool)=>boolean,visible?:ReadonlyMap<string,ChatRef>)=>OrderPrice|undefined;
   localMemoryRefs?:ReadonlyMap<string,LocalMemoryRef>;
   localMemories?:(submitted:readonly string[])=>string[];verify?:()=>boolean};
@@ -92,7 +92,7 @@ function dialogueWindow(db:DatabaseSync,role:string,ordinal:number,stamp:number|
       // Notices next to the first included message do not consume an extra turn.
       if(!needed){hasEarlierTurn=true;break;}
       openReply=author==='assistant';
-      rows.push({role:author,text:content,...(!isCall&&{ref:reference(row,item,old)})});
+      rows.push({role:author,text:content,...(author==='user'&&!isCall&&item.bubbleParts&&{bubbleParts:messageParts(item)}),...(!isCall&&{ref:reference(row,item,old)})});
       if(author==='user')needed--;
       bytes+=Buffer.byteLength(content)+12;
     }
@@ -105,13 +105,41 @@ function dialogueWindow(db:DatabaseSync,role:string,ordinal:number,stamp:number|
   return {rows,hasEarlierTurn,bytes};
 }
 
+export function messageParts(item:{text:string;bubbleParts?:unknown;kind?:string;voiceCaption?:string}){
+  const {text,bubbleParts,voiceCaption}=item;
+  if(item.kind==='voiceMessage'&&voiceCaption&&text.startsWith(voiceCaption+'\n')){
+    const parts=userBubbles(voiceCaption,bubbleParts);
+    if(parts.length>1)return [...parts,text.slice(voiceCaption.length+1)];
+  }
+  return userBubbles(text,bubbleParts);
+}
+
+// Keep a send atomic while fitting the request. Only author and text go on the wire.
+export function contactBubbles(author:string,parts:string[]){
+  return parts.map((text,i)=>{
+    const row={author,text};
+    if(i)Object.defineProperty(row,'continuation',{value:true});
+    return row;
+  });
+}
+
+// Refusals, recall and worldbook depth still apply to the complete saved send.
+export function contactSources(history:readonly {author:string;text:string}[]){
+  const sources:{author:string;text:string}[]=[];
+  for(const row of history){
+    const last=sources.at(-1);
+    if(last&&'continuation' in row)last.text+='\n'+row.text;
+    else sources.push({author:row.author,text:row.text});
+  }
+  return sources;
+}
+
 // A wake has no new user message. Read completed turns without inventing a source or granting reply actions.
-export function contactHistory(db:DatabaseSync,role:string,turns:number){
+export function contactHistory(db:DatabaseSync,role:string,turns:number,before=Number.MAX_SAFE_INTEGER){
   if(!turns)return [];
-  const {rows}=dialogueWindow(db,role,Number.MAX_SAFE_INTEGER,null,turns,32000,dialogueSource(db));
-  return rows.reverse().filter(entry=>!entry.withdrawn).map(entry=>({
-    author:entry.role==='user'?'user':'char',text:entry.text
-  }));
+  const {rows}=dialogueWindow(db,role,before,null,turns,32000,dialogueSource(db));
+  return rows.reverse().filter(entry=>!entry.withdrawn).flatMap(entry=>
+    contactBubbles(entry.role==='user'?'user':'char',userBubbles(entry.text,entry.bubbleParts)));
 }
 
 export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnId:string,text:string,
@@ -139,7 +167,7 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
 
   const stamp=Number.isFinite(message.createdAt)?message.createdAt:null;
   const {rows,hasEarlierTurn,bytes}=dialogueWindow(db,role,ordinal,stamp,history,inputLimit,sourceRows,after);
-  const result:ChatContext={current:reference(current,message),history:rows.reverse(),quotes,...(hasEarlierTurn&&{hasEarlierTurn:true}),...(bytes>inputLimit&&{historyLimited:true})};
+  const result:ChatContext={current:reference(current,message),...(message.bubbleParts&&{currentParts:messageParts(message)}),history:rows.reverse(),quotes,...(hasEarlierTurn&&{hasEarlierTurn:true}),...(bytes>inputLimit&&{historyLimited:true})};
   const refs=[result.current,...rows.map(item=>item.ref),...quotes].filter((ref):ref is ChatRef=>!!ref);
   // Only the submitted subset is eligible, including on hosts without MemoryService.
   // Pin the backing record so a later edit, withdrawal or permission change invalidates the send.

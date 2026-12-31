@@ -419,7 +419,7 @@ function jointFixture(t,execute){
   };
   const {check,repo,models}=senseChecks(t,transport,{claim,repo:{contactCandidate:()=>idle,
     habitCandidate:(role,stamp)=>stamp===123?{key:'habit',records:[{date:'2030-03-01',waterCups:2}]}:undefined}});
-  const wake=()=>contact({role:'role',zone:'UTC'},repo,models,(_,req)=>transport(req),claim,()=>true);
+  const wake=(extra={})=>contact({role:'role',zone:'UTC',...extra},repo,models,(_,req)=>transport(req),claim,()=>true);
   return {requests,marks,check,wake,repo};
 }
 test('Coincident sense and idle use one decision and share the skip cooldown',async t=>{
@@ -507,4 +507,30 @@ test('A sent habit decision cannot fall back to another call when its last obser
   },{repo:{habitCandidate:()=>({key:'habit',records:[{date:'2030-03-01',waterCups:2}]})}});
   assert.deepEqual((await f.check('role',{habitAt:123})).json(),{handled:true});
   assert.equal(f.calls.length,1);
+});
+test('Independent sense and idle both dispatch before the other finishes and do not consume each other',async t=>{
+  const started=Promise.withResolvers(),finish=Promise.withResolvers();
+  const f=jointFixture(t,async(req,body)=>{
+    assert.ok(req.beforeSend());
+    if(JSON.parse(body.messages[1].content).observations){
+      started.resolve();
+      await finish.promise;
+      return {decision:'skip'};
+    }
+    return {decision:'send',text:'Checking in.'};
+  });
+  const active=f.check('role',{independent:true}).then(r=>r);
+  try{
+    await Promise.race([started.promise,active.then(()=>{throw Error('Independent sense was not dispatched')})]);
+    assert.equal((await f.wake()).message?.text,'Checking in.');
+    assert.deepEqual(f.requests[0].triggers,['sense']);
+    assert.equal(f.requests[1].trigger,'idle');
+    assert.deepEqual(f.marks,[]);
+  }finally{finish.resolve();}
+  assert.deepEqual((await active).json(),{handled:true});
+  assert.equal(f.requests.length,2);
+});
+test('Independent receipt isolation: an idle reply marks an unused sensor reader',async t=>{
+  const f=jointFixture(t,req=>{assert.ok(req.beforeSend());return {decision:'send',text:'Checking in.'};});
+  assert.equal((await f.wake({independent:true})).senseUsed,false);
 });

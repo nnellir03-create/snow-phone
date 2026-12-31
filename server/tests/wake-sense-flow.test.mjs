@@ -42,7 +42,7 @@ async function fixture(t,config=settings,permissions=grants,history,parameters={
     const {messages}=JSON.parse(request.body);
     model.instruction=messages.find(row=>row.role==='system').content;
     calls.push(JSON.parse(messages.find(row=>row.role==='user').content));
-    model.onSend?.();
+    await model.onSend?.();
     return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(model.reply)}}]});
   };
   const sense=new SenseAccess(hub,'synthetic',repo,active);
@@ -309,14 +309,14 @@ test('wake heart shares a skip or send and replaces only on valid completion',as
   f.model.reply={decision:'skip',heart};
   const one={...heart,at:Date.now()};
   assert.deepEqual(await f.run(),{heart:one});
-  assert.match(f.model.instruction,/first-person feeling.*at most 100 characters.*Omit gestures, actions, stage directions, reasoning and private details/);
+  assert.match(f.model.instruction,/first-person thought.*specific.*mood.*at most 100 characters.*Omit gestures, actions, stage directions, reasoning and private details/);
   assert.doesNotMatch(f.model.instruction,/"third":/);
   assert.equal(f.calls.length,1);
   t.mock.timers.tick(minute);
   await f.sync();
   f.model.reply={decision:'send',text:'Hello',heart:{first:'I feel better.'}};
   const next=await f.check();
-  assert.match(f.model.instruction,/first-person feeling.*at most 100 characters.*Omit gestures, actions, stage directions, reasoning and private details/);
+  assert.match(f.model.instruction,/first-person thought.*specific.*mood.*at most 100 characters.*Omit gestures, actions, stage directions, reasoning and private details/);
   assert.doesNotMatch(f.model.instruction,/"third":/);
   assert.equal(next.message.text,'Hello');
   assert.deepEqual(next.heart,{...f.model.reply.heart,at:Date.now()});
@@ -357,4 +357,50 @@ test('no global or daily output ceiling keeps the model request uncapped',async 
   t.mock.timers.tick(minute);
   await f.run();
   assert.equal(f.calls.length,1);
+});
+for(const first of ['sense','wake'])test('Independent sensing and a promised wake both complete, first '+first,async t=>{
+  const f=await fixture(t);
+  f.command({action:'schedule',afterMinutes:1,note:'Return as promised'});
+  t.mock.timers.tick(minute);
+  await f.sync();
+  assert.deepEqual(await f.list(),['sense','idle']);
+  const started=Promise.withResolvers(),resume=Promise.withResolvers();
+  f.model.reply={decision:'send',text:'Hello again'};
+  f.model.onSend=()=>{if(f.calls.length===1){started.resolve();return resume.promise;}};
+  const check=()=>f.post('/api/v1/b2/sense-contact',{role,zone,openedAt,independent:true});
+  const pending=first==='sense'?check():f.run();
+  await Promise.race([started.promise,pending.then(()=>{throw Error('First trigger did not start')})]);
+  let other;
+  try{
+    other=await (first==='sense'?f.run():check());
+    const m=other.message;
+    f.repo.conversations.saveMessages(role,m.id,{action:'append',messages:[{id:m.id,profile:m}]});
+  }finally{resume.resolve();}
+  assert.equal(other.message?.text,'Hello again');
+  assert.equal((await pending).message?.text,'Hello again');
+  assert.equal(f.calls.length,2);
+  assert.equal(f.wake.configure({role}).usage.requests,2);
+  assert.equal(f.state().history.filter(e=>e.kind==='result').length,2);
+  assert.deepEqual(f.state().pending,[]);
+  assert.deepEqual(f.wake.configure({role}).view.missed,[]);
+});
+test('An independent sensing reply cannot hide a new user message from an in-flight wake',async t=>{
+  const f=await fixture(t,settings,grants,4);
+  f.command({action:'schedule',afterMinutes:1,note:'Return as promised'});
+  t.mock.timers.tick(minute);
+  await f.sync();
+  const started=Promise.withResolvers(),resume=Promise.withResolvers();
+  f.model.reply={decision:'send',text:'Hello again'};
+  f.model.onSend=()=>{if(f.calls.length===1){started.resolve();return resume.promise;}};
+  const pending=f.run();
+  await Promise.race([started.promise,pending.then(()=>{throw Error('Wake did not start')})]);
+  try{
+    const {message}=await f.post('/api/v1/b2/sense-contact',{role,zone,openedAt,independent:true});
+    assert.equal(message.text,'Hello again');
+    f.repo.conversations.saveMessages(role,message.id,{action:'append',messages:[{id:message.id,profile:message}]});
+    const id=randomUUID();
+    f.repo.conversations.saveMessages(role,id,{action:'append',messages:[{id,profile:{id,role,author:'user',text:'Wait a moment',createdAt:Date.now()+1}}]});
+  }finally{resume.resolve();}
+  assert.deepEqual(await pending,{});
+  assert.equal(f.calls.length,2);
 });

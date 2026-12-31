@@ -23,7 +23,7 @@ export function calendar(zone:string,account?:AccountLifeClock){
 const diaryDay=(day:string,hour:number)=>hour<20?new Date(Date.parse(day)-86400000).toISOString().slice(0,10):day;
 const name=(p:Profile)=>p.nickname||p.name||'Char';
 const parse=(row:Record<string,unknown>|undefined):Profile=>row?JSON.parse(String(row.payload)):{};
-import {languages,roleProfileFields} from './wake-context.ts';
+import {characterCard,languages,roleProfileFields} from './wake-context.ts';
 const scheduleHours=['00','05','08','11','14','17','20','23'];
 function periodAt(clock:ReturnType<typeof localClock>,now:number){
   const {day,hour,diary}=clock(now);
@@ -139,9 +139,7 @@ export function dailyInput(db:DatabaseSync,row:ProfileRow,kind:DailyKind,zone:st
     if(items.length===(kind==='schedule'?12:40))break;
   }
   if(!items.length)return;
-  const persona=roleProfileFields({name:char.name||name(char),nickname:char.nickname,gender:char.gender,
-    personality:char.personality,identity:char.identity,behavior:char.behavior,chatPrompt:char.chatPrompt,relation:char.relation,prompt:char.prompt,background:char.bs,
-    foodLikes:char.foodLikes,foodDislikes:char.foodDislikes,foodReview:char.foodReview},20000);
+  const persona=roleProfileFields({...characterCard(char),name:char.name||name(char)},20000);
   const responseLanguage=languages.get(String(settings.language));
   const clock=kind==='schedule'&&settings.behavior2===true?localClock(zone):undefined;
   const hm=({hour,minute}:{hour:number;minute:number})=>

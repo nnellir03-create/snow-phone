@@ -553,3 +553,15 @@ for(const mode of ['first goal','second goal','ordinary','capped','omitted','alr
       active:{...plant,done:'char',care,health:75,careSlots:{water:1},careLog:log,note:{task:'water',at}}});
     assert.equal(check({status:'ok',task:'water',health:75,care}),['first goal','second goal','ordinary','capped'].includes(mode));
   });
+
+for(const kind of ['answer','photo'])test('a photo invitation receipt checks the stored format · '+kind,async t=>{
+  const {send,garden,turnId,repo}=fixture(t);
+  garden({},0);
+  const question='May I see the view?';
+  const result=send('couple_question',{question,kind:'photo'},{status:'ok'},()=>{
+    repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',expectedRevision:1,
+      value:{invitation:{kind,sourceTurn:turnId,question}}});
+  });
+  if(kind==='photo')assert.equal((await result)[0].value.status,'ok');
+  else await assert.rejects(result,{code:'tool_result_invalid'});
+});

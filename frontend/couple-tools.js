@@ -93,8 +93,8 @@ function registerCoupleReadingTools(actions,id,turnId,reading){
   });
   const today=localDay();
   if(choices.question)save('couple_question',()=>today===localDay()&&canAskTogether(char,space,source),
-    ({question})=>({...space,invitation:{day:today,kind:'answer',options:[],correctIndex:0,question,generationAttempted:true,sourceTurn:turnId}}),
-    (saved,{question})=>saved?.invitation?.sourceTurn===turnId&&saved.invitation.question===question);
+    ({question,kind='answer'})=>({...space,invitation:{day:today,kind,question,generationAttempted:true,sourceTurn:turnId}}),
+    (saved,{question,kind='answer'})=>saved?.invitation?.sourceTurn===turnId&&saved.invitation.kind===kind&&saved.invitation.question===question);
   if(choices.keep)save('keep_message',()=>privateTurnChoices(char,source).keep,({comment})=>{
     const old=space.keepsakes?.[source.id];
     const item={...old,id:source.id,text:source.text,by:old?.by==='user'?'both':'char',...(comment&&{charNote:comment})};

@@ -1,3 +1,4 @@
+import {siblingReply} from './agent-runtime.ts';
 import {existsSync,readFileSync,writeFileSync} from 'node:fs';
 import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
 import {z} from 'zod';
@@ -126,9 +127,9 @@ export class WakeService{
     if(row)return JSON.parse(String(row.value));
   }
   heart(role:string){return this.read(role)?.heart;}
-  rememberHeart(role:string,value?:WakeHeart){
+  rememberHeart(role:string,value?:WakeHeart,at=Date.now()){
     if(!value)return {};
-    const heart={...value,at:Date.now()};
+    const heart={...value,at};
     // Updating the display alone must not invalidate an in-flight turn or form.
     try{
       const initial:Role={grants:disabled,state:newWake(heart.at),revision:0,heart};
@@ -243,6 +244,12 @@ export class WakeService{
   enabled(role:string){
     return this.config().settings.enabled&&this.read(role)?.grants.enabled===true;
   }
+  invitationGrant(role:string){
+    const cfg=this.config(),row=this.read(role);
+    if(!row?.grants.enabled||!cfg.settings.enabled||!this.allowedAt(Date.now(),cfg,role))return;
+    return ()=>this.enabled(role)&&row.authorization===this.read(role)?.authorization&&
+      !clock(Date.now(),cfg.settings).quiet&&!this.repo.contactPausedAt(role,Date.now(),cfg.independent);
+  }
   observePage(now:number,openedAt=now){
     if(!this.pageSince||now-this.foregroundAt>75000)this.pageSince=openedAt;
     else this.pageSince=Math.min(this.pageSince,openedAt);
@@ -310,13 +317,20 @@ export class WakeService{
   takeWithSense(role:string,now:number,openedAt:number){
     return this.take(role,now,openedAt,false,true);
   }
-  finishSense(role:string,sentAt:number,result:string){
+  finishSense(role:string,sentAt:number,result:string,independent=false){
     const row=this.read(role);
     if(!row?.grants.enabled||!this.config().settings.enabled)return;
     const s=row.state,id='sense-'+(++s.sequence);
-    s.lastRun=sentAt;
+    if(!independent)s.lastRun=sentAt;
     recordWake(s,sentAt,'sense',id);
     recordWake(s,Date.now(),'result',id+' · '+result);
+    // A parallel observation owns its audit, not the scheduler's cooldown or
+    // active claim. Its history must survive an optional command in that claim.
+    if(independent&&s.claimed.length){
+      this.open().prepare("UPDATE wake_roles SET value=json_set(value,'$.state.history',json(?),'$.state.sequence',?) WHERE role=?")
+        .run(JSON.stringify(s.history),s.sequence,role);
+      return;
+    }
     this.put(role,row);
   }
   private settleExpired(role:string,row:Role,cfg:Config,now:number){
@@ -329,7 +343,7 @@ export class WakeService{
     for(const p of expired)recordWake(s,now,'missed',p.id);
     return true;
   }
-  turn(role:string,trigger?:object,chat?:PrivateTurn):WakeTurn|undefined{
+  turn(role:string,trigger?:object,chat?:PrivateTurn,independentSense=false):WakeTurn|undefined{
     const cfg=this.config();
     if(!cfg.settings.enabled)return;
     const row=this.read(role);
@@ -356,8 +370,10 @@ export class WakeService{
       // scheduler edit must not invalidate an otherwise valid conversation.
       if(!fresh||!config.settings.enabled||!fresh.grants.enabled||
         config.authorization!==cfg.authorization||fresh.authorization!==row.authorization)return false;
-      if(!chat&&(config.revision!==cfg.revision||fresh.revision!==row.revision))return false;
-      return this.repo.contactCandidate(role)?.fingerprint===candidate.fingerprint||themeCurrent?.()===true;
+      if(!chat&&(config.revision!==cfg.revision||!independentSense&&fresh.revision!==row.revision))return false;
+      if(independentSense&&!preciseEnabled(fresh.state,'sense',Date.now()))return false;
+      const peer=trigger?siblingReply(this.repo,role,independentSense?'sense':'idle'):undefined;
+      return this.repo.contactCandidate(role,peer)?.fingerprint===candidate.fingerprint||themeCurrent?.()===true;
     };
     const view=wakeView(state,now);
     const {pending,missed}=wakeModelRecords(view,now,candidate.timeAware);
@@ -368,12 +384,18 @@ export class WakeService{
     let done=false;
     return {context,plan:plan&&!restricted,rhythm:rhythm&&!restricted,cancelOnly:cancelOnly&&!delivered,current,expectTheme,complete:(cmd,shownMissed)=>{
       if(done||!current())return false;
-      if(chat&&this.read(role)?.revision!==row.revision){
+      const fresh=this.read(role)!;
+      if((chat||independentSense)&&fresh.revision!==row.revision||independentSense&&fresh.state.claimed.length){
         // Keep the text, discard stale optional changes and never overwrite
         // another turn's plan or acknowledge an unseen note.
         done=true;
         return true;
       }
+      // The display and an overlapping sense audit may have advanced without
+      // changing the permissions, plans or chat snapshot used for this decision.
+      row.heart=fresh.heart;
+      state.sequence=fresh.state.sequence;
+      state.history=fresh.state.history;
       if(cmd){
         if(delivered||(cancelOnly?cmd.action!=='cancel':restricted||(['schedule','cancel'].includes(cmd.action)?!plan:!rhythm)))return false;
         // A valid reply still stands if the optional transition is no longer

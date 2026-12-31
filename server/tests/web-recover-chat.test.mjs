@@ -6,9 +6,9 @@ import {addNote,openAccount,origin} from './web-account-fixture.mjs';
 
 const hash=text=>createHash('sha256').update(text).digest('hex');
 const text='  原文 🌿\nDo not trim this.  ',bubbles=['始终保留  原文','One more line.'];
-async function conversation(t,{settings={},reply={}}={}){
+async function conversation(t,{settings={},reply={},chatInsights}={}){
   const {page,context,authority:{repo}}=await openAccount(t,{
-    roles:['a','b'].map(id=>({id,name:'Synthetic '+id,permissions:{}})),messages:[],settings:{systemLanguage:'en',...settings}
+    roles:['a','b'].map(id=>({id,name:'Synthetic '+id,permissions:{},...(id==='a'&&chatInsights&&{chatInsights})})),messages:[],settings:{systemLanguage:'en',...settings}
   });
   const sourceId=randomUUID(),turnId=randomUUID(),attemptId=randomUUID();
   const profile={id:sourceId,role:'a',author:'user',turnId,text,createdAt:Date.now()};
@@ -34,6 +34,57 @@ async function conversation(t,{settings={},reply={}}={}){
   const recover=(patch={},target=page)=>target.evaluate(data=>globalThis.snowRecoverTask(data),{...task,...patch});
   return {page,context,load,repo,task,result,requests,recover};
 }
+
+test('stable insights preserve wording while meaningful changes and missing fields save immediately',async t=>{
+  const chatInsights={perspective:'She shows up, every time.'};
+  const {page,authority:{repo}}=await openAccount(t,{roles:[{id:'a',name:'Synthetic',permissions:{},chatInsights}],
+    messages:[],settings:{systemLanguage:'en'}});
+  await page.goto(origin);
+  await page.locator('#dock [data-go=messages]').tap();
+  await page.locator('[data-role=a][data-go=chat]').tap();
+  let insights;
+  await page.route('**/api/v1/b2/private-chat',route=>{
+    const {turnId,attemptId}=route.request().postDataJSON();
+    const data={turnId,attemptId,requestId:randomUUID(),reply:{bubbles:['Okay'],insights}};
+    return route.fulfill({contentType:'text/event-stream',body:'event: done\ndata: '+JSON.stringify(data)+'\n\n'});
+  });
+  async function send(patch){
+    insights=patch;
+    const ack=page.waitForRequest('**/token-bill/result');
+    await page.locator('#chatForm textarea[name=message]').fill('Synthetic question');
+    await page.locator('#chatForm .chat-send[type=submit]').tap();
+    assert.equal((await ack).postDataJSON().outcome,'saved');
+    return JSON.parse(repo.get('char','a').payload).chatInsights;
+  }
+  const wish='Walk 1.5 miles together.';
+  assert.deepEqual(await send({perspective:'SHE shows up  every time!',wish}),{...chatInsights,wish});
+  const perspective='She will be moving tomorrow.';
+  assert.deepEqual(await send({perspective,wish:'walk 1.5 miles together…'}),{perspective,wish});
+  assert.deepEqual(await send({wish:'Walk 15 miles together.'}),{perspective,wish:'Walk 15 miles together.'});
+});
+
+test('stable insights also merge on detached private reply recovery',async t=>{
+  const chatInsights={wish:'一起去散步。',thought:'I forgot the map.'};
+  const {page,repo,recover}=await conversation(t,{chatInsights,reply:{insights:{wish:'一起去散步！',perspective:'She brought a map.'}}});
+  await page.locator('#dock [data-go=messages]').tap();
+  await page.locator('[data-role=a][data-go=chat]').tap();
+  await page.locator('[data-menu=chatInsights]').tap();
+  assert.equal(await recover(),true);
+  assert.deepEqual(JSON.parse(repo.get('char','a').payload).chatInsights,{...chatInsights,perspective:'She brought a map.'});
+  assert.equal(await page.locator('#chatInsights').isVisible(),true);
+  assert.deepEqual(await page.locator('#chatInsights > .insight:nth-child(-n+3) p').allTextContents(),
+    [chatInsights.thought,'She brought a map.',chatInsights.wish]);
+});
+
+test('stable insights from an older detached turn never overwrite newer context',async t=>{
+  const chatInsights={wish:'Walk in the park.'};
+  const {repo,recover}=await conversation(t,{chatInsights,reply:{insights:{wish:'Visit the lake.'}}});
+  const id=randomUUID();
+  repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id,profile:{
+    id,role:'a',author:'user',turnId:randomUUID(),text:'Later question',createdAt:Date.now()}}]});
+  assert.equal(await recover(),true);
+  assert.deepEqual(JSON.parse(repo.get('char','a').payload).chatInsights,chatInsights);
+});
 
 test('a detached board note saves once with its private reply',async t=>{
   const {page,load,repo,task,result,recover,requests}=await conversation(t,{reply:{desktopNote:'Good luck at rehearsal.'}});

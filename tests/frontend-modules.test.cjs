@@ -164,6 +164,7 @@ test('a failed replacement restores original message, reaction and insight refer
   const state={messages:[message,original,other],settings:{behavior8:true}};
   let writes=0;
   const stage=factory('reply-draft','createReplyDraft')({
+    mergeChatInsights:factory('task-recovery','createTaskRecovery')({}).mergeChatInsights,
     state,savedReactions:()=>['after'],applyChatQuotes(){},attachListeningChoice(){},attachToysInvitation(){},
     hasForegroundTools:()=>false,save(){writes++;return false;},
     clearMessageAudio(){assert.fail('discarded original audio before confirmation');}
@@ -197,6 +198,7 @@ test('a failed private reply rolls back its own board note, preserving another r
   });
   const pending=Promise.withResolvers();
   const stage=factory('reply-draft','createReplyDraft')({
+    mergeChatInsights:factory('task-recovery','createTaskRecovery')({}).mergeChatInsights,
     state,desktopNotesApi,applyChatQuotes(){},attachListeningChoice(){},attachToysInvitation(){},
     hasForegroundTools:()=>false,save:()=>pending.promise
   });

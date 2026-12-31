@@ -5,6 +5,7 @@ import {fail,ServiceError} from '../contracts.ts';
 import {abortable} from '../upstream.ts';
 import {ContextBuilder,estimateText,memoryRoom} from '../context.ts';
 import {currentMemories,exclusionFilter,type SearchTrace} from './automatic.ts';
+import {embeddingTimeoutMs} from './cloud.ts';
 import {traceTurn,type TurnTrace,type ToolTrace} from './turn-trace.ts';
 import {memoryPromptsV1,privateMemoryV1} from '../prompts.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
@@ -369,9 +370,10 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       return;
     }
     let result:SearchTrace|undefined;
-    const stop=AbortSignal.any([signal,AbortSignal.timeout(1800)]);
-    const until=performance.now()+1800;
-    const check=()=>{stop.throwIfAborted();if(performance.now()>=until)throw Error('timeout');guard();verify()};
+    // A stalled search must still release the turn. Allow the transport to
+    // report its own timeout and rank local evidence before that watchdog.
+    const stop=AbortSignal.any([signal,AbortSignal.timeout(embeddingTimeoutMs+1800)]);
+    const check=()=>{stop.throwIfAborted();guard();verify()};
     const omitted=new Map<string,'count'|'present'|'budget'|'duplicate'>();
     let rows:Bucket[]=[];
     let reason='no_match';
@@ -386,7 +388,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       if(error instanceof ServiceError&&error.status===403)throw error;
       rows=[];
       result=undefined;verifySearch=undefined;
-      reason=stop.aborted||performance.now()>=until?'timeout':'unavailable';
+      reason=stop.aborted?'timeout':'unavailable';
     }
     const candidates=rows.map(row=>({...row,source:{origin:row.material!.origin,title:row.title,version:row.material!.version}}));
     const {selected,tokens:cost}=new ContextBuilder().addCharacterMemories(context,candidates,
@@ -428,7 +430,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
       if(result)cache?.remember(request,result);
       if(!result?.items.length)continue;
       const content=render(result.items);
-      context.messages.splice(-1,0,{role:'user',content});
+      context.messages.splice(-(context.currentCount??1),0,{role:'user',content});
       context.tokens.memory+=estimateText(content);
       context.selection={...context.selection,memory:'included'};
       loaded.push(name);

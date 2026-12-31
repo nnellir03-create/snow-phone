@@ -215,3 +215,111 @@ test('an in-flight background message saved after resume appears on the next ord
   assert.deepEqual(writes,[]);
   assert.deepEqual(model,[]);
 });
+for(const withContact of [false,true])test('live board adopts a background note '+(withContact?'with a proactive message':'by itself')+' without reloading',async t=>{
+  const {page,repo,open}=await recovery(t);
+  await open(page);
+  const q=s=>page.locator(s);
+  await q('[data-go=desktopBoard]').tap();
+  await q('.desktop-board').waitFor();
+  const id=randomUUID(),createdAt=Date.now(),text='See you at rehearsal';
+  const day=await page.evaluate(()=>new Date().toLocaleDateString('sv-SE'));
+  repo.life.fromPage(randomUUID(),[
+    ...withContact?[]:[{domain:'desktop-note-plan',id:'plan',role:'a',action:'save',expectedRevision:0,payload:{day,roleId:'a',attempt:'desktop-note-'+day}}],
+    {domain:'desktop-note',id,role:'a',action:'save',expectedRevision:0,payload:{roleId:'a',author:'Alex',text,createdAt}}
+  ]);
+  const message={id:randomUUID(),text:'Good morning!',kind:'proactive',role:'a',author:'char',createdAt};
+  if(withContact)repo.conversations.saveMessages('a',message.id,{action:'append',messages:[{id:message.id,profile:message}]});
+  const head=repo.watermark();
+  const poll=async()=>{
+    const response=page.waitForResponse('**/api/v1/b2/timed-work');
+    await page.evaluate(()=>globalThis.dispatchEvent(new Event('online')));
+    assert.equal((await response).status(),200);
+    await page.evaluate(generation=>globalThis.navigator.locks.request('snow-phone-page-'+generation,()=>{}),head.generation);
+  };
+  await poll();
+
+  await q('.desktop-board article p').waitFor();
+  await poll();
+  assert.equal(await q('.desktop-board article p').count(),1);
+  assert.equal(await q('.desktop-board article p').innerText(),text);
+  if(withContact){
+    await q('[data-action=back]').first().tap();
+    await q('#dock [data-go=messages]').tap();
+    await q('[data-role=a][data-go=chat]').tap();
+    assert.equal(await q('#thread').getByText(message.text,{exact:true}).count(),1);
+  }
+  assert.deepEqual(repo.watermark(),head);
+});
+
+for(const senseUsed of [false,true])test('independent idle recovery checks only the sensor permission it consumed · '+senseUsed,async t=>{
+  const {page,task,open,recover,rows,message}=await recovery(t);
+  const result=await task(undefined,{message,senseUsed},{independent:true});
+  await open(page);
+  for(const invalid of [await task(undefined,{message,senseUsed}),
+    await task(undefined,{message,senseUsed:1},{independent:true}),
+    await task('/api/v1/b2/sense-contact',{message,senseUsed,handled:true},{independent:true})])
+    assert.equal(await recover(invalid),false);
+  if(senseUsed){
+    assert.equal(await recover(result),false,'an unpaired source cannot restore a sensor-dependent idle reply');
+    assert.equal(rows().length,1);
+    await page.route('**/api/v1/b2/wake-v2',route=>route.fulfill({json:{settings:{enabled:true},grants:{enabled:true},available:{sense:true}}}));
+  }
+  assert.equal(await recover(result),true);
+  assert.equal(await recover(result),true);
+  assert.deepEqual(rows().slice(1),[message]);
+});
+
+test('detached delivery retires the current avatar heart without waiting for the next poll',async t=>{
+  const {page,task,open,recover,message}=await recovery(t);
+  const heart={first:'I wonder how rehearsal went.',at:message.createdAt};
+  const result=await task(undefined,{message,heart});
+  await page.route('**/api/v1/b2/timed-work',route=>route.fulfill({json:{
+    now:Date.now(),day:'2030-01-01',tasks:[],hearts:[{role:'a',heart,natural:true}]
+  }}));
+  await open(page);
+  await page.locator('#dock [data-go=messages]').tap();
+  await page.locator('[data-role=a][data-go=chat]').tap();
+  await page.evaluate(()=>globalThis.dispatchEvent(new Event('online')));
+  await page.locator('.wake-heart').waitFor();
+  assert.equal(await recover(result),true);
+  assert.equal(await page.locator('.wake-heart').count(),0);
+});
+
+for(const firstSense of [false,true])test('detached peer delivery tolerates only its matching parallel save · '+firstSense,async t=>{
+  const {page,task,open,recover,rows,message}=await recovery(t);
+  const peer={...message,id:randomUUID(),text:'I saw the clouds.'};
+  const sense=await task('/api/v1/b2/sense-contact',{message:peer,handled:true},{independent:true});
+  const idle=await task(undefined,{message,senseUsed:false},{independent:true});
+  const secondIdle=await task(undefined,{message:{...message,id:randomUUID()},senseUsed:false},{independent:true});
+  const secondSense=await task('/api/v1/b2/sense-contact',{message:{...peer,id:randomUUID()},handled:true},{independent:true});
+  await page.route('**/api/v1/b2/wake-v2',route=>route.fulfill({json:{settings:{enabled:true},grants:{enabled:true},available:{sense:true}}}));
+  await open(page);
+  assert.equal(await recover(firstSense?sense:idle),true);
+  assert.equal(await recover(firstSense?secondSense:secondIdle),false);
+  assert.equal(await recover(firstSense?idle:sense),true);
+  assert.deepEqual(rows().slice(1),firstSense?[peer,message]:[message,peer]);
+  assert.equal(await recover(firstSense?secondSense:secondIdle),false);
+});
+
+test('concurrent detached peer delivery waits for the first confirmed save',async t=>{
+  const {page,task,open,rows,message}=await recovery(t);
+  const peer={...message,id:randomUUID(),text:'The rain stopped.'};
+  const sense=await task('/api/v1/b2/sense-contact',{message:peer,handled:true},{independent:true});
+  const idle=await task(undefined,{message,senseUsed:false},{independent:true});
+  await page.route('**/api/v1/b2/wake-v2',route=>route.fulfill({json:{settings:{enabled:true},grants:{enabled:true},available:{sense:true}}}));
+  await open(page);
+  assert.deepEqual(await page.evaluate(tasks=>Promise.all(tasks.map(item=>globalThis.snowRecoverTask(item))),[idle,sense]),[true,true]);
+  assert.deepEqual(rows().slice(1).map(m=>m.id).sort(),[peer.id,message.id].sort());
+});
+
+test('a newer user edit still blocks detached peer delivery',async t=>{
+  const {page,task,open,recover,rows,message}=await recovery(t);
+  const sense=await task('/api/v1/b2/sense-contact',{message:{...message,id:randomUUID()},handled:true},{independent:true});
+  const idle=await task(undefined,{message,senseUsed:false},{independent:true});
+  await page.route('**/api/v1/b2/wake-v2',route=>route.fulfill({json:{settings:{enabled:true},grants:{enabled:true},available:{sense:true}}}));
+  await open(page);
+  assert.equal(await recover(sense),true);
+  await addNote(page,'An unrelated edit');
+  assert.equal(await recover(idle),false);
+  assert.equal(rows().length,2);
+});

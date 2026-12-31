@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import type {ProfileRepository} from '../business/profile-repository.ts';
+import type {ContactReply,ProfileRepository} from '../business/profile-repository.ts';
 import type {ConversationRepository} from '../business/conversation-repository.ts';
 import {AgentGate,type AgentLimits} from './agent-resources.ts';
 import type {DailyProof} from './account-daily.ts';
@@ -31,6 +31,35 @@ export function accountAgents(repo:ProfileRepository,limits?:AgentLimits):AgentG
   return gate;
 }
 
+// Remember only the reply issued by an overlapping sibling request. Never trust
+// a page-supplied batch ID to exclude newer user messages from validation.
+type Activity='sense'|'idle';
+type Pair=Partial<Record<Activity,{reply?:ContactReply}>>;
+const siblings=new WeakMap<ProfileRepository,Map<string,Pair>>();
+export function siblingReply(repo:ProfileRepository,role:string,kind:Activity){
+  return siblings.get(repo)?.get(role)?.[kind]?.reply;
+}
+export function duringOutreach<T>(repo:ProfileRepository,role:string,kind:Activity|'exclusive',run:(signal:AbortSignal)=>Promise<T>){
+  return accountAgents(repo).duringContact(role,async signal=>{
+    if(kind==='exclusive')return run(signal);
+    const users=siblings.get(repo)??new Map<string,Pair>();
+    siblings.set(repo,users);
+    const pair=users.get(role)??{};
+    users.set(role,pair);
+    pair[kind]={};
+    try{
+      const result=await run(signal);
+      const peer=pair[kind==='sense'?'idle':'sense'];
+      const delivered=result as {message?:{id:string;createdAt:number;text:string};following?:string[]};
+      const m=delivered?.message;
+      if(peer&&m)peer.reply={id:m.id,at:m.createdAt,text:[m.text,...delivered.following??[]]};
+      return result;
+    }finally{
+      delete pair[kind];
+      if(!pair.idle&&!pair.sense)users.delete(role);
+    }
+  },kind);
+}
 // A persisted reservation covers the event across attempts, tabs and restarts.
 // It is independent of the business receipt and never marks a write as saved.
 export function timedEffect(repo:ProfileRepository,role:string,scene:string,source:string|number){
@@ -108,14 +137,14 @@ export const roleEvents={
     const state=repo.contactCandidate(role);
     if(!state)return;
     const current=()=>{
-      const next=repo.contactCandidate(role);
+      const next=repo.contactCandidate(role,siblingReply(repo,role,'idle'));
       return next?.key===state.key&&next.fingerprint===state.fingerprint;
     };
     return {state,current};
   },
   sense(repo:ProfileRepository,role:string){
     const state=repo.senseCandidate(role);
-    if(state)return {state,current:()=>repo.senseCandidate(role)?.key===state.key};
+    if(state)return {state,current:()=>repo.senseCandidate(role,siblingReply(repo,role,'sense'))?.key===state.key};
   },
   habit(repo:ProfileRepository,role:string,stamp:number,openedAt=0){
     const read=()=>repo.habitCandidate(role,stamp,Date.now(),openedAt);

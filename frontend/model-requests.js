@@ -22,7 +22,7 @@ async function sceneBinding(role,scope){
 }
 function recordSceneUsage(role,result){
   const info=result?.selection?.sceneContext;
-  if(!role||!info||!['game','garden','moments'].includes(info.scope))return;
+  if(!role||!info||!['game','garden','moments','invitation','shopping','book'].includes(info.scope))return;
   if(!sceneDiagnostics.has(role))sceneDiagnostics.set(role,new Map());
   sceneDiagnostics.get(role).set(info.scope,{recent:info.recent,memories:info.memories,mode:info.mode,
     reason:info.reason,book:result.selection.worldbook,turns:result.selection.includedTurns,
@@ -32,7 +32,8 @@ function sceneUsage(role){
   const data=sceneDiagnostics.get(role);
   if(!data?.size)return '';
   const t=voiceAddressText;
-  const labels={moments:t('朋友圈','Moments'),game:t('酒吧','Bar'),garden:t('花园','Garden')};
+  const labels={moments:t('朋友圈','Moments'),game:t('酒吧','Bar'),garden:t('花园','Garden'),
+    invitation:t('亲密邀请','Invitation'),shopping:t('购物','Shopping'),book:t('阅读','Reading')};
   const reasons={disabled:t('读取关闭','Reading off'),unbound:t('未绑定','Unbound'),no_match:t('无匹配','No match'),
     timeout:t('超时','Timed out'),unavailable:t('检索不可用','Unavailable'),budget:t('预算不足','Over budget')};
   return [...data].map(([scope,item])=>{
@@ -44,11 +45,17 @@ function sceneUsage(role){
     return '<p data-keep-language>'+esc(fields.filter(Boolean).join(' · '))+'</p>';
   }).join('');
 }
-async function requestGlobalText(scene,input,signal,deferArchive,bill,daily){
+async function requestGlobalText(scene,input,signal,deferArchive,bill,daily,images){
   signal.throwIfAborted();
   const social=['moment-reply','moment-update-with-image','moment-update'].includes(scene);
-  const contextual=social||scene==='garden-note';
+  const invitation=scene==='together-invite'||scene==='together-invite-generate';
+  const shopping=scene==='shopping-recommendation';
+  const contextual=social||scene==='garden-note'||invitation||shopping||scene==='book-discussion';
   const sceneRef=contextual?await sceneBinding(bill?.role,scene):undefined;
+  // Bound requests read private history from the role repository. Keep the book's own discussion.
+  if((invitation||shopping)&&(sceneRef||linked.memoryPage.memoryPreview.live)){
+    input={...input,history:[],...(shopping&&{app:{...input.app,conversation:'[]'}})};
+  }
   const context=scene==='voice-call-text'?{callHistory:state.settings.callHistory}:
     contextual?{history:typeof state.settings.history==='number'?state.settings.history:undefined}:{};
   const autoConnect=!['desktop-note-plan','together-invite-generate'].includes(scene);
@@ -62,12 +69,13 @@ async function requestGlobalText(scene,input,signal,deferArchive,bill,daily){
   const characterScene=['desktop-note','desktop-note-plan','moment-reply','moment-update-with-image','phone-sync','voice-call-text',
     'book-discussion','toys-chat','together-invite','together-invite-generate','garden-note'].includes(scene)||
     scene==='forum-reply'&&input.app?.actorKind==='character';
+  if(shopping)input={...input,persona:{...input.persona,...userPersona()}};
   if(characterScene){
-    input={...input,persona:{...input.persona,...userPersona()},userAvatar:autoConnect?await userAvatarForModel():undefined};
+    input={...input,persona:{...input.persona,...userPersona()},userAvatar:autoConnect&&!images?.length?await userAvatarForModel():undefined};
   }
   const attemptId=bill?.attemptId??uuid();
   const result=await modelClient().language('/language/'+encodeURIComponent(scene),
-    {turnId:uuid(),attemptId,input,context,stream:false,sceneRef,timed,...(daily&&{daily})},signal,undefined,autoConnect,
+    {turnId:uuid(),attemptId,input,context,stream:false,sceneRef,timed,...(daily&&{daily}),...(scene==='together-invite'&&images?.length&&{chatImages:images})},signal,undefined,autoConnect,
     bill);
   if(contextual)recordSceneUsage(bill?.role,result);
   if(deferArchive)deferArchive({...result,attemptId});

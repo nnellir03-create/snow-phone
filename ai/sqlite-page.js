@@ -625,17 +625,45 @@
         if(!same(next,await head())||expected!==current||stale||unconfirmed||controller.signal.aborted||signal?.aborted)return false;
         const prior=keyed(view.data.messages),incoming=updated.data.messages.filter(m=>!prior.has(m.id));
         const retained=updated.data.messages.filter(m=>prior.has(m.id));
-        if(!incoming.length||incoming.some(m=>m.author!=='char'||m.kind!=='proactive'||m.revoked||
+        const before=view.data.desktopNotes||[],notes=updated.data.desktopNotes||[];
+        const ids=keyed(before),added=notes.filter(note=>!ids.has(note.id));
+        const plan=updated.data.desktopNotePlan,changedPlan=!same(view.data.desktopNotePlan,plan);
+        const board=added.length||changedPlan?{desktopNotes:notes,desktopNotePlan:plan}:undefined;
+        const role=view.data.togetherRoleId,priorSpace=role&&view.data.couples?.[role];
+        const invitation=updated.data.couples?.[role]?.invitation;
+        // A released reservation stores just {day}. Keep all other same-day edits protected.
+        const priorInvite=priorSpace?.invitation;
+        const fresh=priorSpace?.acceptedAt&&invitation?.generationAttempted===true&&
+          /^\d{4}-\d{2}-\d{2}$/.test(invitation.day)&&
+          (!priorInvite||priorInvite.day<invitation.day||same(priorInvite,{day:invitation.day}));
+        const invite=fresh&&(
+          Object.keys(invitation).length===4&&['answer','photo'].includes(invitation.kind)&&
+            typeof invitation.question==='string'&&invitation.question.trim()&&invitation.question.length<=500||
+          Object.keys(invitation).length===3&&invitation.generationError==='invitation_unavailable'
+        )?{role,invitation}:undefined;
+        const projected=invite?{couples:{...view.data.couples,[role]:{...priorSpace,invitation}}}:{};
+        // Only accept newly prepended notes and the server's dispatch marker. Retain local
+        // drafts and reject edits or deletions beyond the board's normal 30-entry rollover.
+        if(!incoming.length&&!board&&!invite||changedPlan&&(!plan?.attempt?.startsWith('desktop-note-')||plan.text)||
+          added.some(note=>!note.id||!note.roleId||typeof note.text!=='string'||!note.text.trim()||!Number.isSafeInteger(note.createdAt))||
+          !same(notes,added.length?[...added,...before].slice(0,30):before)||
+          incoming.some(m=>m.author!=='char'||m.kind!=='proactive'||m.revoked||
           !m.id||!m.role||typeof m.text!=='string'||!m.text.trim()||!Number.isSafeInteger(m.createdAt))||
           retained.length!==prior.size||retained.some(m=>!same(m,prior.get(m.id)))||
-          !same({...view.data,messages:[]},{...updated.data,messages:[]})){
+          !same({...view.data,...board,...projected,messages:[]},{...updated.data,messages:[]})){
           unrelatedHead=next;
           return false;
         }
         const saved=JSON.parse(current.raw);
         saved.messages.push(...incoming);
+        if(board)Object.assign(saved,board);
+        if(invite){
+          if(saved.togetherRoleId!==role||!saved.couples?.[role]?.acceptedAt||
+            !same(saved.couples[role].invitation,priorSpace.invitation))return false;
+          saved.couples[role].invitation=invitation;
+        }
         const version={generation,raw:JSON.stringify(saved)};
-        if(!acceptContacts(expected,version,structuredClone(incoming)))return false;
+        if(!acceptContacts(expected,version,structuredClone(incoming),structuredClone(board),structuredClone(invite)))return false;
         current=version;view=updated;stamp=next;
         return true;
       });
@@ -1072,7 +1100,7 @@
         return latest?.id===message.id&&latest.author==='user'&&!latest.revoked&&
           latest.turnId===message.turnId&&latest.text===message.text;
       },
-      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation,recovery,gardenVisit,avatarCheck,checkSource}={}){
+      async commitRaw(raw,expected,{share,checkOnly=false,delivery,toolOperation,recovery,onRecoveredAppend,gardenVisit,avatarCheck,checkSource}={}){
         requireVersion(expected);
         if(recovery&&(!accountPage()||unconfirmed))conflict();
         if(unconfirmed&&(toolOperation||unconfirmed.batch.toolOperation&&unconfirmed.raw===raw))conflict();
@@ -1151,6 +1179,9 @@
             const previous=view;
             await refresh(changes);
             if(account)bindMediaSources(previous,after);
+            // Publish the exact confirmed revision before another recovery takes the page lock.
+            if(recovery&&onRecoveredAppend&&changes.every(c=>c.type==='messages'&&c.body.command.action==='append'))
+              onRecoveredAppend({...stamp},changes.flatMap(c=>c.body.command.messages.map(m=>m.id)));
           }catch{stale=true;}
           if(channel&&!controller.signal.aborted&&(before.user?.identityVersion!==after.user?.identityVersion||
             changes.some(({type,body})=>type==='messages'&&

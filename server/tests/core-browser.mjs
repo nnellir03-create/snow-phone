@@ -90,7 +90,7 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
           '"第二轮合成回复"],"insights":{"thought":null,"perspective":"更新后的看法","wish":null}}':'"合成回复乙"]}'));
         stream.enqueue(end);stream.close();
       };
-      if(current===firstMessage){
+      if(current==='补充一行'){
         complete=finish;began();
       }else if(current==='取消请求'){
         request.signal.addEventListener('abort',()=>{cancelled();stream.error(request.signal.reason);},{once:true});
@@ -237,11 +237,14 @@ test('core private chat uses SQLite snapshot and saves only terminal replies wit
     ['https://alpha.example.test/custom/chat/completions','Bearer fixture-key-alpha','model-alpha',0],
     ['https://beta.example.test/custom/chat/completions','Bearer fixture-key-beta','model-beta',0]
   ]);
-  assert.equal(seen[0].body.messages.filter(message=>message.content===firstMessage).length,1);
+  for(const {body} of seen.slice(0,2)){
+    assert.deepEqual(body.messages.filter(m=>['首轮','补充一行',firstMessage].includes(m.content)),
+      [{role:'user',content:'首轮'},{role:'user',content:'补充一行'}]);
+  }
   assert.match(JSON.stringify(seen[0].body.messages),/合成人设/);
   assert.ok(seen[0].body.messages.some(message=>message.content.includes('"responseLanguage":"ja"')));
   assert.doesNotMatch(JSON.stringify(seen[0].body.messages),/另一个角色独有消息/);
-  assert.ok(seen[1].body.messages.some(message=>message.content===firstMessage));
+  assert.equal(seen[0].body.messages.at(-1).content,'补充一行');
   const abort=new Promise(resolve=>{cancelled=resolve;});
   await send('取消请求');
   await page.getByText(/正在接收回复/).waitFor();

@@ -125,8 +125,13 @@ const line=contactText(200).refine(s=>safeSenseText(s)&&
 const heartSchema=z.strictObject({first:line,third:line.optional()}).refine(h=>Array.from(h.first+(h.third??'')).length<=100);
 export type WakeHeart=z.infer<typeof heartSchema>;
 
-export function readWakeReply(output:string,turn?:WakeTurn,allowHeart=true){
+export function readWakeReply(output:string,turn?:WakeTurn,allowHeart=true,allowBoard=false){
   const value=JSON.parse(output);
+  if(allowBoard&&value&&typeof value==='object'&&Object.hasOwn(value,'desktopNote')){
+    const {desktopNote,heart,...answer}=value;
+    return {...wakeAnswer(answer,turn),heart:allowHeart?heartSchema.safeParse(heart).data:undefined,
+      desktopNote:contactText(120).safeParse(desktopNote).data};
+  }
   if(!allowHeart||!value||typeof value!=='object'||!Object.hasOwn(value,'heart'))
     return {...wakeAnswer(value,turn),heart:undefined};
   const {heart,...reply}=value;

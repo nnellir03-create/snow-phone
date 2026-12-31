@@ -46,13 +46,14 @@ for(const kind of ['image','voice'])test('active wake commits '+kind+' once thro
 test('wake heart closes on a blank tap and a delivered proactive message, even without a new heart',async t=>{
   const {page,failures}=await openAccount(t,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}}],
     messages:[],settings:{toggle0:true,interval:1440}},html=>probePhone(html,
-    "globalThis.tryWake=()=>checkAccountContact({scheduled:true,tasks:[{kind:'idle',role:'a'}]});globalThis.openHeart=()=>{state.settings.systemLanguage='zh-CN';go('chat','a');syncHearts([{role:'a',heart:{first:'I feel hopeful.',third:'He waves.',at:Date.UTC(2026,11,30,7,29,13)}}])}"));
+    "globalThis.tryWake=()=>checkAccountContact({scheduled:true,tasks:[{kind:'idle',role:'a'}]});globalThis.nextHeart=()=>syncHearts([{role:'a',heart:{first:'New thought',third:'He waves.',at:Date.now()+1000}}]);globalThis.openHeart=()=>{state.settings.systemLanguage='zh-CN';go('chat','a');syncHearts([{role:'a',heart:{first:'I feel hopeful.',third:'He waves.',at:Date.UTC(2026,11,30,7,29,13)}}])}"));
   await page.route('**/api/v1/b2/account-wake',route=>route.fulfill({json:{message:{
     id:randomUUID(),role:'a',author:'char',kind:'proactive',text:'Hello there',createdAt:Date.now()}}}));
   await page.goto(origin,{waitUntil:'networkidle'});
   await page.evaluate(()=>globalThis.openHeart());
   const bubble=page.locator('.wake-heart'),summary=bubble.locator('summary');
   await summary.tap();
+  assert.equal(await bubble.locator('time').innerText(),'更新于 15:29');
   await page.locator('#chatForm textarea[name=message]').tap();
   assert.equal(await bubble.evaluate(el=>el.open),true,'the composer is not blank chat space');
   await page.locator('#thread').tap({position:{x:10,y:260}});
@@ -60,9 +61,13 @@ test('wake heart closes on a blank tap and a delivered proactive message, even w
   if(blankClosed)await summary.tap();
   await page.evaluate(()=>globalThis.tryWake());
   await page.locator('#thread').getByText('Hello there',{exact:true}).waitFor();
-  assert.deepEqual([blankClosed,await bubble.evaluate(el=>!el.open)],[true,true]);
+  assert.equal(blankClosed,true);
+  assert.equal(await bubble.count(),0,'delivery retires both the card and the dots');
+  await page.evaluate(()=>globalThis.openHeart());
+  assert.equal(await bubble.count(),0,'polling the previous heart must not resurrect it');
+  await page.evaluate(()=>globalThis.nextHeart());
   await summary.tap();
-  assert.equal(await bubble.locator('time').innerText(),'更新于 15:29');
+  assert.match(await bubble.textContent(),/New thought/);
   assert.doesNotMatch(await bubble.textContent(),/He waves/);
   assert.deepEqual(failures,[]);
 });
@@ -212,4 +217,21 @@ test('disabling natural wake during generation discards media with fixed wake st
   assert.equal(enabled,false);
   assert.equal(await page.evaluate(()=>globalThis.done()),'cancelled');
   assert.equal(authority.repo.conversations.list('a',10).items.length,1);
+});
+
+test('a late older proactive message cannot resurrect a delivered heart on re-entry',async t=>{
+  const at=Date.now()-1000;
+  const {page,failures,authority:{repo}}=await openAccount(t,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}}],
+    messages:[],settings:{toggle0:true,interval:1440}},html=>probePhone(html,
+    "globalThis.checkHeart=at=>{go('chat','a');syncHearts([{role:'a',heart:{first:'Saved thought',at}}]);return state.messages.map(m=>m.createdAt)}"));
+  for(const createdAt of [at,at-100]){
+    const id=randomUUID(),profile={id,role:'a',author:'char',kind:'proactive',createdAt,text:'Hello '+createdAt};
+    repo.conversations.saveMessages('a',id,{action:'append',messages:[{id,profile}]});
+  }
+  await page.goto(origin,{waitUntil:'networkidle'});
+  assert.deepEqual(await page.evaluate(at=>globalThis.checkHeart(at),at),[at,at-100]);
+  assert.equal(await page.locator('.wake-heart').count(),0);
+  await page.evaluate(at=>globalThis.checkHeart(at+1),at);
+  assert.equal(await page.locator('.wake-heart').count(),1);
+  assert.deepEqual(failures,[]);
 });

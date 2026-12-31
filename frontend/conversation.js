@@ -23,8 +23,14 @@ view?.addEventListener('toggle',event=>{
   const id=event.target.dataset?.heartRole;
   if(id)expanded[event.target.open?'add':'delete'](id);
 },true);
-function collapseHeart(id){
+function collapseHeart(id,deliveredAt){
+  if(Number.isSafeInteger(deliveredAt)&&hearts.get(id)?.at>deliveredAt)return;
   expanded.delete(id);
+  if(Number.isSafeInteger(deliveredAt)){
+    hearts.delete(id);
+    if(route.roleId===id)paintHeart();
+    return;
+  }
   const bubble=view.querySelector('.wake-heart[open]');
   if(bubble&&bubble.dataset.heartRole===id)bubble.open=false;
 }
@@ -47,6 +53,8 @@ function storeHeart(id,heart){
   if(!Number.isSafeInteger(heart?.at)||heart.at>8640000000000000||heart.at<=(hearts.get(id)?.at??0))return false;
   if(typeof heart.first!=='string'||!heart.first.trim()||
     heart.third!==undefined&&(typeof heart.third!=='string'||!heart.third.trim()))return false;
+  // A poll can replay the last heart after delivery, including on a newly opened page.
+  if(state.messages.findLast(m=>m.role===id&&m.kind==='proactive'&&m.author==='char'&&!m.revoked&&m.createdAt>=heart.at))return false;
   hearts.set(id,heart);
   return true;
 }

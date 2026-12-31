@@ -284,5 +284,5 @@ async function requestCharacterDaily(char,kind,day,source,guard,outerSignal,conf
 
   return {dailyCharacterFailures,dailyUnknown,dailyPending,dailyChange,dailyZone,dailyDates,
     dailyMaterial,dailyHistory,hasDailyEntry,withDailyEntry,dailyRetryButtons,
-    refreshCharacterDaily,requestCharacterDaily};
+    refreshCharacterDaily,requestCharacterDaily,refreshChatInsights};
 }
