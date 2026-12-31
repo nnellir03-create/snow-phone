@@ -20,6 +20,25 @@ async function fixture(t,emptyShop=false){
           return {image:c.toDataURL()};
         }};
       `,{
+    'shopping.js':source=>source.replace('const shopCatalog=',`
+      const persist=saveState;
+      saveState=async options=>{
+        const f=globalThis.fixture;
+        if(f?.rejectThumbnails&&f.requests.length){
+          f.go('购物');
+          f.previews=document.querySelectorAll('.shop-product-media img').length;
+          return false;
+        }
+        if(f?.measureSave){
+          f.measureSave=false;
+          await new Promise(resolve=>setTimeout(resolve,150));
+          f.settingsBeforeSave=f.settings;
+          f.imagesBeforeSave=f.requests.length;
+          if(f.rejectSave)return false;
+        }
+        return persist(options);
+      };
+      const shopCatalog=`),
     'model-settings.js':source=>source.replace("const imageAPI=(path,options)=>coreModelRequest('/image'+path,options);",
       'const imageAPI=(path,options)=>globalThis.fixture.image(path,options);'),
     'model-requests.js':source=>source.replace(/async function requestGlobalText\([^)]*\)\{/,`$&
@@ -130,6 +149,65 @@ test('product image jobs overlap with one revision, one dispatch per item and re
   assert.deepEqual(repeated,[4,4,true]);
   await page.reload({waitUntil:'networkidle'});
   assert.equal(await page.evaluate(()=>Object.keys(fixture.state.shopping.images).length),28);
+});
+
+test('shop overlaps settings with persistence, keeps products usable and avoids two catalog rebuilds',async t=>{
+  const page=await fixture(t);
+  const result=await page.evaluate(async()=>{
+    const f=fixture,call=f.image.bind(f);
+    f.state.settings.systemLanguage='zh-CN';
+    f.go('购物');
+    const grid=globalThis.document.querySelector('.shop-grid');
+    f.measureSave=true;
+    const start=performance.now();
+    f.image=async(path,options)=>{
+      if(path==='/settings'){
+        const settings=await call(path,options);
+        await new Promise(resolve=>setTimeout(resolve,150));
+        return settings;
+      }
+      if(!f.firstGrid){
+        f.firstGrid=globalThis.document.querySelector('.shop-grid');
+        f.canShop=!!f.firstGrid.querySelector('[data-shop="add"]:enabled')&&f.firstGrid.textContent.includes('铅笔0-0');
+        f.progress=globalThis.document.querySelector('.shop-note').textContent;
+        f.firstMs=Math.round(performance.now()-start);
+      }
+      return call(path,options);
+    };
+    const done=f.shopRecommend({withImages:true});
+    const retained=grid.isConnected;
+    await done;
+    return {retained,canShop:f.canShop,ready:f.firstGrid.isConnected,settings:f.settingsBeforeSave,
+      early:f.imagesBeforeSave,images:f.requests.length,firstMs:f.firstMs,totalMs:Math.round(performance.now()-start),
+      progress:f.progress,finished:globalThis.document.querySelector('.shop-note').textContent};
+  });
+  t.diagnostic('Mock settings and save each 150 ms, first image dispatch '+result.firstMs+' ms, completed '+result.totalMs+' ms');
+  assert.equal(result.settings,1);
+  assert.equal(result.early,0);
+  assert.equal(result.images,4);
+  assert.equal(result.progress,'商品已更新 · 配图处理中 0/4');
+  assert.equal(result.finished,'');
+  assert.ok(result.canShop&&result.retained&&result.ready);
+});
+
+test('a failed product save never starts paid images',async t=>{
+  const page=await fixture(t);
+  assert.deepEqual(await page.evaluate(async()=>{
+    fixture.measureSave=fixture.rejectSave=true;
+    await fixture.shopRecommend({withImages:true});
+    return [fixture.requests.length,fixture.shop.busy,!!fixture.shop.note];
+  }),[0,false,true]);
+});
+
+test('shop redraw keeps pending previews and a failed thumbnail save removes them',async t=>{
+  const page=await fixture(t);
+  assert.deepEqual(await page.evaluate(async()=>{
+    fixture.go('购物');
+    fixture.rejectThumbnails=true;
+    await fixture.shopRecommend({withImages:true});
+    return [fixture.previews,globalThis.document.querySelectorAll('.shop-product-media img').length,
+      !!fixture.shop.note,globalThis.document.querySelector('.shop-refresh').disabled,fixture.requests.length];
+  }),[4,0,true,false,4]);
 });
 
 test('partial image failure preserves completed jobs, with no automatic paid retry',async t=>{

@@ -124,11 +124,10 @@ function weekday(text:string){
 
 // A shared topic is evidence for retrieval, not an answer to an unspecified
 // factual question. Use the matched terms, not a list of conversational openings.
+const reminiscing=/(?:怀念|想念|想起|记起|回想|回忆|追忆|难忘|还记得|记得那|忘不了)/u;
 function contextualTie(text:string,topic:string[]){
   if(!topic.length)return false;
   const line=text.normalize('NFKC').trim().toLowerCase();
-  const compact=(s:string)=>s.replace(/[\p{P}\s]/gu,'');
-  if(compact(line)===compact(topic.join('')))return false;
   // Retain the existing fact and follow-up safeguards even without a question mark.
   if(/哪|谁|何时|如何|怎么|什么|啥|几[年月日点号时]|多少|是否|是不是|到底|告诉|查找|确认|准确|确切/u.test(line)||
     /\b(?:who|whose|where|when|which|how|what|why|whether|tell|find|check|confirm|exact|look up)\b/u.test(line))return false;
@@ -136,8 +135,12 @@ function contextualTie(text:string,topic:string[]){
   const unsupported=(word:string)=>!topic.includes(word)&&
     !(word.endsWith('s')&&!fallbackTopicKeys(word.slice(0,-1)).length);
   if(/\p{Script=Han}/u.test(line)){
+    // In recollections, a span of shared time can frame the topic. Keep
+    // checking the other nouns and clauses for specific dates or facts.
+    const frame=reminiscing.test(line)&&!/(?:具体|确切|准确|几号|哪天|日期)/u.test(line);
     const tokens=parse(line);
     if(tokens.some(({word,tag})=>(tag.startsWith('n')||tag==='t')&&
+      !(frame&&/^(?:日子|时光|岁月|往事|往昔|回忆|记忆)$/u.test(word))&&
       !topic.some(key=>key.includes(word))&&fallbackTopicKeys(word).length))return false;
   }
   const clauses=line.split(/[,.!?;。！\n]/u).filter(s=>s.trim());
@@ -166,7 +169,7 @@ type Parts=Partial<Record<'lexical'|'tags'|'semantic'|'links',number>>;
 export type SearchTrace={
   policy:'off'|'smart'|'always';
   semantic:'ready'|'partial'|'timeout'|'unavailable'|'disabled'|'skipped';
-  reason:'off'|'disabled'|'privacy'|'no_topic'|'empty'|'strong'|'unconfigured'|'unindexed'|'timeout'|'failed'|'always'|'weak'|'ambiguous'|'no_match'|'local_only';
+  reason:'off'|'disabled'|'privacy'|'no_topic'|'empty'|'strong'|'unconfigured'|'unindexed'|'timeout'|'failed'|'always'|'weak'|'ambiguous'|'unresolved'|'no_match'|'local_only';
   eligible:number;vectorReady:number;filtered:number;
   hits:Required<Parts>;contributions:Map<string,Parts>;
   verify?:()=>void;
@@ -230,7 +233,8 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   if(limits.limited)text=limits.focus.trim();
   // Strip only the conversational frame for literal matching. Keep the
   // original query for privacy, qualifiers, negation and vector encoding.
-  const lookup=text.replace(/((?:想起|想到|记起|还记得)了?)那些([\p{Script=Han}]{4,32})的日子(?=[。！？!?]*$)/u,'$1$2');
+  const recollection=reminiscing.test(text)?text.replace(/的(?:日子|时光|岁月|往事|往昔|回忆|记忆)(?=[啊呀呢了]?[。！!]*$)/u,''):text;
+  const lookup=recollection.replace(/((?:想起|想到|记起|还记得)了?)那些([\p{Script=Han}]{4,32})的日子(?=[。！？!?]*$)/u,'$1$2');
   const phrase=recalledPhrase(lookup),keys=fallbackTopicKeys(text).filter(key=>!generic.has(key));
   if(phrase?.refused||!keys.length)return empty('no_topic');
   const weights=automaticWeights(w,role);
@@ -297,7 +301,7 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
     if(parts.lexical||parts.reverse)trace.hits.lexical++;
     if(parts.tags)trace.hits.tags++;
   }
-  let episodes=false;
+  let episodes=false,needsQualifier=false;
   if(local.length>1){
     const people=new Set(local.map(r=>subject(r.content)??subject(r.title)).filter(Boolean));
     const days=new Set(local.map(r=>weekday(r.title+' '+r.content)).filter(d=>d!==undefined));
@@ -308,7 +312,8 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
       .map(i=>topicTerms[i]);
     const taggedTopic=weights.enabled&&weights.tags>0&&shared.length===1&&
       local.every(r=>r.tags.some(tag=>tag.normalize('NFKC').toLowerCase()===shared[0]));
-    const sameTopic=(best>=2||taggedTopic)&&shared.length===best&&new Set(local.map(r=>r.content)).size>1;
+    const sharedRecollection=shared.length===1&&/^\p{Script=Han}{2,}$/u.test(shared[0])&&reminiscing.test(lookup);
+    const sameTopic=(best>=2||taggedTopic||sharedRecollection)&&shared.length===best&&new Set(local.map(r=>r.content)).size>1;
     // With no competing dates or people, separate search terms can be
     // ordinary local filters. Only a shared phrase or tag implies one object.
     const compound=sameTopic&&shared.some((key,i)=>{
@@ -318,14 +323,11 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
       return local.every(r=>(weights.enabled&&weights.tags>0&&r.tags.some(t=>t.normalize('NFKC').toLowerCase().includes(phrase)))||
         ((!weights.enabled||weights.lexical>0)&&[r.title,r.content].some(t=>t.normalize('NFKC').toLowerCase().includes(phrase))));
     });
-    if(people.size>1||days.size>1||years.size>1||compound||taggedTopic){
+    if(people.size>1||days.size>1||years.size>1||compound||taggedTopic||sharedRecollection){
       // A conversational reminiscence can span dates. A request for a
       // specific fact still needs its qualifier, even with a perfect vector.
-      episodes=people.size<=1&&sameTopic&&contextualTie(lookup,shared);
-      if(!episodes){
-        trace.filtered=localRank.rows.length;
-        return empty('ambiguous');
-      }
+      episodes=true;
+      needsQualifier=people.size>1||!sameTopic||!contextualTie(lookup,shared);
     }
   }
   const top=localRank.rows[0];
@@ -340,7 +342,8 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
     const score=scores.get(row.id)??0;
     return !margin||score<2||score===best;
   });
-  const ids=new Set(expand.map(r=>r.id));
+  // Scope limits disable expansion, never conflict checks on local evidence.
+  const ids=new Set((episodes?local:expand).map(r=>r.id));
   const useLinks=value.structure!==false&&weights.enabled&&weights.links&&!negative;
   const relevantLinks=()=>spaceLinks(w,space).filter(e=>ids.has(e.source)||ids.has(e.target));
   const relations=episodes||useLinks?relevantLinks():[];
@@ -406,22 +409,25 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   const named=owner&&owner!=='self'&&top&&(subject(top.content)??subject(top.title))===owner;
   const tied=local.length>1;
   const weak=best===1&&!named&&!exact&&(keys.length>1||tied);
-  const ambiguous=episodes||tied&&(local.length>3||best<keys.length||best<2);
+  const ambiguous=!episodes&&tied&&(local.length>3||best<keys.length||best<2);
   if(episodes){
-    // Never turn a missing index or a near tie into a lexical fallback.
-    // A conflict cannot be adjudicated by similarity or a neighboring edge.
+    // Each supported episode can contribute. Similarity cannot resolve an
+    // explicit contradiction, missing owner or unspecified factual qualifier.
     semantic=semantic.filter(hit=>!conflicts.has(hit.id));
-    if(!semantic.length){
-      trace.filtered=localRank.rows.length;
-      return empty(trace.reason);
-    }
+    for(const id of conflicts)eligible.delete(id);
   }
   const confirmed=new Set(semantic.map(hit=>hit.id));
-  const narrow=ambiguous||weak&&!!(semantic.length||trace.semantic==='ready'||trace.semantic==='partial')||
+  const narrow=episodes?semantic.length>0&&trace.semantic==='ready':
+    ambiguous||weak&&!!(semantic.length||trace.semantic==='ready'||trace.semantic==='partial')||
     !strong&&semantic.length>0;
   if(narrow)for(const id of eligible)if(!confirmed.has(id))eligible.delete(id);
-  const ranked=semantic.length||edges.length||narrow?
+  const ranked=episodes||semantic.length||edges.length||narrow?
     rankSpace(pool,literal,weights,semantic,edges,best?[]:local.filter(r=>eligible.has(r.id)),threshold,branches):localRank;
+  if(needsQualifier){
+    trace.filtered=localRank.rows.length;
+    trace.hits.semantic=semantic.length;
+    return empty(trace.semantic==='ready'||trace.semantic==='partial'?'unresolved':trace.reason);
+  }
   const selected=new Set(ranked.rows.map(row=>row.id));
   trace.filtered=localRank.rows.filter(row=>!selected.has(row.id)).length;
   for(const hit of ranked.diagnostics){

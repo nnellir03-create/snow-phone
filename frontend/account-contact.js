@@ -1,4 +1,4 @@
-function createAccountContact({acceptHeart,collapseHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state,pageWrites,accountMode,barPending,habitsApi,pendingHabitWakeup,senseContact,
+function createAccountContact({acceptHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state,pageWrites,accountMode,barPending,habitsApi,pendingHabitWakeup,senseContact,
     flushHabitWakeup,parseCharacterSchedule,requestCharacterDaily,toolBindingApi,
     appToolGranted,chatJobs,modelClient,declinesGarden,showIncomingMessage,coreModelRequest,
     commitAppToolFields,notesEntries,refreshRecoveredChat,
@@ -177,7 +177,6 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
           for(const reply of replies)delivered.add(reply);
           globalThis.snowAccount?.confirmTurn?.(result.message.id);
           void modelClient().billResult?.(result.message.id,'saved');
-          collapseHeart?.(id,result.message.createdAt);
           showIncomingMessage(result.message);
           if(source&&enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)){
             const permitted=()=>enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)&&

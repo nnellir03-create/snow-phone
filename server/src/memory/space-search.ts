@@ -53,16 +53,16 @@ function automaticHits(hits:SemanticHit[],text:string,rows:Bucket[],episodes=fal
   const lead=first.score-(hits[1]?.score??first.score);
   const minimum=cross&&lead>.035 ? .78 : latin ? .79 : .86;
   if(first.score<minimum)return [];
-  if(hits.length>1&&first.score-hits[1].score<.012)return [];
+  if(!episodes&&hits.length>1&&first.score-hits[1].score<.012)return [];
   if(hits.length>=6&&first.score-hits[Math.floor(hits.length/2)].score<(latin ? .035 : .022))return [];
   if(!episodes)return [first];
-  // Keep only nearby, independently separated evidence. Never add the
-  // last row solely because the shortlist ended.
+  // A common subject is already corroborated locally. Equally strong
+  // episodes may be complementary, including the last row in a short list.
   const band=latin ? .035 : .022;
   const selected=[first];
-  for(let i=1;i+1<hits.length;i++){
+  for(let i=1;i<hits.length;i++){
     const hit=hits[i];
-    if(hit.score<(latin ? .79 : .86)||first.score-hit.score>band||hit.score-hits[i+1].score<.012)break;
+    if(hit.score<(latin ? .79 : .86)||first.score-hit.score>band)break;
     if(hits.length>=6&&hit.score-hits[Math.floor(hits.length/2)].score<band)break;
     selected.push(hit);
   }

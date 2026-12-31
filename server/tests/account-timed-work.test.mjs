@@ -7,6 +7,8 @@ import test from 'node:test';
 import Fastify from 'fastify';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {roleEvents} from '../dist/core/agent-runtime.js';
+import {WakeService} from '../dist/core/wake-service.js';
+import {ConfigRepository} from '../dist/b2/repository.js';
 import {registerTimedWork} from '../dist/core/timed-work.js';
 import {registerAccounts} from '../dist/core/accounts.js';
 
@@ -39,6 +41,33 @@ function fixture(t){
   const list=async fields=>(await read(fields)).tasks.map(item=>item.kind).sort();
   return {state,grant,repo,file,save,request,read,list};
 }
+
+test('heart polling honors only a saved user send and accepts a newer thought',async t=>{
+  const {repo,read}=fixture(t);
+  const models=new ConfigRepository(':memory:'),wake=new WakeService(repo,models);
+  t.after(()=>{wake.close();models.close()});
+  const {heart}=wake.rememberHeart(role,{first:'Synthetic thought.'},start);
+  const append=fields=>{
+    const id=randomUUID();
+    repo.conversations.saveMessages(role,randomUUID(),{action:'append',messages:[{id,
+      profile:{role,id,text:'Example',createdAt:start,...fields}}]});
+    return id;
+  };
+  const poll=async()=>(await read()).hearts[0];
+  const source=append({author:'char',kind:'proactive'});
+  const photo=append({author:'user',kind:'photo',imageSourceId:source});
+  assert.deepEqual((await poll()).heart,heart);
+  repo.conversations.saveMessages(role,randomUUID(),{action:'withdraw',targets:[{id:photo,revision:repo.conversations.get(role,photo).revision}]});
+  const notice=repo.conversations.get(role,photo).profile;
+  assert.equal(notice.text,'');
+  assert.equal(notice.photo,undefined);
+  assert.deepEqual((await poll()).heart,heart);
+  append({author:'user'});
+  assert.deepEqual(await poll(),{role,natural:false,retiredAt:start});
+  assert.deepEqual(await poll(),{role,natural:false,retiredAt:start});
+  const fresh=wake.rememberHeart(role,{first:'A later thought.'},start+1);
+  assert.deepEqual((await poll()).heart,fresh.heart);
+});
 
 test('the account clock lists only newly due tasks and cannot initialize or consume a business record',async t=>{
   const {repo,read,list,request,state,grant}=fixture(t);

@@ -269,7 +269,7 @@ for(const senseUsed of [false,true])test('independent idle recovery checks only 
   assert.deepEqual(rows().slice(1),[message]);
 });
 
-test('detached delivery retires the current avatar heart without waiting for the next poll',async t=>{
+test('detached proactive delivery preserves the current avatar heart',async t=>{
   const {page,task,open,recover,message}=await recovery(t);
   const heart={first:'I wonder how rehearsal went.',at:message.createdAt};
   const result=await task(undefined,{message,heart});
@@ -282,7 +282,8 @@ test('detached delivery retires the current avatar heart without waiting for the
   await page.evaluate(()=>globalThis.dispatchEvent(new Event('online')));
   await page.locator('.wake-heart').waitFor();
   assert.equal(await recover(result),true);
-  assert.equal(await page.locator('.wake-heart').count(),0);
+  assert.equal(await page.locator('.wake-heart').count(),1);
+  assert.match(await page.locator('.wake-heart').textContent(),/I wonder how rehearsal went/);
 });
 
 for(const firstSense of [false,true])test('detached peer delivery tolerates only its matching parallel save · '+firstSense,async t=>{

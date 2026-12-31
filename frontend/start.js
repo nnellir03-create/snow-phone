@@ -46,6 +46,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     withDailyEntry:(...args)=>withDailyEntry(...args),
     syncChatWithdrawals:(...args)=>syncChatWithdrawals(...args),
     voiceAddressText:(zh,en)=>voiceAddressText(zh,en),
+    retireHearts:()=>retireHearts(),
     finishMusicShare:(...args)=>finishMusicShare(...args),
     forumText:(...args)=>forumText(...args)},{
     get ui(){return ui},get modelRequestsApi(){return modelRequestsApi}});
@@ -139,7 +140,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     applyNeteaseLyrics,musicIcon,musicPlayer,playMusicCard,
     stopMusic,updateMusic,musicAction,performMusicAction,updateMusicStatus,importMusic,
     clickPlayer}=player;
-  const {visibleInChat,messages,eligibleChatContext,modelConversation,chat,acceptHeart,collapseHeart,syncHearts,heartSettings}=createConversation({accountMode,view,legacyStore,state:fields('shopping messages callHistory settings'),extras,systemLocale,systemText,
+  const {visibleInChat,messages,eligibleChatContext,modelConversation,chat,acceptHeart,syncHearts,heartSettings,retireHearts}=createConversation({accountMode,view,legacyStore,state:fields('shopping messages callHistory settings'),extras,systemLocale,systemText,
     route,pending,esc,role,name,avatar,backIcon,menuKey,
     draftQuotesHTML:(...args)=>draftQuotesHTML(...args),
     chatInsights:(...args)=>chatInsights(...args),
@@ -501,7 +502,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     rememberChatFailure,refreshChatThread,clearMessageAudio,imagesApi,sceneRowIds,
     render});
   const {chatPersona,characterPersona}=createPersona({name,userPersona});
-  const {taskTextHash,applyChatQuotes,mergeChatInsights,refreshRecoveredChat,recoverAccountTask}=createTaskRecovery({legacyStore,desktopNotesApi,refreshChatInsights,collapseHeart,parseInvitation:invitationsApi.parseInvitation,
+  const {taskTextHash,applyChatQuotes,mergeChatInsights,refreshRecoveredChat,recoverAccountTask}=createTaskRecovery({legacyStore,desktopNotesApi,refreshChatInsights,parseInvitation:invitationsApi.parseInvitation,
     pageWrites,chatJobs,barPending,coreModelRequest,
     state:fields('roles messages desktopNotePlan desktopNotes togetherRoleId couples settings'),
     route,pending,view,name,cachedPictures,localDay,desktopNotePreview,parsePlannedNote,
@@ -641,7 +642,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     openHabitSteps,linkedSteps,render});
   createHistory({phoneDialogs,route,view,navigateBack,controlsApi,
     closeFloatingSelect,closeMenus});
-  const {checkAccountContact}=createAccountContact({acceptHeart,collapseHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state:fields('couples messages roles settings user'),pageWrites,accountMode,barPending,
+  const {checkAccountContact}=createAccountContact({acceptHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state:fields('couples messages roles settings user'),pageWrites,accountMode,barPending,
     habitsApi,pendingHabitWakeup,senseContact,flushHabitWakeup,parseCharacterSchedule,
     requestCharacterDaily,toolBindingApi,appToolGranted,chatJobs,modelClient,declinesGarden,
     showIncomingMessage,coreModelRequest,commitAppToolFields,notesEntries,refreshRecoveredChat,render,
@@ -682,7 +683,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     leaveParameters,backModelPanel,closeCouplePanel,openDelivery,leaveInspection,switchMusicPage,
     musicApp,minimizeMusic,isMusicPartner,backToys,toysActive,resetForum,forumActive,forumBack,backWorldbook,
     backBook,render});
-  const timedWorkApi=createTimedWork({syncHearts,collapseHeart,state:fields('desktopNotePlan couples togetherRoleId'),pageWrites,systemLocale,route,view,
+  const timedWorkApi=createTimedWork({syncHearts,state:fields('desktopNotePlan couples togetherRoleId'),pageWrites,systemLocale,route,view,
     role,localDay,paintClock,accountWork,openedAt,openingDate,syncWalletSalary,accountMode,
     desktopChar,habitsApi,flushHabitWakeup,desktopNotesApi,refreshPlannedDesktopNote,
     currentCharacterSchedule,dailyCharacterFailures,dailyDates,refreshCharacterDaily,

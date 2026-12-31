@@ -1,4 +1,4 @@
-function createTaskRecovery({legacyStore,desktopNotesApi,parseInvitation,collapseHeart,state,route,pending,view,name,cachedPictures,localDay,desktopNotePreview,
+function createTaskRecovery({legacyStore,desktopNotesApi,parseInvitation,state,route,pending,view,name,cachedPictures,localDay,desktopNotePreview,
     parsePlannedNote,chatTimeline,dailyChange,dailyZone,chatResults,modelClient,refreshChatInsights,
     rememberChatFailure,chatResult,chatThreadContent,withdrawalNotice,saveRecoveredTask,savedReactions,agentNotice,
     recoverCharMedia,showIncomingMessage,togetherSpace,render,uuid,pageWrites,chatJobs,barPending,coreModelRequest},linked){
@@ -229,7 +229,6 @@ async function recoverContact({path,context,body,type},signal){
     };
     return legacyStore.withConfirmedPage(saved=>{
       if(signal?.aborted||!delivered(state)||!delivered(saved))return false;
-      collapseHeart?.(role,message.createdAt);
       void modelClient().billResult?.(message.id,'saved');
       return true;
     });
@@ -261,7 +260,6 @@ async function recoverContact({path,context,body,type},signal){
         parallelDelivery={role,sense,autonomous,generation,source:digest,saved:head.digest,sequence:head.sequence};
     }))return false;
   void modelClient().billResult?.(message.id,'saved');
-  collapseHeart?.(role,message.createdAt);
   showIncomingMessage(message);
   refreshRecoveredChat(role);
   return true;

@@ -304,6 +304,7 @@ function recallDetails(data){
       unconfigured:t('未配置可用向量服务','Provider unavailable'),unindexed:t('暂无就绪向量','No ready vectors'),
       timeout:t('超时，已回退到本地','Timed out, local fallback'),failed:t('服务失败，已回退到本地','Failed, local fallback'),
       always:t('按每轮策略查询','Every-turn policy'),weak:t('本地匹配较弱，追加向量','Weak local match'),
+      unresolved:t('语义检索后仍缺少区分事实的条件','More detail needed after semantic search'),
       ambiguous:data.semantic==='skipped'?t('候选存在歧义，跳过向量','Conflicting candidates'):t('匹配相近，追加向量','Ambiguous local match'),no_match:t('本地无匹配，追加向量','No local match')
     }[data.vectorReason];
     summary.textContent=[t('召回详情','Recall details'),data.lookup==='ok'?t('语义','Semantic ')+semantic:lookup,data.elapsedMs+' ms'].join(' · ');

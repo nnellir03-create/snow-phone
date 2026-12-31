@@ -1,4 +1,4 @@
-function createTimedWork({syncHearts,collapseHeart,state,pageWrites,systemLocale,route,view,role,localDay,paintClock,accountWork,openedAt,
+function createTimedWork({syncHearts,state,pageWrites,systemLocale,route,view,role,localDay,paintClock,accountWork,openedAt,
     openingDate,syncWalletSalary,accountMode,desktopChar,habitsApi,flushHabitWakeup,
     desktopNotesApi,refreshPlannedDesktopNote,currentCharacterSchedule,dailyCharacterFailures,
     dailyDates,refreshCharacterDaily,recoverAccountTask,agentNotice,settingsHub,senseApi,refreshSense,
@@ -131,7 +131,6 @@ const refreshBackgroundContacts=accountMode&&pageWrites.bindBackgroundContacts((
     if(preview)preview.outerHTML=desktopNotesApi.desktopNotePreview();
   }
   if(!rows.length)return;
-  for(const row of rows)if(row.kind==='proactive')collapseHeart?.(row.role,row.createdAt);
   refreshRecoveredChat(rows.some(m=>m.role===route.roleId)?route.roleId:rows[0].role);
 });
 function resumePage(){

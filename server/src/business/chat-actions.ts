@@ -62,7 +62,7 @@ export function withPreviews(db:DatabaseSync,role:string,m:Profile,includeLive=f
 }
 export function withdrawn(m:Profile){
   const {id,role,author,turnId,attemptId,createdAt}=m;
-  return {id,role,author,turnId,attemptId,createdAt,revoked:true,text:''};
+  return {id,role,author,turnId,attemptId,createdAt,revoked:true,text:'',...typeof m.imageSourceId==='string'&&{imageSourceId:m.imageSourceId}};
 }
 
 // The model sees only turn-local references. Bind the resolved choice to the page

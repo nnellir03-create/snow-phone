@@ -14,7 +14,7 @@ export const turnTrace=z.object({
     policy:z.enum(['off','smart','always']),
     lookup:z.enum(['ok','timeout','unavailable','privacy','disabled']),
     semantic:z.enum(['ready','partial','timeout','unavailable','disabled','skipped']),
-    vectorReason:z.enum(['local_only','budget','count','off','disabled','privacy','no_topic','empty','strong','unconfigured','unindexed','timeout','failed','always','weak','ambiguous','no_match']),
+    vectorReason:z.enum(['local_only','budget','count','off','disabled','privacy','no_topic','empty','strong','unconfigured','unindexed','timeout','failed','always','weak','ambiguous','unresolved','no_match']),
     elapsedMs:count,raw:count,eligible:count,vectorReady:count,hits:channels,adopted:channels,
     filtered:count.default(0),duplicate:count,present:count,budget:count,count,tools:count,regular:count,materials:count,
     toolCalls:count.default(0),toolElapsedMs:count.default(0),toolLimited:count.default(0)

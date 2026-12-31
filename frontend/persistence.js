@@ -1,5 +1,5 @@
 function createPersistence({legacyStore,phoneDialogs,legacy,role,localDay,dailyChange,dailyHistory,withDailyEntry,
-    syncChatWithdrawals,voiceAddressText,finishMusicShare,forumText},linked){
+    syncChatWithdrawals,voiceAddressText,finishMusicShare,forumText,retireHearts},linked){
 const defaults = {roles:[{id:'demo',name:'初禾',nickname:'初禾',gender:'女',bs:'喜欢收集街角小店的明信片。',relation:'彼此分享日常的伴侣',personality:'温和，偶尔俏皮',permissions:{}}],messages:[{role:'demo',text:'今天有想和我分享的小事吗？',author:'char'}],posts:[],cards:['recent','note','calendar','couple'],settings:{},note:'',date:''};
 let state;
 let lastSaveFailure='';
@@ -401,6 +401,7 @@ async function saveState({avatarUpdate,roleEdit,musicShare,dailyUpdate,delivery,
       saveVersion=await legacyStore.commitRaw(JSON.stringify({...base,roles}),saveVersion,{avatarCheck});
       char.avatar=image;
     });
+    retireHearts?.();
     if(!musicShare){
       lastSaveFailure='';
       pendingStateSave=false;
