@@ -40,7 +40,8 @@ export function captureTaskContext(req:IncomingMessage,body:unknown,
   // Only plain contacts can be recovered without replaying a browser operation.
   if(role&&b.habitAt===undefined&&(req.url==='/api/v1/b2/account-wake'||req.url==='/api/v1/b2/sense-contact')){
     const source=contact?.(role);
-    if(source)Object.assign(data,{generation:source.generation,digest:source.digest,autonomous:source.autonomous});
+    if(source)Object.assign(data,{generation:source.generation,digest:source.digest,autonomous:source.autonomous,
+      ...(b.independent===true&&{independent:true})});
   }
   return set(data);
 }

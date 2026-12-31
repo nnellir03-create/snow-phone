@@ -109,10 +109,12 @@ async function applyTurnChoices(char,message,choices,reply,handlers,job,valid){
       if(state.couples?.[char.id]!==space||day!==localDay()||!canAskTogether(char,space,message))throw Error('tool_state_conflict');
     };
     check();
-    const invitation={day,kind:'answer',options:[],correctIndex:0,question:reply.coupleQuestion,
+    const invitation={day,kind:reply.coupleQuestionKind==='photo'?'photo':'answer',question:reply.coupleQuestion,
       generationAttempted:true,sourceTurn:message.turnId};
     await commitAppToolFields({couples:{...state.couples,[char.id]:{...space,invitation}}},check);
-    if(savedCouple(char.id)?.invitation?.sourceTurn!==message.turnId)throw Error('tool_state_conflict');
+    const saved=savedCouple(char.id)?.invitation;
+    if(saved?.sourceTurn!==message.turnId||saved.kind!==invitation.kind||saved.question!==invitation.question)
+      throw Error('tool_state_conflict');
     logAction(job,'couple_question','saved');
     job.notices.push(voiceAddressText('已发来亲密邀请','New question in your couple space'));
   }

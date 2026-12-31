@@ -180,7 +180,8 @@ async function measure(mode){
     const queries=batch.filter(x=>x.startsWith('query: '));
     if(queries.length){
       current.calls++;current.inputCount+=queries.length;
-      if(current.fault==='slow')await delay(2500,undefined,{signal});
+      if(current.fault==='delayed')await delay(2500,undefined,{signal});
+      if(current.fault==='slow')await delay(20000,undefined,{signal});
       if(current.fault==='failure')throw Error('Synthetic encoder unavailable');
       if(current.fault==='revoke'){f.configure({read:false});current.revoked=true}
       guard?.();
@@ -280,6 +281,11 @@ async function measure(mode){
     if(!baseline&&mode!=='off'){
       const active=results.find(r=>r.calls&&r.expected)??results.find(r=>r.calls);
       assert.ok(active,'At least one vector-backed request is required for fault injection');
+      const delayed=await run(active.case-1,'delayed');
+      assert.equal(delayed.calls,1);
+      assert.equal(delayed.diagnostics.semantic,'ready');
+      assert.deepEqual(delayed.sent,active.sent);
+      faults.push(delayed);
       for(const fault of ['slow','failure','revoke']){
         const result=await run(active.case-1,fault);
         assert.equal(result.calls,1);

@@ -186,7 +186,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     get bookReader(){return bookReader}});
   const {dailyCharacterFailures,dailyUnknown,dailyPending,dailyChange,dailyZone,dailyDates,
     dailyMaterial,dailyHistory,hasDailyEntry,withDailyEntry,dailyRetryButtons,
-    refreshCharacterDaily,requestCharacterDaily}=createDailyWork({legacyStore,state:fields('roles settings'),pageWrites,systemText,route,view,esc,role,
+    refreshCharacterDaily,requestCharacterDaily,refreshChatInsights}=createDailyWork({legacyStore,state:fields('roles settings'),pageWrites,systemText,route,view,esc,role,
     modelConversation,archiveModelOutput,save,saveState,localDay,openedAt,accountMode,
     normalizeSchedule:(...args)=>normalizeSchedule(...args),
     parseCharacterSchedule:(...args)=>parseCharacterSchedule(...args),
@@ -304,7 +304,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     managedTasks,requestGlobalText,textPersona,textResponseLanguage,textRequestFailure,
     characterPersona:(...args)=>characterPersona(...args),
     recentCharText:(...args)=>recentCharText(...args),coreModelRequest,togetherSpace,
-    gardenText,render,uuid,readImage});
+    gardenText,render,uuid,readImage,chatImages:modelRequestsApi.chatImages,commitAppToolFields});
   const {refreshDailyInvitation,togetherInvitationHTML,finishTogetherInvitation,sendTogetherReply,
     changeInvitationPhoto}=invitationsApi;
   const bookReader=createReader({legacyStore,state:fields('settings roles'),pageWrites,reportSaveFailure,systemLocale,
@@ -327,7 +327,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     shopDeliveryStage,isSelfShopOrder,needsArrival,shopChatCard,updateShopOrders,shopScreen,
     shopAction,submitShop}=createShopping({state:fields('roles user','shopping'),systemLocale,systemText,route,view,esc,pic,role,
     name,messages,eligibleChatContext,save,saveState,walletRollback,runWalletTask,walletDebit,
-    walletPaymentInfo,walletPaymentError,requestGlobalText,textRequestFailure,generateAppImage,
+    walletPaymentInfo,walletPaymentError,requestGlobalText,characterPersona:(...args)=>characterPersona(...args),textRequestFailure,generateAppImage,
     uiIcon,imageAPI,voiceAddressText,
     requiresArrivalConfirmation:(...args)=>requiresArrivalConfirmation(...args),
     arrivalButton:(...args)=>arrivalButton(...args),
@@ -339,7 +339,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     state:fields('shopping deliveryOrders wallet roles messages','inspectedPhones reelSaves inspectCards inspectLikes inspectSent bookNotes'),
     systemLocale,systemText,localizeUI,route,view,esc,pic,name,avatar,backIcon,heading,
     messages,eligibleChatContext,save,localDay,peekClock,
-    calendarEntries:(...args)=>calendarEntries(...args),requestGlobalText,textResponseLanguage,
+    calendarEntries:(...args)=>calendarEntries(...args),requestGlobalText,textResponseLanguage,worldbookContext:(...args)=>worldbookContext(...args),
     textRequestFailure,characterPersona:(...args)=>characterPersona(...args),generateAppImage,
     uiIcon,imageAPI,voiceAddressText,
     deliveryMoney:(...args)=>deliveryMoney(...args),render,uuid});
@@ -484,7 +484,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     rememberChatFailure,refreshChatThread,clearMessageAudio,imagesApi,sceneRowIds,
     render});
   const {chatPersona,characterPersona}=createPersona({name,userPersona});
-  const {taskTextHash,applyChatQuotes,refreshRecoveredChat,recoverAccountTask}=createTaskRecovery({legacyStore,desktopNotesApi,
+  const {taskTextHash,applyChatQuotes,mergeChatInsights,refreshRecoveredChat,recoverAccountTask}=createTaskRecovery({legacyStore,desktopNotesApi,refreshChatInsights,collapseHeart,parseInvitation:invitationsApi.parseInvitation,
     pageWrites,chatJobs,barPending,coreModelRequest,
     state:fields('roles messages desktopNotePlan desktopNotes togetherRoleId couples settings'),
     route,pending,view,name,cachedPictures,localDay,desktopNotePreview,parsePlannedNote,
@@ -590,7 +590,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const replyContext=createReplyContext({state:fields('settings callHistory'),messages,eligibleChatContext,worldbookContext,chatPersona,
     chatReplyLanguages,savedReactions,hasForegroundTools,habitChatContext,
     sharedReadingContext,authorizedPhonePreview,readCharacterActivity,sampleLocalTime,localDay});
-  const stageReply=createReplyDraft({state:fields('settings','messages'),desktopNotesApi,amber,toolBindingApi,applyChatQuotes,attachListeningChoice,
+  const stageReply=createReplyDraft({state:fields('settings','messages'),desktopNotesApi,amber,toolBindingApi,applyChatQuotes,mergeChatInsights,attachListeningChoice,
     canInviteTrail,attachToysInvitation,logAction,savedReactions,hasForegroundTools,
     activityReceipt,charMediaEnabled,uuid,withdrawalNotice,save,saveState,accountMode,
     dailyChange,showIncomingMessage,clearMessageAudio,clearWithdrawnMedia});

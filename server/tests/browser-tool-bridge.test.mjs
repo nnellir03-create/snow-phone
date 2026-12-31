@@ -5451,3 +5451,16 @@ test('real tool stream resumes from a hidden tab and saves a single continuation
   assert.deepEqual(result.reply?.bubbles,['完成']);
   assert.equal(outbound.length,2);
 });
+
+for(const kind of ['photo','answer','unknown'])test('a private couple invitation keeps its requested format · '+kind,async t=>{
+  const value={reply:'I left you a question.',coupleQuestion:'What is on your desk?',coupleQuestionKind:kind};
+  const {start,outbound}=await socialTurn(t,'openai-compatible',['garden.read'],()=>
+    responses('openai-compatible',0,[],JSON.stringify(value)));
+  const flow=await start('Leave me a question in our shared space.',[],{},{coupleSpace:true,question:true});
+  const done=(await flow.next()).value;
+  await flow.return();
+  assert.equal(done.event,'done',JSON.stringify(done));
+  assert.equal(done.data.reply.coupleQuestion,value.coupleQuestion);
+  assert.equal(done.data.reply.coupleQuestionKind,kind==='photo'?'photo':undefined);
+  assert.match(JSON.stringify(outbound[0].messages),/coupleQuestionKind/);
+});

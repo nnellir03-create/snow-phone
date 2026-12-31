@@ -44,6 +44,16 @@ async function fixture(t,edit=()=>{},instrument){
   return {page,repo,tasks,recover,plan,invitationRow,calls};
 }
 
+for(const allowed of [true,false])test('automatic account invitation recovery checks current permission '+allowed,async t=>{
+  const {recover,invitationRow,calls}=await fixture(t,state=>{
+    state.couples.a.invitation.generationAutomatic=true;
+    state.roles[0].permissions[0]=allowed;
+  });
+  assert.equal(await recover(invite),allowed);
+  assert.equal(invitationRow().question,allowed?question:undefined);
+  assert.deepEqual(calls,[]);
+});
+
 test('recover the original timed note and invitation once, retaining their schedule and choices on reload',async t=>{
   const {page,repo,tasks,recover,plan,invitationRow,calls}=await fixture(t);
   const prior=invitationRow();
@@ -155,5 +165,228 @@ test('a recovered plan already due publishes once without launching another gene
   assert.equal(await recover(note,{},{body}),true);
   assert.deepEqual(repo.life.read().collections['desktop-note'].map(row=>row.payload.text),[message]);
   assert.deepEqual(repo.watermark(),before);
+  assert.deepEqual(calls,[]);
+});
+async function invitationPage(page){
+  const app=page.locator('[data-desktop-app="情侣空间"]');
+  for(let i=1;i<=3&&!await app.count();i++)await page.locator('[data-desktop-page="'+i+'"]').tap();
+  await app.tap();
+  await page.locator('[data-together-tab=invites]').tap();
+}
+test('SQLite releases a first automatic invitation revoked before dispatch across reload',async t=>{
+  const {page,invitationRow,calls}=await fixture(t,state=>{
+    delete state.couples.a.invitation;
+    state.roles[0].permissions[0]=true;
+  },html=>probePhone(html,`
+    globalThis.runInvite=()=>refreshDailyInvitation(Date.now(),{automatic:true});
+    globalThis.revokeInvite=()=>{state.roles.find(r=>r.id==='a').permissions[0]=false;};
+    globalThis.readInvite=()=>state.couples.a.invitation;
+  `));
+  await page.route('**/api/v1/b2/settings',route=>route.fulfill({json:{activeId:'synthetic'}}));
+  let writes=0,reservation;
+  await page.route('**/api/v1/business/page',async route=>{
+    if(route.request().method()==='PUT'){
+      if(++writes===1)await page.evaluate(()=>globalThis.revokeInvite());
+      else if(writes===2)reservation=invitationRow();
+    }
+    await route.fallback();
+  });
+  await page.evaluate(()=>globalThis.runInvite());
+  assert.equal(writes,2);
+  assert.equal(reservation.generationAutomatic,true);
+  assert.equal(reservation.generationAttempted,true);
+  assert.ok(reservation.generationAttemptId);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(invitationRow(),{day});
+  await page.reload();
+  await page.locator('#dock [data-go=messages]').waitFor();
+  assert.deepEqual(await page.evaluate(()=>globalThis.readInvite()),{day});
+  await invitationPage(page);
+  await page.locator('[data-action=requestInvitation]').waitFor();
+  assert.deepEqual(calls,[]);
+});
+
+test('a malformed recovered invitation ends the wait without replaying the request or exposing model text',async t=>{
+  const {page,tasks,recover,repo,invitationRow,calls}=await fixture(t,state=>{
+    const slot=state.couples.a.invitation;
+    delete slot.kind;delete slot.options;delete slot.correctIndex;
+  });
+  const prior=invitationRow();
+  const body=JSON.stringify({...JSON.parse(tasks[invite].body),text:'{"kind":"answer","question":"unfinished'});
+  await invitationPage(page);
+  assert.equal(await recover(invite,{},{body}),true);
+  assert.deepEqual(invitationRow(),{...prior,generationError:'invitation_unavailable'});
+  const saved=repo.watermark();
+  for(const reload of [false,true]){
+    if(reload){await page.reload();await page.locator('#dock [data-go=messages]').waitFor();await invitationPage(page);}
+    await page.getByText('Today’s invitation is unavailable.',{exact:true}).waitFor();
+    assert.equal(await recover(invite,{},{body}),true);
+    assert.equal(await recover(invite),false);
+    assert.deepEqual(repo.watermark(),saved);
+    assert.deepEqual(calls,[]);
+  }
+});
+
+for(const [kind,caption] of [['answer',true],['photo',false],['photo',true]])
+  test('recovered character-led '+kind+' invitation saves an expandable exchange across reload, text='+caption,async t=>{
+  const {page,tasks,recover,invitationRow}=await fixture(t,state=>{
+    const slot=state.couples.a.invitation;
+    delete slot.kind;delete slot.options;delete slot.correctIndex;
+  });
+  const question=kind==='photo'?'Show me your favorite view?':'Which path did you take?';
+  const body=JSON.stringify({...JSON.parse(tasks[invite].body),text:JSON.stringify({kind,question})});
+  assert.equal(await recover(invite,{},{body}),true);
+  assert.equal(invitationRow().question,question);
+  assert.equal(invitationRow().kind,kind);
+  const sent=[],answer='Along the river.',reply='I remember that bridge.';
+  await page.route('**/api/v1/b2/language/together-invite',route=>{
+    const data=route.request().postDataJSON();
+    sent.push(data);
+    return route.fulfill({json:{requestId:randomUUID(),scene:'together-invite',attemptId:data.attemptId,turnId:data.turnId,text:reply}});
+  });
+  await invitationPage(page);
+  if(kind==='photo'){
+    const sky=await page.evaluate(()=>{
+      const canvas=globalThis.document.createElement('canvas');
+      canvas.width=640;canvas.height=360;
+      const ctx=canvas.getContext('2d');
+      ctx.fillStyle='#d9e8f1';ctx.fillRect(0,0,640,360);
+      ctx.fillStyle='#f3c276';ctx.beginPath();ctx.arc(472,95,39,0,Math.PI*2);ctx.fill();
+      ctx.fillStyle='#a6bfbc';ctx.beginPath();ctx.moveTo(0,248);ctx.lineTo(168,72);
+      ctx.lineTo(392,248);ctx.fill();
+      ctx.fillStyle='#688e89';ctx.beginPath();ctx.moveTo(142,248);ctx.lineTo(378,128);
+      ctx.lineTo(640,212);ctx.lineTo(640,248);ctx.fill();
+      ctx.fillStyle='#7da9c1';ctx.fillRect(0,248,640,112);
+      return canvas.toDataURL('image/png').split(',')[1];
+    });
+    await page.locator('#togetherReply input[type=file]').setInputFiles({name:'sky.png',mimeType:'image/png',
+      buffer:Buffer.from(sky,'base64')});
+  }
+  if(caption)await page.locator('#togetherReply textarea').fill(answer);
+  if(caption&&process.env.SNOW_INVITE_SHOTS)await page.screenshot({path:'/tmp/invite-'+kind+'-request.png'});
+  await page.locator('#togetherReply button').tap();
+  const card=page.locator('.together-invite-history details');
+  await card.waitFor();
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].input.app.question,question);
+  if(kind==='photo')assert.ok(sent[0].chatImages[0].base64.length>24);
+  assert.equal(sent[0].input.current.text,caption?answer:'The user shared a photo.');
+  assert.equal(invitationRow().done,true);
+  for(const reload of [false,true]){
+    if(reload){await page.reload();await page.locator('#dock [data-go=messages]').waitFor();await invitationPage(page);}
+    assert.equal(await card.count(),1);
+    assert.equal(await card.evaluate(el=>el.open),false);
+    assert.equal(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    await card.locator('summary').tap();
+    await card.locator('.invite-exchange').waitFor();
+    if(kind==='photo')await card.locator('img').evaluate(img=>img.decode());
+    // Chromium runs the disclosure transition on a browser-owned pseudo-element.
+    await page.waitForFunction(()=>{
+      const el=globalThis.document.querySelector('.together-invite-history details[open]');
+      if(!el)return false;
+      const content=el.querySelector('.invite-exchange').getBoundingClientRect();
+      const box=el.getBoundingClientRect();
+      return content.height>0&&content.bottom<=box.bottom+1&&el.scrollHeight<=el.clientHeight+1&&
+        el.clientHeight+1>=el.querySelector('summary').offsetHeight+el.querySelector('.invite-exchange').offsetHeight;
+    });
+    const sizes=await card.evaluate(el=>[el.clientHeight,el.querySelector('summary').offsetHeight,
+      el.querySelector('.invite-exchange').offsetHeight]);
+    assert.ok(sizes[0]+1>=sizes[1]+sizes[2],JSON.stringify(sizes));
+    assert.ok((await card.innerText()).includes(question));
+    assert.ok((await card.innerText()).includes(reply));
+    assert.equal((await card.innerText()).includes(answer),caption);
+    if(kind==='photo'){
+      const size=await card.locator('img').evaluate(img=>{
+        const rect=img.getBoundingClientRect(),box=img.closest('details').getBoundingClientRect();
+        return [img.naturalWidth,img.naturalHeight,rect.width,rect.height,
+          rect.left>=box.left&&rect.right<=box.right&&rect.bottom<=box.bottom];
+      });
+      assert.deepEqual(size.slice(0,2),[640,360]);
+      assert.ok(size[2]>200&&size[3]>100&&Math.abs(size[2]/size[3]-16/9)<0.02&&size[4],JSON.stringify(size));
+    }
+    if(reload&&caption&&process.env.SNOW_INVITE_SHOTS)await page.screenshot({path:'/tmp/invite-'+kind+'-history.png'});
+  }
+});
+
+for(const failed of [false,true])test('a background invitation appears on the open tab without changing an unrelated draft, failed='+failed,async t=>{
+  const {page,repo,calls}=await fixture(t,state=>{
+    state.couples.a.invitation={day:'2026-06-05',kind:'answer',question:'Yesterday?',done:true};
+  },html=>probePhone(html,`globalThis.inspectInvite=()=>state.couples.a.invitation;
+    globalThis.markDraft=()=>{state.couples.a.unsaved='Keep this draft';};
+    globalThis.readDraft=()=>state.couples.a.unsaved;`));
+  await invitationPage(page);
+  await page.evaluate(()=>globalThis.markDraft());
+  const row=repo.social.read('a').couples[0];
+  const invitation=failed?{day,generationAttempted:true,generationError:'invitation_unavailable'}:
+    {day,kind:'answer',question:'How was rehearsal?',generationAttempted:true};
+  repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',expectedRevision:row.revision,value:{...row.payload,invitation}});
+  const before=repo.watermark();
+  assert.equal(await page.evaluate(()=>globalThis.SnowPhoneModelClient.confirmRestoredPage()),true);
+  assert.deepEqual(await page.evaluate(()=>globalThis.inspectInvite()),invitation);
+  assert.equal(await page.evaluate(()=>globalThis.readDraft()),'Keep this draft');
+  await page.getByText(failed?'Today’s invitation is unavailable.':invitation.question,{exact:true}).waitFor();
+  assert.deepEqual(repo.watermark(),before);
+  assert.deepEqual(calls,[]);
+});
+
+for(const cached of [false,true])for(const failed of [false,true])
+  test('same-day empty invitation resumes with message and board, cached='+cached+', failed='+failed,async t=>{
+    const {page,repo,calls}=await fixture(t,state=>{
+      state.couples.a.invitation={day};
+    },html=>probePhone(html,`
+      globalThis.keepDraft=()=>{state.couples.a.unsaved='Local draft';};
+      globalThis.resumeState=()=>({invitation:state.couples.a.invitation,draft:state.couples.a.unsaved,
+        notes:state.desktopNotes?.map(n=>n.text),messages:state.messages.map(m=>m.text)});
+    `));
+    const account=await page.locator('meta[name=snow-account]').getAttribute('content');
+    await page.route('**/api/accounts/state',route=>route.fulfill({json:{id:account}}));
+    await page.locator('#dock [data-go=messages]').tap();
+    await page.locator('[data-role=a][data-go=chat]').tap();
+    const draft=page.locator('#chatForm textarea[name=message]');
+    await draft.fill('Unsent message');
+    await page.evaluate(()=>globalThis.keepDraft());
+    const navigations=[];
+    page.on('framenavigated',frame=>navigations.push(frame.url()));
+    if(cached)await page.evaluate(()=>globalThis.dispatchEvent(new globalThis.PageTransitionEvent('pagehide',{persisted:true})));
+    const role='a',createdAt=now,letter='Meet at the gate';
+    const chat={id:randomUUID(),role,author:'char',kind:'proactive',text:'Good evening!',createdAt};
+    repo.conversations.saveMessages(role,chat.id,{action:'append',messages:[{id:chat.id,profile:chat}]});
+    repo.life.mutate(randomUUID(),[{domain:'desktop-note',id:randomUUID(),role,action:'save',expectedRevision:0,
+      payload:{roleId:role,author:'Synthetic',text:letter,createdAt,sourceTurn:randomUUID()}}]);
+    const invitation=failed?{day,generationAttempted:true,generationError:'invitation_unavailable'}:
+      {day,generationAttempted:true,kind:'photo',question};
+    repo.social.saveRecord(randomUUID(),{domain:'couple',role,id:role,
+      expectedRevision:repo.social.read(role).couples[0].revision,value:{invitation}});
+    const head=repo.watermark();
+    if(cached)await page.evaluate(()=>globalThis.dispatchEvent(new globalThis.PageTransitionEvent('pageshow',{persisted:true})));
+    else await page.evaluate(()=>globalThis.document.dispatchEvent(new Event('visibilitychange')));
+    const bubble=page.locator('#thread').getByText(chat.text,{exact:true});
+    await bubble.waitFor();
+    assert.equal(await page.evaluate(()=>globalThis.SnowPhoneModelClient.confirmRestoredPage()),true);
+    assert.deepEqual(await page.evaluate(()=>globalThis.resumeState()),{
+      invitation,draft:'Local draft',notes:[letter],messages:[chat.text]});
+    assert.equal(await bubble.count(),1);
+    assert.equal(await draft.inputValue(),'Unsent message');
+    assert.deepEqual(navigations,[]);
+    assert.deepEqual(repo.watermark(),head);
+    assert.deepEqual(calls,[]);
+  });
+
+for(const local of [false,true])test('same-day invitation keeps a conflicting '+(local?'local draft':'saved reservation'),async t=>{
+  const pending={day,generationAttempted:true,generationAttemptId:randomUUID()};
+  const {page,repo,calls}=await fixture(t,state=>{
+    state.couples.a.invitation=local?{day}:pending;
+  },html=>probePhone(html,`
+    globalThis.setDraft=value=>{state.couples.a.invitation=value;};
+    globalThis.readInvite=()=>state.couples.a.invitation;
+  `));
+  if(local)await page.evaluate(value=>globalThis.setDraft(value),pending);
+  const row=repo.social.read('a').couples[0];
+  repo.social.saveRecord(randomUUID(),{domain:'couple',role:'a',id:'a',expectedRevision:row.revision,
+    value:{invitation:{day,generationAttempted:true,kind:'answer',question}}});
+  const head=repo.watermark();
+  assert.equal(await page.evaluate(()=>globalThis.SnowPhoneModelClient.confirmRestoredPage()),false);
+  assert.deepEqual(await page.evaluate(()=>globalThis.readInvite()),pending);
+  assert.deepEqual(repo.watermark(),head);
   assert.deepEqual(calls,[]);
 });

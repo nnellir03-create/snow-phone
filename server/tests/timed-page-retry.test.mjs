@@ -23,9 +23,9 @@ function openEveningPage(){
   Object.assign(ctx,{refreshDailyInvitation:invitationsApi.refreshDailyInvitation,
     togetherInvitationHTML:invitationsApi.togetherInvitationHTML,
     refreshPlannedDesktopNote:desktopNotesApi.refreshPlannedDesktopNote});
-  const {pageEvents}=pageTimers(ctx,{...ctx,invitationsApi,desktopNotesApi,accountWork:()=>()=>{},
+  const {pageEvents,opening}=pageTimers(ctx,{...ctx,invitationsApi,desktopNotesApi,accountWork:()=>()=>{},
     habitsApi:{habitDisplayDay:ctx.localDay()}});
-  return {ctx,space,char,async advance(ms){
+  return {ctx,space,char,opening,async advance(ms){
     now+=ms;
     pageEvents();
     await new Promise(resolve=>setImmediate(resolve));
@@ -123,5 +123,171 @@ for(const scene of ['desktop','invite'])for(const error of ['timed_event_busy','
     const saved=ctx.legacyStore.readState();
     assert.equal(scene==='desktop'?saved.desktopNotes?.length:!!saved.couples.a.invitation.question,
       scene==='desktop'?(retry?1:undefined):retry);
+  });
+}
+test('a new daily invitation lets the character choose its request without rotating choices',async()=>{
+  const {ctx,space}=openEveningPage();
+  const packets=[];
+  ctx.requestGlobalText=async(scene,input)=>{
+    packets.push({scene,input});
+    return JSON.stringify({kind:'photo',question:'Show me the clouds above your street?'});
+  };
+  await ctx.refreshDailyInvitation();
+  assert.equal(packets.length,1);
+  assert.equal(packets[0].input.app.choices,undefined);
+  assert.equal(packets[0].input.app.correctChoice,undefined);
+  assert.equal(space.invitation.kind,'photo');
+  assert.equal(space.invitation.question,'Show me the clouds above your street?');
+  assert.equal(space.invitation.options,undefined);
+  assert.equal(space.invitation.correctIndex,undefined);
+});
+
+for(const mode of ['manual','denied','retry'])test('automatic account invitation page '+mode,async()=>{
+  const {ctx,char,space}=openEveningPage();
+  char.permissions={0:mode==='retry'};
+  let calls=0;
+  const invitationsApi=phoneFactory('invitations',ctx)({...ctx,accountMode:true,requestGlobalText:async()=>{
+    calls++;
+    if(mode==='retry')throw Error('timed_event_busy');
+    return 'Hello?';
+  }});
+  const {pollAccount}=pageTimers(ctx,{...ctx,accountMode:true,invitationsApi,pageWrites:{bindBackgroundContacts(){}},
+    refreshDailyInvitation:invitationsApi.refreshDailyInvitation,accountWork:(_,apply)=>apply});
+  if(mode==='manual')await invitationsApi.refreshDailyInvitation();
+  else pollAccount(ctx.openedAt,ctx.localDay(),[{role:'a',kind:'together-invite-generate'}],0,true);
+  await new Promise(resolve=>setImmediate(resolve));
+  if(mode==='retry'){
+    char.permissions={0:false};
+    await invitationsApi.refreshDailyInvitation(ctx.openedAt+61000,{automatic:true});
+    assert.equal(space.invitation.generationAutomatic,true);
+  }
+  assert.equal(calls,mode==='denied'?0:1);
+  if(mode==='denied')assert.equal(space.invitation,undefined);
+  if(mode==='manual')assert.equal(space.invitation.question,'Hello?');
+});
+
+for(const phase of ['reserved','garden','relationship','replacement','sent'])
+  test('revoked invitation reservation across account reload '+phase,async()=>{
+    const {ctx,char,state=ctx.state}=openEveningPage();
+    char.permissions={0:true};
+    let calls=0,commits=0;
+    const api=phoneFactory('invitations',ctx)({...ctx,accountMode:true,managedTasks:true,uuid:()=> 'first',
+      async save(){
+        if(phase!=='sent')char.permissions={0:false};
+        const space=state.couples.a;
+        if(phase==='garden')state.couples.a={...space,garden:{care:3}};
+        if(phase==='relationship')state.couples.a={...space,acceptedAt:space.acceptedAt+1};
+        if(phase==='replacement')space.invitation={...space.invitation,generationAttemptId:'new'};
+        return ctx.save();
+      },
+      async commitAppToolFields(fields,guard){
+        guard();commits++;Object.assign(state,fields);await ctx.save();
+      },
+      async requestGlobalText(){calls++;char.permissions={0:false};return 'Already sent';}});
+    await api.refreshDailyInvitation(ctx.openedAt,{automatic:true});
+    const saved=ctx.legacyStore.readState(),space=saved.couples.a;
+    assert.equal(calls,phase==='sent'?1:0);
+    if(['replacement','relationship','sent'].includes(phase)){
+      assert.equal(commits,0);
+      assert.equal(space.invitation.generationAttemptId,phase==='replacement'?'new':'first');
+    }
+    if(phase==='garden')assert.equal(space.garden.care,3);
+    saved.roles[0].permissions={0:true};
+    const reopened=phoneFactory('invitations',ctx)({...ctx,state:saved,accountMode:true,
+      async requestGlobalText(){calls++;return 'Fresh question?';}});
+    if(phase==='sent'){
+      await reopened.refreshDailyInvitation(ctx.openedAt,{automatic:true});
+      assert.equal(calls,1);
+    }else if(phase==='reserved'||phase==='garden'){
+      assert.doesNotMatch(reopened.togetherInvitationHTML(space,saved.roles[0]),/正在准备/);
+      assert.match(reopened.togetherInvitationHTML(space,saved.roles[0]),/data-action="requestInvitation"/);
+      await reopened.refreshDailyInvitation(ctx.openedAt,{automatic:true});
+      assert.equal(calls,1);
+      assert.equal(space.invitation.question,'Fresh question?');
+    }
+  });
+
+test('a late local opening leaves an archive without proactive permission untouched',async()=>{
+  const {ctx,opening,space}=openEveningPage();
+  await opening();
+  assert.equal(space.invitation,undefined);
+  assert.equal(ctx.legacyStore.readState(),undefined);
+});
+
+for(const phase of ['settings','busy'])test('local catch-up respects revoked contact during '+phase,async()=>{
+  const {ctx,space,opening,char,advance}=openEveningPage();
+  char.permissions={0:true};
+  let calls=0;
+  ctx.requestGlobalText=async()=>{calls++;throw Error('timed_event_busy');};
+  const pending=opening();
+  if(phase==='settings')char.permissions={0:false};
+  await pending;
+  char.permissions={0:false};
+  await advance(60001);
+  assert.equal(calls,phase==='busy'?1:0);
+  if(phase==='settings')assert.equal(space.invitation,undefined);
+  else assert.match(ctx.togetherInvitationHTML(space,char),/主动联系已关闭/);
+});
+
+test('a local invitation revoked while generating does not display a perpetual wait or repeat',async()=>{
+  const {ctx,space,opening,char}=openEveningPage();
+  char.permissions={0:true};
+  let calls=0;
+  ctx.requestGlobalText=async()=>{calls++;char.permissions={0:false};return 'Do not apply';};
+  await opening();
+  assert.equal(space.invitation.question,undefined);
+  assert.match(ctx.togetherInvitationHTML(space,char),/主动联系已关闭/);
+  char.permissions={0:true};
+  await opening();
+  assert.equal(calls,1);
+  assert.doesNotMatch(ctx.togetherInvitationHTML(space,char),/正在准备/);
+});
+
+test('opening a local page after 17:00 catches up today’s invitation once',async()=>{
+  const {ctx,space,opening,char}=openEveningPage();
+  char.permissions={0:true};
+  let calls=0;
+  ctx.requestGlobalText=async()=>{calls++;return JSON.stringify({kind:'answer',question:'How was rehearsal?'})};
+  assert.equal(typeof opening,'function');
+  await opening();
+  await opening();
+  assert.equal(calls,1);
+  assert.equal(space.invitation.question,'How was rehearsal?');
+});
+
+for(const phase of ['generate','reply'])for(const change of ['garden','partner','invitation','relationship']){
+  test('a pending invitation '+phase+' rechecks its source after a '+change+' change',async()=>{
+    const {ctx,space,char}=openEveningPage();
+    const {state}=ctx;
+    const pending=Promise.withResolvers(),started=Promise.withResolvers();
+    let id=0;
+    const api=phoneFactory('invitations',ctx)({...ctx,uuid:()=>String(++id),
+      textPersona:value=>value,requestGlobalText:()=>{started.resolve();return pending.promise;},
+      commitAppToolFields:async(fields,guard)=>{guard();Object.assign(state,fields);await ctx.save();}});
+    const question='How was your walk?',answer='By the river.',reply='That sounds peaceful.';
+    if(phase==='reply')space.invitation={day:ctx.localDay(),kind:'answer',question};
+    const request=phase==='generate'?api.refreshDailyInvitation():api.finishTogetherInvitation(char,space.invitation,{text:answer});
+    await started.promise;
+    const garden={dream:{recent:[{note:'A new visit'}]}};
+    state.couples={...state.couples,a:{...space,garden}};
+    if(change==='partner')state.togetherRoleId='b';
+    if(change==='invitation')state.couples.a.invitation={day:ctx.localDay(),kind:'answer',question:'A different question'};
+    if(change==='relationship')state.couples.a.acceptedAt++;
+    await ctx.save();
+    const before=ctx.legacyStore.readState();
+    pending.resolve(phase==='generate'?JSON.stringify({kind:'answer',question}):reply);
+    await request;
+    const saved=ctx.legacyStore.readState();
+    if(change!=='garden'){
+      assert.deepEqual(saved,before);
+      assert.deepEqual(structuredClone(state),before);
+      return;
+    }
+    assert.deepEqual(saved.couples.a.garden,garden);
+    assert.equal(saved.couples.a.invitation.question,question);
+    if(phase==='reply'){
+      assert.equal(saved.couples.a.invitation.done,true);
+      assert.deepEqual(saved.messages.map(m=>m.text),[answer,reply]);
+    }
   });
 }

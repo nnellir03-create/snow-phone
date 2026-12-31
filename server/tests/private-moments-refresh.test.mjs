@@ -218,3 +218,24 @@ test('PRIVATE in-book discussion uses foreground dispatch and reopens the saved 
   assert.deepEqual(background,[]);
   assert.deepEqual(errors,[]);
 });
+
+test('PRIVATE invitation answers and a single shared photo reach the foreground model',async t=>{
+  const port=8765,bootstrap=randomUUID(),host='127.0.0.1:'+port,origin='http://'+host;
+  const {app,foreground,background}=split(port,bootstrap);
+  t.after(()=>app.close());
+  const session=await app.inject({method:'POST',url:'/api/v1/b2/session',headers:{host,origin,authorization:'Bearer '+bootstrap}});
+  assert.equal(session.statusCode,200);
+  const headers={host,origin,cookie:session.headers['set-cookie'].split(';')[0],'x-snow-csrf':session.json().csrf};
+  const base64=Buffer.from([255,216,255,...Array(20).fill(0),255,217]).toString('base64');
+  for(const kind of ['answer','photo']){
+    const response=await app.inject({method:'POST',url:'/api/v1/b2/language/together-invite',headers,
+      payload:{turnId:randomUUID(),attemptId:randomUUID(),stream:false,context:{},
+        ...(kind==='photo'&&{chatImages:[{kind:'photo',base64}]}),
+        input:{current:{text:kind==='photo'?'The user shared a photo.':'My painting.'},history:[],
+          app:{invitationKind:kind,question:'What did you create today?'}}}});
+    assert.equal(response.statusCode,200,response.body);
+    assert.equal(JSON.stringify(foreground.at(-1).messages).includes(base64),kind==='photo');
+  }
+  assert.equal(foreground.length,2);
+  assert.deepEqual(background,[]);
+});

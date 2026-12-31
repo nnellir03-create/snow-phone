@@ -9,6 +9,7 @@ import {roleEvents} from './agent-runtime.ts';
 import {WakePaused,wakeBudget,wakeService,type WakeService} from './wake-service.ts';
 import {readWakeReply,wakeGuidance,wakeRequest} from './wake-model.ts';
 import {outreachContext} from '../context.ts';
+import {activityContext} from './activity-context.ts';
 import {outreachTime} from './time-tool.ts';
 import {outreachApps,type Delivery} from './outreach-apps.ts';
 import {declinesCall} from './tool-selection.ts';
@@ -31,7 +32,7 @@ const decision=z.discriminatedUnion('decision',[
 
 export async function decideSense(role:string,zone:string,events:Observation[],repo:ProfileRepository,
   models:ConfigRepository,transport:Transport,memory:MemoryService|undefined,valid:()=>boolean,
-  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{format?:ChatFormat;inlineGeneration?:true;mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string;idle?:boolean;habit?:{date:string}[];dispatch?:()=>boolean;run?:ReturnType<WakeService['take']>},plugins?:PluginSource,singleDecision=false):Promise<Outreach>{
+  signal:AbortSignal,reader?:SenseReader,attempt:SenseAttempt={failure:'unknown'},options?:{independent?:true;format?:ChatFormat;inlineGeneration?:true;mcp?:true;voiceCall?:true;proactiveActions?:true;owner?:string;idle?:boolean;habit?:{date:string}[];dispatch?:()=>boolean;run?:ReturnType<WakeService['take']>},plugins?:PluginSource,singleDecision=false):Promise<Outreach>{
   attempt.failure='unsent';
   if(signal.aborted||!valid()||!events.length)return {};
   const event=roleEvents.sense(repo,role);
@@ -48,7 +49,7 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   // A combined habit check-in has an existing, mandatory send-only contract.
   // It must never consume missed notes or accept a new self-wake command.
   const run=options?.run;
-  const authority=run?.turn??service?.turn(role,{kind:'sense',at:now});
+  const authority=run?.turn??service?.turn(role,{kind:'sense',at:now},undefined,options?.independent);
   const turn=singleDecision&&!options?.habit?authority:undefined;
   const localTime=candidate.timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}):undefined;
   const observations=events.map(({kind,at,reason,data},index)=>({
@@ -62,12 +63,13 @@ export async function decideSense(role:string,zone:string,events:Observation[],r
   const projection=turn&&wakeRequest(payload,turn,32000);
   const input=turn?projection:outreachContext(payload,undefined,!!options?.habit);
   if(!input)return {};
-  const {request}=input;
+  const {request,valid:memoryCurrent}=await activityContext(repo,role,input.request,
+    options?.habit?[]:candidate.context.history??[],signal,32000);
   const snap=models.snapshot();
   // The current request may have used the final budget slot. Recheck the
   // quiet window independently so that crossing into it drops pending work.
   const authorized=run?.current??(authority&&(()=>authority.current()&&!service?.senseQuiet()));
-  const current=roleEvents.eligible(signal,()=>valid()&&recent()&&(!authorized||authorized())&&models.read().revision===snap.revision&&
+  const current=roleEvents.eligible(signal,()=>valid()&&memoryCurrent()&&recent()&&(!authorized||authorized())&&models.read().revision===snap.revision&&
     (!candidate.timeAware||repo.timeAware()),event,{zone,now});
   if(!current())return {};
   const history=candidate.recent??candidate.context.history??[];

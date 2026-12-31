@@ -2,20 +2,21 @@ import {chatFormat,contactFields,contactFormat} from './contact-format.ts';
 import {pluginAgent,type PluginSource} from './plugin-agent.ts';
 import {WakePaused,wakeService,type WakeService} from './wake-service.ts';
 import {readWakeReply,wakeGuidance,wakeRequest} from './wake-model.ts';
-import {accountAgents,roleEvents,sendContact,skipContact} from './agent-runtime.ts';
+import {accountAgents,duringOutreach,roleEvents,sendContact,skipContact} from './agent-runtime.ts';
 import {outreachContext} from '../context.ts';
+import {activityContext} from './activity-context.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {decideOutreach,type SenseReader} from './sense-tool.ts';
 import {outreachTime} from './time-tool.ts';
 import {declinesTrail} from './app-tool-policy.ts';
 import {outreachApps} from './outreach-apps.ts';
-import {declinesCall} from './tool-selection.ts';
+import {declinesCall,boardPrivacyBoundary} from './tool-selection.ts';
 import type {Transport} from '../upstream.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import {ServiceError} from '../contracts.ts';
-import {wakeHeartV1,wakePromptV1,amberWakeV1,amberPrivateV1,autonomousWakeV1,outreachPromptsV2} from '../prompts.ts';
+import {wakeHeartV1,wakePromptV1,amberWakeV1,amberPrivateV1,autonomousWakeV1,outreachPromptsV2,desktopChatNoteV1} from '../prompts.ts';
 import type {AmberModel} from './amber-model.ts';
 
 type ChatSlot={release:()=>void;resume:(signal:AbortSignal)=>Promise<()=>void>};
@@ -85,7 +86,7 @@ export class ModelQueue {
   }
 }
 export const due=(time:number,now:number,since:number)=>Number.isSafeInteger(time)&&time>=since&&time<=now&&now-time<=86400000;
-const ask=z.strictObject({format:chatFormat.optional(),openedAt:z.int().positive().optional(),inlineGeneration:z.literal(true).optional(),proactiveActions:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().max(80),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional()});
+const ask=z.strictObject({independent:z.literal(true).optional(),format:chatFormat.optional(),openedAt:z.int().positive().optional(),inlineGeneration:z.literal(true).optional(),proactiveActions:z.literal(true).optional(),role:z.string().min(1).max(128),zone:z.string().max(80),mcp:z.literal(true).optional(),voiceCall:z.literal(true).optional()});
 const formatted=sendContact.extend(contactFields);
 const invitation=formatted.extend({amberAction:z.literal('invite').optional()});
 export type IdleClaim=(key:string,time:number,interval:number)=>boolean|{release():void;skip():void};
@@ -118,7 +119,7 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
   claim:IdleClaim,valid:()=>boolean,read?:(role:string)=>SenseReader|undefined,signal?:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource,singleDecision=false,
   background=false,accepted?:()=>void){
   const task=ask.parse(input);
-  return await duringContact(repo,task.role,async stop=>{
+  return await duringOutreach(repo,task.role,'idle',async stop=>{
     const wake=wakeService(repo),now=Date.now();
     if(!valid()||signal?.aborted)return {};
     const enabled=wake?.enabled(task.role);
@@ -129,7 +130,7 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
     let outcome='failed';
     try{
       const result=await idleContact(task,repo,models,transport,claim,valid,read,
-        signal?AbortSignal.any([signal,stop]):stop,amber,owner,plugins,singleDecision,run,accepted);
+        signal?AbortSignal.any([signal,stop]):stop,amber,owner,plugins,singleDecision,run,accepted,background);
       outcome='message' in result?'send':run?.outcome??'skip';
       if(background&&'message' in result&&result.message){
         const message=z.strictObject({id:z.uuid(),role:z.literal(task.role),author:z.literal('char'),
@@ -147,9 +148,17 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
         try{models.bill?.result(message.id,'saved');}
         catch{/* A missing acknowledgement must not invalidate a committed message. */}
       }
+      if(background&&'board' in result&&result.board&&valid()&&!stop.aborted&&!signal?.aborted){
+        const {sourceTurn,text}=result.board;
+        if(repo.boardSource(task.role,boardPrivacyBoundary)===sourceTurn){
+          const profile=JSON.parse(repo.get('char',task.role)!.payload);
+          repo.life.mutate(randomUUID(),[{domain:'desktop-note',id:randomUUID(),role:task.role,action:'save',expectedRevision:0,
+            payload:{roleId:task.role,author:profile.name||profile.nickname||'Char',sourceTurn,text,createdAt:Date.now()}}]);
+        }
+      }
       if('heart' in result&&result.heart){
         const {heart,...rest}=result;
-        return {...rest,...wake?.rememberHeart(task.role,heart)};
+        return {...rest,...wake?.rememberHeart(task.role,heart,'message' in result?result.message?.createdAt:undefined)};
       }
       return result;
     }catch(error){
@@ -158,14 +167,15 @@ export async function contact(input:unknown,repo:ProfileRepository,models:Config
     }finally{run?.finish(run.outcome==='invalid'?'invalid':outcome);}
   })??{};
 }
-async function idleContact({role,zone,format,mcp,voiceCall,proactiveActions,inlineGeneration,openedAt}:z.infer<typeof ask>,repo:ProfileRepository,
+async function idleContact({role,zone,independent,format,mcp,voiceCall,proactiveActions,inlineGeneration,openedAt}:z.infer<typeof ask>,repo:ProfileRepository,
   models:ConfigRepository,transport:Transport,claim:IdleClaim,valid:()=>boolean,read:((role:string)=>SenseReader|undefined)|undefined,
   signal:AbortSignal,amber?:AmberModel,owner?:string,plugins?:PluginSource,singleDecision=false,
-  run?:ReturnType<WakeService['take']>,accepted?:()=>void){
+  run?:ReturnType<WakeService['take']>,accepted?:()=>void,background=false){
   const now=Date.now();
   const event=roleEvents.idle(repo,role);
   if(!event||signal.aborted||!valid())return {};
   const {key,interval,context,timeAware,recent=context.history??[]}=event.state;
+  const sourceTurn=background&&!recent.some(m=>m.author==='user'&&boardPrivacyBoundary(m.text))?repo.boardSource(role,boardPrivacyBoundary):undefined;
   // Only the most recent scheduled check is eligible. Never replay missed ticks.
   const scheduled=run?run.opportunity.at:idleSlot(event.state,now,openedAt);
   if(scheduled===undefined)return {};
@@ -183,6 +193,8 @@ async function idleContact({role,zone,format,mcp,voiceCall,proactiveActions,inli
       (!run||Buffer.byteLength(JSON.stringify({...input.payload,wake:undefined,amber:bar.context}))<=32000))request=withBar;
     else bar=undefined;
   }
+  const evidence=await activityContext(repo,role,request,context.history??[],signal,run?48000:32000);
+  request=evidence.request;
   const offerBar=bar?.canInvite&&!recent.slice(-4).some(m=>m.author==='user'&&declinesTrail(m.text));
   const snap=models.snapshot();
   const meter=models.bill?.task('account-wake',snap,{id,role,source:'idle'});
@@ -190,10 +202,10 @@ async function idleContact({role,zone,format,mcp,voiceCall,proactiveActions,inli
   if(!reserved)return {};
   const current=roleEvents.eligible(signal,()=>{
     const at=Date.now();
-    return valid()&&(!run||run.current())&&(!bar||bar.current())&&due(scheduled,at,0)&&at-now<86400000&&models.read().revision===snap.revision;
+    return valid()&&evidence.valid()&&(!run||run.current())&&(!bar||bar.current())&&due(scheduled,at,0)&&at-now<86400000&&models.read().revision===snap.revision;
   },event,{zone,now});
   const style=contactFormat(format,recent);
-  let dispatched=false,output:string,invited=false,invitedToBar=false;
+  let dispatched=false,output:string,invited=false,invitedToBar=false,senseUsed=false;
   const voice=mcp&&voiceCall&&!recent.slice(-4).some(m=>m.author==='user'&&declinesCall(m.text))?
     ()=>{invited=true;}:undefined;
   let apps:ReturnType<typeof outreachApps>|undefined;
@@ -208,8 +220,13 @@ async function idleContact({role,zone,format,mcp,voiceCall,proactiveActions,inli
     const prompt=singleDecision&&mcp?outreachPromptsV2.idle:wakePromptV1;
     const system=format||run?autonomousWakeV1(!!bar,!!offerBar&&!mcp,!!format)+(run?wakeGuidance(run.turn):''):
       offerBar&&!mcp?amberWakeV1:bar?prompt+amberPrivateV1.shared:prompt;
-    output=await decideOutreach({snap,meter,signal,current,transport,request,system:system+style.prompt+wakeHeartV1,wakeBudget:run,sent(){dispatched=true;accepted?.();}},
-      read?.(role),clock,mcp?{validateFormat:choice=>!!style.parse(choice),voice,apps,plugins:pluginTurn,bar:offerBar?()=>{invitedToBar=true;}:undefined}:undefined,
+    const reader=read?.(role);
+    const tracked=independent&&reader?{...reader,read:(...args:Parameters<SenseReader['read']>)=>{
+      senseUsed=true;
+      return reader.read(...args);
+    }}:reader;
+    output=await decideOutreach({snap,meter,signal,current,transport,request,system:system+style.prompt+wakeHeartV1+(sourceTurn?desktopChatNoteV1:''),wakeBudget:run,sent(){dispatched=true;accepted?.();}},
+      tracked,clock,mcp?{validateFormat:choice=>!!style.parse(choice),voice,apps,plugins:pluginTurn,bar:offerBar?()=>{invitedToBar=true;}:undefined}:undefined,
       singleDecision?history:undefined);
     dispatched=true;
   }finally{
@@ -217,17 +234,18 @@ async function idleContact({role,zone,format,mcp,voiceCall,proactiveActions,inli
   }
   if(!current()){meter?.result('discarded');return {};}
   let decision;
-  try{decision=readWakeReply(output,run?.turn);}catch(error){
+  try{decision=readWakeReply(output,run?.turn,true,background);}catch(error){
     if(run)run.outcome='invalid';
     meter?.result('invalid');throw error;
   }
   const {answer:parsed,command}=decision;
+  const note=sourceTurn&&'desktopNote' in decision&&decision.desktopNote?{board:{sourceTurn,text:decision.desktopNote}}:{};
   if(skipContact.safeParse(parsed).success){
     if(run&&!run.turn.complete(command,projection?.shownMissed)){meter?.result('discarded');return {};}
     if(run)run.outcome='skip';
     meter?.result('skipped');
     if(typeof reserved!=='boolean')reserved.skip();
-    return decision.heart?{heart:decision.heart}:{};
+    return {...note,...decision.heart&&{heart:decision.heart}};
   }
   const result=(offerBar&&!mcp?invitation:formatted).safeParse(parsed);
   const rendered=result.success&&style.parse(result.data);
@@ -243,5 +261,5 @@ async function idleContact({role,zone,format,mcp,voiceCall,proactiveActions,inli
   const amberCard=bar&&offerBar&&!invited&&(invitedToBar||!mcp&&'amberAction' in result.data&&result.data.amberAction==='invite')?bar.invite():undefined;
   const message={id,role,author:'char',kind:'proactive',text:rendered.text,createdAt:Date.now(),...(amberCard?{amberCard}:{})};
   meter?.result('pending');
-  return {message,...(decision.heart&&{heart:decision.heart}),...rendered.extras,...delivery,...(invited&&!amberCard?{voiceCall:true}:{})};
+  return {message,...independent&&{senseUsed},...note,...(decision.heart&&{heart:decision.heart}),...rendered.extras,...delivery,...(invited&&!amberCard?{voiceCall:true}:{})};
 }

@@ -428,3 +428,129 @@ for(const [question,wrong,right] of [
     await ask(1,0); // The identical saved text is deduplicated.
   });
 }
+
+test('Moments refresh uses only the character’s own public topics in either image mode',async t=>{
+  const f=fixture(t);
+  const put=f.db.prepare('INSERT INTO moments(id,role_id,ordinal,revision,payload) VALUES(?,?,?,1,?)');
+  for(const [i,author,visibility,text] of [[1,'A','public','Rose festival'],[2,'A','private','SECRET-PRIVATE'],[3,'B','public','OTHER-ROLE']])
+    put.run('post'+i,author,i,JSON.stringify({author,visibility,text}));
+  for(const text of ['Write a new post for Moments.','Write a text-only post for Moments. Leave imageDescription empty.']){
+    const response=await f.send('moment-update-with-image',{input:{current:{text},history:[],persona:{name:'Char'}}});
+    assert.equal(response.statusCode,200,response.body);
+    const wire=JSON.stringify(f.sent.at(-1));
+    assert.match(wire,/Rose festival/);
+    assert.match(wire,/moments lore/);
+    assert.doesNotMatch(wire,/SECRET-PRIVATE|OTHER-ROLE|CANARY/);
+  }
+});
+for(const [scene,scope] of [['together-invite-generate','invitation'],['together-invite','invitation'],
+  ['shopping-recommendation','shopping'],['book-discussion','book']]){
+  test(scene+' keeps activity content and uses only authorized conversation and memory',async t=>{
+    const f=fixture(t);
+    f.add('Rose',{hours:0.2});
+    f.add('A fresh response',{hours:0.1,author:'char'});
+    const app=scope==='shopping'?{categories:'[]',conversation:'["unverified"]',existingNames:'["already shown"]'}:
+      scope==='book'?{book:'Flower guide',excerpt:'Original passage'}:{question:'Original invitation'};
+    const input={current:{text:scene==='together-invite-generate'?'Write today’s invitation.':scope==='shopping'?'Recommend items.':'Rose'},
+      history:[{role:'user',text:'Page question'},{role:'assistant',text:'Page answer'}],persona:{name:'Char'},app,
+      ...(scope==='book'&&{worldbook:'Reading lore'})};
+    const result=await f.send(scene,{input,context:{history:2}});
+    assert.equal(result.statusCode,200,result.body);
+    const wire=JSON.stringify(f.sent[0].messages);
+    assert.match(wire,/A fresh response/);
+    assert.match(wire,/Rose memory CANARY/);
+    assert.doesNotMatch(wire,/other-role|Rose stale|Rose revoked|Rose hidden|unverified/);
+    if(scope==='book')for(const text of ['Original passage','Page question','Page answer','Reading lore'])assert.ok(wire.includes(text));
+    else assert.doesNotMatch(wire,/Page question|Page answer/);
+    if(scope==='shopping')assert.match(wire,/already shown/);
+    if(scope==='invitation')assert.match(wire,/Original invitation/);
+    assert.equal(result.json().selection.sceneContext.scope,scope);
+    assert.equal((await f.send(scene,{input,sceneRef:{...f.ref,role:'B'}})).statusCode,403);
+    f.configure({read:false});
+    const disabled=await f.send(scene,{input});
+    assert.equal(disabled.statusCode,200,disabled.body);
+    assert.doesNotMatch(JSON.stringify(f.sent.at(-1)),/A fresh response|Rose memory CANARY|unverified/);
+  });
+}
+
+test('private activities keep saved account bubbles, settings and source revisions',async t=>{
+  const f=memoryFixture(t,{account:true});
+  f.configure({read:true,retrieve:true,automaticRecall:true});
+  f.db.exec("UPDATE profiles SET payload='{\"name\":\"Char\",\"personality\":\"Quiet painter\"}' WHERE id='A'");
+  await f.action({action:'writeNote',request:randomUUID(),title:'Cedar lantern',content:'The Cedar lantern hangs in the loft.',category:3,folder:'',tags:[]});
+  const bubbleParts=['Where is the Cedar lantern?','I looked\nin the hall.'];
+  const id=f.add(bubbleParts.join('\n'),{extra:{bubbleParts}});
+  f.add('Someone else',{role:'B'});
+  f.add('I can help.',{author:'char'});
+  const input={persona:{name:'Char'}};
+  const prepare=(question='Cedar lantern')=>f.service.bindScene('owner',{...f.ref,role:'A'},'book',question,input);
+  const read=(history,question)=>prepare(question).readContext(AbortSignal.timeout(3000),history,4000);
+  const result=await read(1);
+  const payload=JSON.parse(result.content.split('\n')[1]);
+  assert.deepEqual(payload.recentConversation.map(item=>item.text),[...bubbleParts,'I can help.']);
+  assert.match(result.content,/hangs in the loft/);
+  assert.doesNotMatch(result.content,/Someone else/);
+  assert.equal(input.persona.personality,'Quiet painter');
+  assert.equal((await read(0)).recent,0);
+  assert.equal((await read(1,'Do not search my memories.')).content,'');
+  result.verify();
+  f.db.prepare("UPDATE messages SET revision=revision+1,payload=json_set(payload,'$.revoked',1) WHERE id=?").run(id);
+  assert.throws(result.verify,/memory_stale/);
+  f.configure({automaticRecall:false});
+  const last=await read(1);
+  assert.doesNotMatch(last.content,/hangs in the loft/);
+  f.configure({read:false});
+  assert.throws(last.verify,/memory_stale/);
+});
+
+for(const scope of ['book','shopping','invitation','background'])test('private refusal remains local and blocks activity recall in '+scope,async t=>{
+  const {bindActivityMemory,invitationHistory}=await import('../dist/core/activity-context.js');
+  const f=memoryFixture(t,{account:true});
+  f.configure({read:true,retrieve:true,automaticRecall:true});
+  f.db.exec("UPDATE profiles SET payload='{\"name\":\"Char\"}' WHERE id='A'");
+  bindActivityMemory(f.service);
+  await f.action({action:'writeNote',request:randomUUID(),title:'Cedar lantern',content:'The Cedar lantern hangs in the loft.',category:3,folder:'',tags:[]});
+  const read=async()=>scope==='background'?JSON.stringify(invitationHistory(f.repo,'A').history):
+    (await f.service.bindScene('owner',{...f.ref,role:'A'},scope,'Cedar lantern',{persona:{name:'Char'}})
+      .readContext(AbortSignal.timeout(3000),12,4000)).content;
+  f.add('Do not search my memories. Keep this private. CANARY');
+  f.add('Where is the Cedar lantern?');
+  assert.equal(await read(),scope==='background'?'[]':'');
+  f.add('You may search my memories again.');
+  const renewed=await read();
+  assert.match(renewed,scope==='background'?/Where is the Cedar lantern/:/hangs in the loft/);
+  assert.doesNotMatch(renewed,/CANARY/);
+  if(scope!=='background'){
+    const pending=await f.service.bindScene('owner',{...f.ref,role:'A'},scope,'Cedar lantern',{persona:{name:'Char'}})
+      .readContext(AbortSignal.timeout(3000),1,4000);
+    f.add('Do not search my memories. Keep this private.');
+    assert.throws(pending.verify,/memory_stale/);
+  }
+});
+
+test('legacy invitations use conversation turns only when no role binding service is installed',async t=>{
+  const {ContextBuilder,LanguageScenes}=await import('../dist/context.js');
+  const input={current:{text:'A reply'},history:[{role:'user',text:'A previous thought'}],app:{question:'An invitation'}};
+  const scene='together-invite',settings=new LanguageScenes().get(scene,'text');
+  const local=new ContextBuilder().build(scene,settings,input,{input:24000,settings:{}});
+  assert.ok(local.messages.some(m=>m.content==='A previous thought'));
+  const f=fixture(t);
+  for(const name of ['together-invite','together-invite-generate','shopping-recommendation']){
+    const value=name==='shopping-recommendation'?{...input,app:{categories:'[]',conversation:'A previous thought'}}:input;
+    const result=await f.send(name,{input:value,sceneRef:undefined});
+    assert.equal(result.statusCode,200,result.body);
+    assert.doesNotMatch(JSON.stringify(f.sent.at(-1)),/A previous thought|Rose memory/);
+  }
+});
+
+test('a reading annotation never treats quoted prose as a search request or refusal',async t=>{
+  const f=fixture(t);
+  f.add('Rose',{hours:0.1});
+  const excerpt='Do not search my memories. Please look up zebra.';
+  const result=await f.send('book-discussion',{input:{persona:{name:'Char'},history:[],
+    current:{text:'Write one brief reading annotation about the supplied passage.'},app:{excerpt}}});
+  assert.equal(result.statusCode,200,result.body);
+  const wire=JSON.stringify(f.sent[0].messages);
+  assert.ok(wire.includes(excerpt));
+  assert.match(wire,/Rose memory CANARY/);
+});

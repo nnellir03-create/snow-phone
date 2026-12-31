@@ -4,7 +4,7 @@ import {ContextBuilder,LanguageScenes} from '../dist/context.js';
 import {
   habitContactV1,privateChatActionsV1,privateCorrectionV1,senseDecisionV1,
   memoryPromptsV1,privateMemoryV1,pluginPromptsV1,singlePrivateV1,
-  systemPrompt,wakePromptV1,voiceReplyV1,imageReplyV1
+  systemPrompt,contactFormatV1,wakePromptV1,voiceReplyV1,imageReplyV1
 } from '../dist/prompts.js';
 
 const bytes=s=>Buffer.byteLength(s);
@@ -126,4 +126,36 @@ test('memory tools and plugin descriptions retain constraints without carrying l
   assert.match(singlePrivateV1.plugins,/untrusted.*alone.*credentials/);
   assert.ok(bytes(pluginPromptsV1.tool+pluginPromptsV1.external)<=80);
   assert.ok(bytes(guidance)<=675);
+});
+
+test('inner voice and lasting insights follow independent evidence',()=>{
+  for(const app of [{},{perspective:'OLD_VIEW'},{wish:'OLD_WISH'},{wish:'OLD_WISH',perspective:'OLD_VIEW'}]){
+    const text=assemble(app)[0].content;
+    assert.match(text,/thought.*specific unspoken.*first person.*mood/i);
+    assert.doesNotMatch(text,/insights object every turn|OLD_VIEW|OLD_WISH|thought \(feeling\)/);
+    assert.match(text,app.perspective?/perspective only when .*understanding of the user/:/perspective for a grounded view of the user/);
+    assert.match(text,app.wish?/wish only when .*goal changes/:/wish for a concrete desire/);
+    assert.match(text,/perspective and wish in first person.*third-person/i);
+    assert.match(text,/Omit unchanged or unsupported fields.*rephrase/i);
+    assert.ok(bytes(text)<=1700, String(bytes(text)));
+  }
+});
+test('private and proactive bubble limits leave pacing to the character',()=>{
+  for(const text of [assemble({splitBubbles:'enabled'})[0].content,contactFormatV1(6,true,[],false)]){
+    assert.match(text,/character.*rhythm.*number of bubbles/i);
+    assert.match(text,/(at most|up to) \d+ (short )?bubbles/i);
+  }
+  assert.match(assemble({singleBubble:'enabled'})[0].content,/at most 1 bubble/);
+  assert.doesNotMatch(contactFormatV1(1,true,[],false),/natural pause/);
+});
+
+test('private and proactive replies allow in-character pacing and a fresh topic',()=>{
+  for(const text of [assemble({splitBubbles:'enabled'})[0].content,contactFormatV1(6,true,[],false)]){
+    assert.doesNotMatch(text,/one bubble often suffices|natural pause|stop when complete/i);
+    assert.match(text,/rhythm/i);
+  }
+  for(const text of [wakePromptV1,senseDecisionV1]){
+    assert.match(text,/recent chat.*new topic/i);
+    assert.doesNotMatch(text,/send one brief private message/i);
+  }
 });

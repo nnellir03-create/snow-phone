@@ -1,6 +1,6 @@
 function createInspection({phoneDialogs,state,systemLocale,systemText,localizeUI,route,view,esc,pic,name,avatar,
     backIcon,heading,messages,eligibleChatContext,save,localDay,peekClock,calendarEntries,
-    requestGlobalText,textResponseLanguage,textRequestFailure,characterPersona,
+    requestGlobalText,textResponseLanguage,textRequestFailure,characterPersona,worldbookContext,
     generateAppImage,uiIcon,imageAPI,voiceAddressText,deliveryMoney,render,uuid}){
 const phoneApps={browser:['浏览器','◎'],feed:['短视频','♪'],chat:['聊天','◌'],photos:['相册','▧'],notes:['备忘录','≡'],books:['书架','▤'],wallet:['钱包','◇']};
 const inspected={role:null,section:'pick',thread:null,photo:null,status:'',running:new Set(),images:new Map(),news:[],newsStatus:'',newsAt:0,newsBusy:false};
@@ -462,9 +462,14 @@ async function submitInspected(f,data){
       {
         const char=state.roles.find(item=>item.id===inspected.role);
         if(!char)return;
-        const [,book]=JSON.parse(f.dataset.bookNote);
-        text=await requestGlobalText('book-discussion',{current:{text:'Write one brief reading annotation about the supplied passage.'},history:[],
-          persona:characterPersona(char),
+        const [owner,book]=JSON.parse(f.dataset.bookNote);
+        if(owner!==char.id)return;
+        const recent=(state.bookNotes?.[f.dataset.bookNote]||[]).slice(-5)
+          .filter(note=>typeof note.passage==='string'&&typeof note.text==='string'&&note.passage.length<=16000&&note.text.length<=16000);
+        const history=recent.flatMap(note=>[{role:'user',text:note.passage},{role:'assistant',text:note.text}]);
+        const worldbook=worldbookContext('book',char.id,[...history.map(m=>m.text),passage],16000);
+        text=await requestGlobalText('book-discussion',{current:{text:'Write one brief reading annotation about the supplied passage.'},history,
+          persona:characterPersona(char),...(worldbook&&{worldbook}),
           app:{book,excerpt:passage,...textResponseLanguage()}},AbortSignal.timeout(35000),undefined,{role:char.id});
       }
     }catch(error){

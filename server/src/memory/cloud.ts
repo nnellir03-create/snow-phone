@@ -4,6 +4,7 @@ import {hash} from './ob.ts';
 import type {Encoder} from './encoder.ts';
 
 export const embeddingProvider=(id:string,base:string)=>hash(JSON.stringify([id,new URL('embeddings',base).href]));
+export const embeddingTimeoutMs=15000;
 
 export type EmbeddingSettings={model:string;dimensions:number;provider:string;independent?:boolean;space?:string};
 
@@ -55,7 +56,7 @@ export class CloudEmbeddings {
         };
         const body=Buffer.from(JSON.stringify({model,input:inputs,encoding_format:'float'}));
         if(!valid()||body.length>512000)throw Error('Embedding request invalid');
-        const deadline=AbortSignal.any([signal,AbortSignal.timeout(15000)]);
+        const deadline=AbortSignal.any([signal,AbortSignal.timeout(embeddingTimeoutMs)]);
         const meter=this.configs.bill?.task('memory-embedding',{model,key:initial.key,protocol:'openai-compatible'},
           {role,source:'memory'}).round();
         // BillRound records once. Guard every transport dispatch, including a retry.

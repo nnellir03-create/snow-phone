@@ -506,3 +506,180 @@ test('the worker reserves a live host only for an opted-in account and stops on 
   await f.app.close();
   assert.deepEqual(owners,[f.owner]);
 });
+
+for(const decision of ['skip','send'])test('account background board saves once alongside '+decision+' without another paid request',async t=>{
+  const f=fixture(t);
+  await f.configure();
+  f.command(plan);
+  f.reply={decision,...decision==='send'&&{text:'Checking in.'},desktopNote:'Good luck at the rehearsal.'};
+  t.mock.timers.tick(60000);
+  await Promise.all([f.pulse(),f.pulse()]);
+  f.reopen();
+  await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.equal(f.saved().length,decision==='send'?1:0);
+  const notes=f.repo.life.read().collections['desktop-note'];
+  assert.deepEqual(notes.map(n=>[n.role,n.payload.text]),[[role,f.reply.desktopNote]]);
+  assert.match(JSON.stringify(f.packets[0].body),/desktopNote/);
+});
+
+test('a change of desktop character during a background request suppresses only the board note',async t=>{
+  const f=fixture(t);
+  await f.configure();
+  f.command(plan);
+  f.repo.save('char','other',0,{name:'Other',permissions:{0:true}},randomUUID(),randomUUID());
+  f.reply={decision:'send',text:'Checking in.',desktopNote:'Do not transfer this note.'};
+  f.beforeResponse=()=>f.repo.social.saveRecord(randomUUID(),{domain:'social-settings',role:null,id:'selection',
+    expectedRevision:0,value:{coupleDesktopRoleId:'other'}});
+  t.mock.timers.tick(60000);
+  await f.pulse();
+  assert.equal(f.saved().length,1);
+  assert.equal(f.repo.life.read().collections['desktop-note'].length,0);
+});
+
+test('the background board rechecks a private note saved for the same turn during generation',async t=>{
+  const f=fixture(t);
+  await f.configure();
+  f.command(plan);
+  const turnId=randomUUID();
+  f.repo.conversations.saveMessages(role,randomUUID(),{action:'append',messages:[{id:randomUUID(),
+    profile:{role,author:'user',turnId,text:'A new rehearsal.',createdAt:start}}]});
+  f.reply={decision:'send',text:'Checking in.',desktopNote:'Second copy'};
+  f.beforeResponse=()=>f.repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:randomUUID(),role,action:'save',
+    expectedRevision:0,payload:{roleId:role,author:'Example',sourceTurn:turnId,text:'Saved by chat',createdAt:Date.now()}}]);
+  t.mock.timers.tick(60000);
+  await f.pulse();
+  assert.equal(f.saved().length,1);
+  assert.deepEqual(f.repo.life.read().collections['desktop-note'].map(n=>n.payload.text),['Saved by chat']);
+});
+for(const mode of ['deliver','revoked','disabled','malformed','budget'])test('background daily invitation '+mode,async t=>{
+  const f=fixture(t);
+  const {repo}=f;
+  await f.configure(mode==='budget'?{dailyTokens:1000}:{});
+  repo.social.saveRecord(randomUUID(),{domain:'social-settings',id:'selection',role:null,expectedRevision:0,value:{togetherRoleId:role}});
+  repo.social.saveRecord(randomUUID(),{domain:'couple',id:role,role,expectedRevision:0,value:{acceptedAt:start-86400000,garden:{name:'kept'}}});
+  f.reply=mode==='malformed'?{kind:'guess',question:'Hardcoded'}:{kind:'photo',question:'What is outside your window?'};
+  if(mode==='revoked')f.beforeResponse=()=>f.authorize(false);
+  if(mode==='disabled')f.authorize(false);
+  await f.pulse();
+  f.reopen();
+  await f.pulse();
+  const couple=JSON.parse(repo.db.prepare("SELECT payload FROM app_records WHERE domain='couple' AND id='a'").get().payload);
+  assert.equal(couple.garden.name,'kept');
+  const allowed=mode!=='disabled'&&mode!=='budget';
+  assert.equal(f.packets.length,Number(allowed));
+  assert.equal(f.read().usage.requests,Number(allowed));
+  if(allowed){
+    assert.match(f.packets[0].body.messages[0].content,/invitation.*photo/i);
+    assert.match(f.packets[0].body.messages[1].content,/How are you/);
+  }
+  if(mode==='deliver'){
+    assert.deepEqual(couple.invitation,{day:'2030-06-08',generationAttempted:true,...f.reply});
+    assert.ok(!(await f.list()).some(t=>t.kind==='together-invite-generate'));
+  }else assert.equal(couple.invitation?.question,undefined);
+  if(mode==='malformed')assert.equal(couple.invitation?.generationError,'invitation_unavailable');
+});
+for(const change of ['garden','relationship','invitation','selection'])test('background invitation during concurrent '+change+' update',async t=>{
+  const f=fixture(t),{repo}=f;
+  await f.configure();
+  const selection={domain:'social-settings',id:'selection',role:null},couple={domain:'couple',id:role,role};
+  repo.social.saveRecord(randomUUID(),{...selection,expectedRevision:0,value:{togetherRoleId:role}});
+  repo.social.saveRecord(randomUUID(),{...couple,expectedRevision:0,value:{acceptedAt:start-86400000}});
+  f.reply={kind:'answer',question:'How was today?'};
+  const replacement={day:'2030-06-08',kind:'answer',question:'Replacement'};
+  f.beforeResponse=()=>repo.social.saveRecord(randomUUID(),{expectedRevision:1,...(change==='selection'?
+    {...selection,value:{togetherRoleId:''}}:{...couple,value:change==='garden'?{garden:{name:'new'}}:
+      change==='relationship'?{acceptedAt:start-5000}:{invitation:replacement}})});
+  await f.pulse();
+  assert.equal(f.packets.length,1);
+  const saved=repo.social.read(role).couples[0].payload;
+  if(change==='garden')assert.equal(saved.garden.name,'new');
+  assert.deepEqual(saved.invitation,change==='garden'?{day:'2030-06-08',generationAttempted:true,...f.reply}:
+    change==='invitation'?replacement:undefined);
+});
+for(const sent of [false,true])test('background invitation transport failure settles once, sent='+sent,async t=>{
+  const f=fixture(t),{repo}=f;
+  await f.configure();
+  repo.social.saveRecord(randomUUID(),{domain:'social-settings',id:'selection',role:null,expectedRevision:0,value:{togetherRoleId:role}});
+  repo.social.saveRecord(randomUUID(),{domain:'couple',id:role,role,expectedRevision:0,value:{acceptedAt:start-86400000}});
+  let attempts=0;
+  f.host.transport=async(_,req)=>{
+    attempts++;
+    if(sent)assert.ok(req.beforeSend());
+    throw Error('synthetic network failure');
+  };
+  await f.pulse();
+  await f.pulse();
+  assert.equal(attempts,1);
+  assert.equal(f.read().usage.requests,Number(sent));
+  const value=repo.social.read(role).couples[0].payload.invitation;
+  if(sent)assert.equal(value.generationError,'invitation_unavailable');
+  else assert.ok((await f.list()).some(task=>task.kind==='together-invite-generate'));
+});
+test('a closed invitation memory binding cannot disclose private conversation or trigger recall',async t=>{
+  const {bindActivityMemory}=await import('../dist/core/activity-context.js');
+  const f=fixture(t),{repo}=f;
+  await f.configure();
+  repo.social.saveRecord(randomUUID(),{domain:'social-settings',id:'selection',role:null,expectedRevision:0,value:{togetherRoleId:role}});
+  repo.social.saveRecord(randomUUID(),{domain:'couple',id:role,role,expectedRevision:0,value:{acceptedAt:start-86400000}});
+  bindActivityMemory({writer:{repo,active:()=>false},activityRecall(){assert.fail('no private lookup');}});
+  f.reply={kind:'answer',question:'How is your evening?'};
+  await f.pulse();
+  assert.equal(f.packets.length,1);
+  assert.doesNotMatch(JSON.stringify(f.packets),/How are you/);
+  assert.equal(repo.social.read(role).couples[0].payload.invitation.question,f.reply.question);
+});
+
+test('background invitation history only includes eligible bubbles from the bound role',async t=>{
+  const {memoryFixture}=await import('./memory-15-fixture.mjs');
+  const {bindActivityMemory,invitationHistory}=await import('../dist/core/activity-context.js');
+  const f=memoryFixture(t,{account:true});
+  bindActivityMemory(f.service);
+  f.configure({read:true,retrieve:true,automaticRecall:true});
+  const parts=['Recent question','Second bubble'];
+  f.add(parts.join('\n'),{extra:{bubbleParts:parts}});
+  f.add('Revoked',{extra:{revoked:true}});
+  f.add('Other',{role:'B'});
+  const read=()=>invitationHistory(f.repo,'A').history;
+  assert.deepEqual(read().map(item=>item.text),parts);
+  f.configure({read:false});
+  assert.deepEqual(read(),[]);
+  f.configure({read:true});
+  f.db.exec("UPDATE app_records SET payload=json_set(payload,'$.history',0) WHERE id='settings'");
+  assert.deepEqual(read(),[]);
+});
+
+test('two background ticks and a page opening during dispatch share one invitation receipt',async t=>{
+  const f=fixture(t),{repo}=f;
+  await f.configure();
+  repo.social.saveRecord(randomUUID(),{domain:'social-settings',id:'selection',role:null,expectedRevision:0,value:{togetherRoleId:role}});
+  repo.social.saveRecord(randomUUID(),{domain:'couple',id:role,role,expectedRevision:0,value:{acceptedAt:start-86400000}});
+  f.reply={kind:'answer',question:'What made today special?'};
+  const sent=Promise.withResolvers(),resume=Promise.withResolvers();
+  f.beforeResponse=()=>{sent.resolve();return resume.promise;};
+  const first=f.pulse();
+  await sent.promise;
+  try{
+    await f.pulse();
+    assert.ok(!(await f.list()).some(task=>task.kind==='together-invite-generate'));
+  }finally{resume.resolve();}
+  await first;
+  assert.equal(f.packets.length,1);
+  assert.deepEqual(f.read().usage,{requests:1,tokens:32});
+  assert.equal(repo.social.read(role).couples[0].payload.invitation.question,f.reply.question);
+});
+
+test('background invitation respects a recent refusal before forwarding dialogue or searching memory',async t=>{
+  const {memoryFixture}=await import('./memory-15-fixture.mjs');
+  const {bindActivityMemory,invitationHistory,activityContext}=await import('../dist/core/activity-context.js');
+  const f=memoryFixture(t,{account:true});
+  f.configure({read:true,retrieve:true,automaticRecall:true});
+  bindActivityMemory(f.service);
+  f.add('Private cedar lantern',{hours:2});
+  f.add('Do not search my memories.',{hours:1});
+  f.service.activityRecall=()=>assert.fail('refusal must prevent recall');
+  const {history}=invitationHistory(f.repo,'A');
+  assert.deepEqual(history,[]);
+  const result=await activityContext(f.repo,'A',JSON.stringify({history}),history,AbortSignal.timeout(5000),32000);
+  assert.equal(result.request,'{"history":[]}');
+});

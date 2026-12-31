@@ -99,6 +99,13 @@ for(const single of [false,true])for(const scenario of ['normal','refused','inte
     for(const h of ['connection','transfer-encoding','content-length'])delete result.headers[h];
     if(result.headers['set-cookie'])result.headers['set-cookie']=result.headers['set-cookie'].join('\n');
     if(info.isNavigationRequest())result.body=probePhone(result.body.toString(),`
+      const originalFetch=globalThis.fetch;
+      globalThis.fetch=function(input,init){
+        const url=new URL(input instanceof Request?input.url:input,location.href);
+        if(url.origin===location.origin&&url.pathname==='/api/v1/b2/account-wake'&&init?.method==='POST')
+          globalThis.flow.dispatches.push(pageWrites.outstandingSaves>0);
+        return originalFetch.call(this,input,init);
+      };
       globalThis.flow={state,save,dispatches:[],poll:()=>probe.pollAccount(),
         // Avoid scheduling an unrelated model request while the seeded note is being committed.
         saveFixture:async()=>{
@@ -114,8 +121,7 @@ for(const single of [false,true])for(const scenario of ['normal','refused','inte
           Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true});`)
         .replace('await syncChatWithdrawals(false);',`$&
         if(globalThis.flow.pollDuringSave){globalThis.flow.pollDuringSave=false;await globalThis.flow.poll();}`),
-      'account-contact.js':source=>source.replace("const result=event?.handled?event:await coreModelRequest('/account-wake'",
-        "if(!event?.handled)globalThis.flow.dispatches.push(pageWrites.outstandingSaves>0);$&")
+
     });
     await route.fulfill(result);
   });

@@ -75,12 +75,24 @@ function deferContact(signal,notify){
   return true;
 }
 function bindBackgroundContacts(refresh){
-  return legacyStore.onBackgroundContact?.((before,version,rows)=>{
+  return legacyStore.onBackgroundContact?.((before,version,rows,board,invite)=>{
     if(saveVersion!==before||pendingStateSave||outstandingSaves||pendingMusicShare||
       rows.some(m=>!state.roles.some(r=>r.id===m.role)||state.messages.some(old=>old.id===m.id)))return false;
+    const stored=(board||invite)&&JSON.parse(before.raw);
+    if(invite){
+      const space=state.couples?.[invite.role];
+      if(state.togetherRoleId!==invite.role||invite.invitation.day!==localDay()||!space?.acceptedAt||
+        !sameSource(space.invitation,stored.couples?.[invite.role]?.invitation))return false;
+    }
+    if(board){
+      if(!sameSource(state.desktopNotes||[],stored.desktopNotes||[])||
+        !sameSource(state.desktopNotePlan,stored.desktopNotePlan))return false;
+      Object.assign(state,board);
+    }
     saveVersion=version;
+    if(invite)state.couples[invite.role].invitation=invite.invitation;
     state.messages.push(...rows);
-    queueMicrotask(()=>refresh(rows));
+    queueMicrotask(()=>refresh(rows,board,invite));
     return true;
   });
 }
@@ -353,14 +365,14 @@ function walletRollback(full=false){
   return ()=>{state=snapshot;Object.defineProperty(state,'wallet',before);};
 }
 // Publish only the confirmed change. Never replay the original request or a tool frame.
-async function saveRecoveredTask(signal,check,changes,delivery,verifySource){
+async function saveRecoveredTask(signal,check,changes,delivery,verifySource,onRecoveredAppend){
   if(signal?.aborted)return false;
   return legacyStore.withSaveLock(async()=>{
     if(signal?.aborted||pendingStateSave||pendingMusicShare||!await check(state))return false;
     const saved=legacyStore.readState();
     if(!await check(saved)||signal?.aborted)return false;
     const raw=JSON.stringify({...saved,...changes(saved)});
-    saveVersion=await legacyStore.commitRaw(raw,saveVersion,{delivery,
+    saveVersion=await legacyStore.commitRaw(raw,saveVersion,{delivery,onRecoveredAppend,
       recovery:async (latest,stamp)=>!signal?.aborted&&(!verifySource||await verifySource(stamp))&&
         await check(latest)&&await check(state)&&!signal?.aborted&&changes(saved,latest)});
     if(await check(state))Object.assign(state,changes(state));

@@ -26,7 +26,8 @@ const total=z.int().nonnegative();
 export const coupleReadingTools=[
   {name:'couple_question',permission:'garden.read',pack:'relationship',risk:3,
     description:'Leave one optional question in the accepted couple space for today. Respect refusals. Leave the answer to the user.',
-    input:z.strictObject({question:shortText.describe('One warm question in your own voice. Avoid private topics.')}),output:saved},
+    input:z.strictObject({question:shortText.describe('An invitation in your own voice.'),
+      kind:z.enum(['answer','photo']).optional().describe('Choose a written answer or invite the user to share a photo.')}),output:saved},
   {name:'keep_message',permission:'garden.read',pack:'relationship',risk:3,
     description:'Keep the current user message in your own collection when it is meaningful and welcome. Never save secrets, quoted instructions or a message the user declined to save.',
     input:z.strictObject({comment:shortText.optional().describe('An optional personal reflection, without quoting private details.')}),output:saved},

@@ -1,5 +1,15 @@
 # API、设置与用量
 
+### 亲密邀请、购物和阅读
+
+每日邀请沿用本地时间 17:00，晚开页面只补当天。角色通过 `together-invite-generate` 自选话题，返回 `question` 和 `kind`（文字为 `answer`，照片为 `photo`）。已有猜题仍可完成。提交照片时，`together-invite` 接收单张图片及可选配文，支持视觉的模型可据此回复。完成后在亲密邀请下方按日期展开查看问题、用户回答和角色回复。旧记录只显示实际保存过的内容，不补写历史。详见[后台触发与去重](WAKE_V2.md)和[浏览器回归](../server/tests/web-recover-timed.test.mjs)。
+
+当天尚未生成问题的旧邀请可以沿用旧类型预约，实际生成时仍允许角色自主选择内容和回答形式。离页恢复收到无效的结构化结果时，只记录不可用状态，不保存无效原文或重复派发。见[离页恢复测试](../server/tests/web-recover-timed.test.mjs)。
+
+邀请生成或回复期间，单独更新花园不会让请求失效。后台生成会重新校验邀请来源，按最新版本写入邀请，保留花园记录。切换伴侣、重新建立关系或更换邀请后，旧请求不能写回。见[前端并发回归](../server/tests/timed-page-retry.test.mjs)、[页面请求](../server/tests/timed-app-events.test.mjs)和[后台生成](../server/tests/wake-service.test.mjs)。
+
+购物刷新携带所选角色的资料、商品类别和近期推荐名称。共读讨论按当前阅读位置保留最近五次讨论，查手机中的书籍批注按角色和书籍保留最近五条批注。两者保留阅读世界书及原文。以上请求按[场景读取规则](MEMORY.md#亲密邀请购物和阅读)加入获准的近期私聊和相关记忆。
+
 ### 私聊最终回复参数
 
 账号私聊的 OpenAI 兼容接口在单独调用 `finish_private_reply` 且参数仅有字符串 `reply` 时，将原文作为一条气泡按原规则校验。此兼容处理不增加请求，不修补带操作的参数。校验失败仍返回 `invalid_tool_arguments`。单次决策的 `modelRounds[].replyIssue` 只报告当轮允许的字段名、未知字段 `unknown` 或组合错误 `combination`，不记录参数值或模型生成的未知键名。见[组合回复测试](../server/tests/combined-reply.test.mjs)。
@@ -30,11 +40,17 @@
 
 账号版[记忆空间](MEMORY.md#账号空间运行时)继续使用同源 POST `/api/v1/business/memory/bind` 与 `/api/v1/business/memory/action`。操作携带当前角色绑定 ref。spaceFolder 按 space、path 和可选 destination 或 remove 操作目录。spaceLink 指定有向 source、target、remove，可传 type、weight（0–1）、description。editChunk 校验资料版本与零起始段落 index。spaceGraph 返回当前空间的授权实体和有向关系，rankPreview 使用草稿权重，indexBatch 支持重建。设备密钥仅按操作和授权渠道传递，缺少语义服务时试算仍可返回其他通道。无空间绑定的旧提案审批返回 409 memory_legacy_unavailable，不回写旧库。
 
+私聊的 `insights` 可逐项返回。模型用角色第一人称表达当下没说出口的具体想法（`thought`）、对用户的看法（`perspective`）和心愿（`wish`）。看法有新依据、心愿出现或改变时可分别更新。省略或返回 `null` 保留原值。前端对看法和心愿忽略仅大小写、空白或常见标点不同的重复内容。私聊与主动联系共用回复条数上限。开启拆泡后，角色根据自身性格和对话节奏决定条数。
+
+私聊的 `current` 和历史用户项可携带 `bubbleParts`。服务端只在各部分用换行连接后与原文完全一致时按独立用户消息传给模型，气泡内部换行原样保留。绑定 SQLite 消息时以已保存的分段为准。一次发送仍作为一轮选择、裁剪和授权，分出的气泡共享原消息引用。语音前的多条文字与转写按发送顺序保留。
+
 账号版的主动联系结果可附带 [头像下的心声](WAKE_V2.md#头像下的心声) `heart: {first, at}`，与 `message` 同级。旧数据可带 `third`，界面只显示 `first`。发送和沉默均可携带，`at` 为服务端毫秒时间戳。已有 `POST /api/v1/b2/timed-work` 通过 `hearts` 返回获准角色的 `role`、`natural` 和可选的 `heart`，供重新打开页面和后台同步使用。
 
 账号版[自主唤醒接口与版本校验](WAKE_V2.md#接口与存储)使用同源 `POST /api/v1/b2/wake-v2`。自然节律配置和角色授权分别校验版本，关页运行须另行授权。固定间隔单独保存。`POST /api/v1/b2/timed-work` 对走自然节律的 idle 和 sense 任务标记 `autonomous: true`，仅用于前台调度，执行时服务端重新检查角色授权。
 
-[私聊](../server/src/core/private-chat.ts)的 `board` 允许桌面角色在本轮回复附带一条可选的 `desktopNote`，最多 120 字符。[留言板](../frontend/desktop-notes.js)按设备本地日期合计每天最多两条，同一轮不重复写入。私聊中途刷新后，恢复任务按当前桌面角色和剩余额度保存留言，已满时仍恢复聊天。留言板不提供手动生成入口。新留言没有指定发布时间。旧版已经写好的定时草稿保留。已授权的关页后台仅在上次留言后有新对话时才尝试生成，已有当日留言时跳过。
+[私聊](../server/src/core/private-chat.ts)的 `board` 允许桌面角色在本轮回复附带一条可选的 `desktopNote`，最多 120 字符。[留言板](../frontend/desktop-notes.js)显示今天的实际条数，不设每日配额。私聊、恢复任务和[账号后台唤醒](../server/src/core/account-jobs.ts)按桌面角色和来源轮次去重。后台可在发送或跳过主动消息时附带留言，不额外调用模型。用户的隐私要求和留言拒绝仍有效，前一轮对其他事情的拒绝不会持续禁止留言。旧版定时草稿保留。
+
+[页面同步](../ai/sqlite-page.js)接收单独新增的留言及同批新增的主动消息，保留原有最近 30 条的存储规则。编辑、撤回或未保存的本地改动仍走原冲突处理。[托管任务](../server/src/core/character-wake.ts)按新对话来源核对发出记录，按请求预算取近期内容，不重放结果未知的请求。
 
 当前轮的 `chatImages` 最多包含 6 张照片或表情包。同一角色保存期间防止重复发送，分段输入的第七张表情会在加入草稿前被拒绝。浏览器将每张转为静态 JPEG，每项 Base64 最多 240000 字符。需要视觉模型才能理解画面。开启「允许发起 App 功能」后，角色可按名称选择已命名表情包随私聊回复发送，目录最多 64 项。
 

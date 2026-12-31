@@ -1,5 +1,5 @@
-function createTaskRecovery({legacyStore,desktopNotesApi,state,route,pending,view,name,cachedPictures,localDay,desktopNotePreview,
-    parsePlannedNote,chatTimeline,dailyChange,dailyZone,chatResults,modelClient,
+function createTaskRecovery({legacyStore,desktopNotesApi,parseInvitation,collapseHeart,state,route,pending,view,name,cachedPictures,localDay,desktopNotePreview,
+    parsePlannedNote,chatTimeline,dailyChange,dailyZone,chatResults,modelClient,refreshChatInsights,
     rememberChatFailure,chatResult,chatThreadContent,withdrawalNotice,saveRecoveredTask,savedReactions,agentNotice,
     recoverCharMedia,showIncomingMessage,togetherSpace,render,uuid,pageWrites,chatJobs,barPending,coreModelRequest},linked){
 async function taskTextHash(text){
@@ -10,6 +10,23 @@ function stickerAllowed(settings,sticker){
   return settings?.behavior4===true&&Number.isSafeInteger(sticker?.index)&&sticker.index>=0&&
     typeof sticker.name==='string'&&sticker.name&&settings.stickerNames?.[sticker.index]===sticker.name&&
     Boolean(settings.stickers?.[sticker.index]);
+}
+// Keep the original wording for cosmetic edits. Preserve numeric separators and word boundaries.
+function insightKey(text){
+  return text.normalize('NFC').toLowerCase().replace(/[.,!?:;，。！？；：、…]/gu,
+    (mark,index,input)=>/\p{N}/u.test(input[index-1])&&/\p{N}/u.test(input[index+1])?mark:' ')
+    .trim().replace(/\s+/gu,' ').replace(/(\p{Script=Han}) (?=\p{Script=Han})/gu,'$1');
+}
+function mergeChatInsights(previous,patch){
+  let next=previous;
+  for(const key of ['thought','perspective','wish']){
+    const value=patch?.[key],old=previous?.[key];
+    if(typeof value!=='string'||!value.trim()||value===old)continue;
+    if(key!=='thought'&&typeof old==='string'&&insightKey(value)===insightKey(old))continue;
+    if(next===previous)next={...previous};
+    next[key]=value;
+  }
+  return next;
 }
 function applyChatQuotes(replies,chatActions,sticker){
   if(replies.length&&stickerAllowed(state.settings,sticker))replies.at(-1).stickerIndex=sticker.index;
@@ -75,6 +92,9 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   const note=desktopNote&&desktopNotesApi.makeNote(role,turnId,desktopNote);
   let includeNote=!!note&&replies.some(m=>!m.revoked);
   let attach=state.settings?.behavior8===true&&savedReactions().includes(reaction);
+  const previous=state.roles.find(r=>r.id===role)?.chatInsights;
+  const next=mergeChatInsights(previous,result.reply.insights);
+  let includeInsights=next!==previous;
   const changes=(data,latest=data)=>{
     // An in-flight choice may be removed, never re-enabled by a stale tab.
     if(!stickerAllowed(state.settings,sticker)||!stickerAllowed(latest.settings,sticker))
@@ -88,13 +108,27 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
       if(attach)messages[index]={...messages[index],aiReaction:reaction};
     }
     if(includeNote){
-      includeNote=[data,latest].every(snapshot=>desktopNotesApi.canPost(role,turnId,snapshot.desktopNotes||[])&&
+      includeNote=JSON.stringify(data.desktopNotes||[])===JSON.stringify(latest.desktopNotes||[])&&
+        JSON.stringify(data.desktopNotePlan)===JSON.stringify(latest.desktopNotePlan)&&
+        [data,latest].every(snapshot=>desktopNotesApi.canPost(role,turnId,snapshot.desktopNotes||[])&&
         (!snapshot.coupleDesktopRoleId||snapshot.coupleDesktopRoleId===role));
     }
     // commitRaw overlays the final check onto the prepared draft. Remove a provisional
-    // note explicitly if another page filled the board or changed the desktop role.
-    if(note&&!includeNote&&latest!==data)return {messages,desktopNotes:data.desktopNotes};
-    return {messages,...(includeNote&&{desktopNotes:[note,...data.desktopNotes||[]].slice(0,30)})};
+    // note explicitly if another page changed the board or the desktop role.
+    const fields={messages};
+    if(note&&!includeNote&&latest!==data)fields.desktopNotes=data.desktopNotes;
+    if(includeNote)fields.desktopNotes=[note,...data.desktopNotes||[]].slice(0,30);
+    // Detached tasks can finish out of order. Do not replace a later turn or another tab's edits.
+    if(next!==previous){
+      includeInsights=includeInsights&&[state,data,latest].every(snapshot=>
+        snapshot.messages.findLast(m=>m.role===role&&m.author==='user')?.id===sourceId&&
+        JSON.stringify(snapshot.roles.find(r=>r.id===role)?.chatInsights)===JSON.stringify(previous));
+      if(data.roles===state.roles){
+        // Only the post-commit publication touches live role references.
+        if(includeInsights)data.roles.find(r=>r.id===role).chatInsights=next;
+      }else fields.roles=includeInsights?data.roles.map(r=>r.id===role?{...r,chatInsights:next}:r):data.roles;
+    }
+    return fields;
   };
   if(!await saveRecoveredTask(signal,data=>matches(data)&&!existing(data).length,changes,delivery))return false;
   const char=state.roles.find(r=>r.id===role);
@@ -102,6 +136,7 @@ async function recoverPrivateReply({role,turnId,attemptId,sourceId,textHash},res
   confirmRecovery();
   showIncomingMessage(replies.findLast(m=>!m.revoked));
   refreshRecoveredChat(role);
+  if(includeInsights&&route.page==='chat'&&route.roleId===role)refreshChatInsights();
   return true;
 }
 async function recoverTimedReply(scene,{role,day,zone,turnId,attemptId},result,signal){
@@ -139,20 +174,25 @@ async function recoverTimedReply(scene,{role,day,zone,turnId,attemptId},result,s
   const invitation=data=>data.couples?.[role]?.invitation;
   const matches=data=>active(data)&&new Date().getHours()>=17&&data.togetherRoleId===role&&
     data.couples?.[role]?.acceptedAt&&invitation(data)?.day===day&&invitation(data).generationAttempted===true&&
-    invitation(data).generationAttemptId===attemptId&&!invitation(data).generationError;
+    (!invitation(data).generationAutomatic||data.roles.some(char=>char.id===role&&char.permissions?.[0]===true))&&
+    invitation(data).generationAttemptId===attemptId;
   if(!matches(state))return false;
-  const question=result.text.trim().slice(0,500);
-  if(invitation(state).question===question){
+  const current=invitation(state);
+  const draft=parseInvitation(result.text,current)??{generationError:'invitation_unavailable'};
+  if(draft.generationError?!current.done&&!current.question&&current.generationError===draft.generationError:
+    !current.generationError&&current.question===draft.question&&current.kind===draft.kind){
     await legacyStore.requireCurrent();
     return true;
   }
-  const saved=await saveRecoveredTask(signal,data=>matches(data)&&!invitation(data).done&&!invitation(data).question,
-    data=>({couples:{...data.couples,[role]:{...data.couples[role],invitation:{...invitation(data),question}}}}));
+  const saved=await saveRecoveredTask(signal,data=>matches(data)&&!invitation(data).generationError&&!invitation(data).done&&!invitation(data).question,
+    data=>({couples:{...data.couples,[role]:{...data.couples[role],invitation:{...invitation(data),...draft}}}}));
   if(saved&&route.page==='app'&&route.appName==='情侣空间'&&togetherSpace.togetherTab==='invites'&&state.togetherRoleId===role)render();
   return saved;
 }
+// Only a confirmed sibling delivery may advance the parallel requests' shared source.
+let parallelDelivery;
 async function recoverContact({path,context,body,type},signal){
-  const {role,generation,digest,resultHash,autonomous}=context;
+  const {role,generation,digest,resultHash,autonomous,independent}=context;
   const sense=path==='/api/v1/b2/sense-contact';
   if(!generation||!digest||generation!==pageWrites.saveVersion?.generation||typeof autonomous!=='boolean'||
      !/^application\/json\b/i.test(type)||!resultHash||await taskTextHash(body)!==resultHash||signal?.aborted)return false;
@@ -160,14 +200,18 @@ async function recoverContact({path,context,body,type},signal){
   // Restore delivered text only. A reload must never start a new paid media request.
   const following=result.following??[];
   if(!Array.isArray(following)||following.length>=100||following.some(text=>typeof text!=='string'||!text.trim()||text.length>16000))return false;
-  if(!message||Object.keys(result).some(k=>!['message','following','media','sticker','heart'].includes(k)&&!(sense&&k==='handled'&&result.handled===true))||
+  const independentIdle=independent===true&&!sense;
+  const needsSense=sense||result.senseUsed===true;
+  if(independentIdle&&typeof result.senseUsed!=='boolean')return false;
+  if(!message||Object.keys(result).some(k=>!['message','following','media','sticker','heart'].includes(k)&&
+     !(independentIdle&&k==='senseUsed')&&!(sense&&k==='handled'&&result.handled===true))||
      Object.keys(message).some(k=>!['id','role','author','kind','text','createdAt'].includes(k))||
      message.role!==role||message.author!=='char'||message.kind!=='proactive'||
      typeof message.id!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(message.id)||
      typeof message.text!=='string'||!message.text.trim()||message.text.length>16000||
      !Number.isSafeInteger(message.createdAt)||message.createdAt<=0)return false;
   const allowed=data=>!linked.timedWorkApi.away&&!chatJobs.has(role)&&!barPending.has(role)&&!pending.has(role)&&
-    (autonomous||data.settings?.toggle0===true)&&data.roles.some(r=>r.id===role&&r.permissions?.[0]===true&&(!sense||r.permissions?.[14]===true));
+    (autonomous||data.settings?.toggle0===true)&&data.roles.some(r=>r.id===role&&r.permissions?.[0]===true&&(!needsSense||r.permissions?.[14]===true));
   if(!allowed(state))return false;
   const existing=state.messages.find(m=>m.id===message.id);
   if(existing){
@@ -179,16 +223,22 @@ async function recoverContact({path,context,body,type},signal){
     };
     return legacyStore.withConfirmedPage(saved=>{
       if(signal?.aborted||!delivered(state)||!delivered(saved))return false;
+      collapseHeart?.(role,message.createdAt);
       void modelClient().billResult?.(message.id,'saved');
       return true;
     });
   }
+  let sourceSequence;
   const verifySource=async stamp=>{
-    if(generation!==stamp.generation||digest!==stamp.digest)return false;
-    if(!autonomous&&!sense)return true;
+    if(generation!==stamp.generation)return false;
+    if(digest===stamp.digest)sourceSequence=stamp.sequence;
+    else if(independent!==true||parallelDelivery?.role!==role||parallelDelivery.sense===sense||
+      parallelDelivery.autonomous!==autonomous||parallelDelivery.generation!==generation||
+      parallelDelivery.source!==digest||parallelDelivery.saved!==stamp.digest||parallelDelivery.sequence!==stamp.sequence)return false;
+    if(!autonomous&&!needsSense)return true;
     const current=await coreModelRequest('/wake-v2',{method:'POST',body:{role},signal});
     return (!autonomous||current.settings?.enabled===true&&current.grants?.enabled===true)&&
-      (!sense||current.available?.sense===true);
+      (!needsSense||current.available?.sense===true);
   };
   const replies=[message,...following.map((text,index)=>({id:uuid(),role,author:'char',kind:'proactive',
     text,createdAt:message.createdAt+index+1}))];
@@ -197,8 +247,14 @@ async function recoverContact({path,context,body,type},signal){
     data=>{
       if(stickerAllowed(data.settings,result.sticker))replies.at(-1).stickerIndex=result.sticker.index;
       return {messages:[...data.messages,...replies]};
-    },undefined,verifySource))return false;
+    },undefined,verifySource,(head,ids)=>{
+      parallelDelivery=undefined;
+      if(independent===true&&Number.isSafeInteger(sourceSequence)&&head.generation===generation&&
+         head.sequence===sourceSequence+1&&ids.length===replies.length&&replies.every(m=>ids.includes(m.id)))
+        parallelDelivery={role,sense,autonomous,generation,source:digest,saved:head.digest,sequence:head.sequence};
+    }))return false;
   void modelClient().billResult?.(message.id,'saved');
+  collapseHeart?.(role,message.createdAt);
   showIncomingMessage(message);
   refreshRecoveredChat(role);
   return true;
@@ -221,5 +277,5 @@ async function recoverAccountTask(task,claim){
   return false;
 }
 
-  return {taskTextHash,applyChatQuotes,refreshRecoveredChat,recoverAccountTask};
+  return {taskTextHash,applyChatQuotes,mergeChatInsights,refreshRecoveredChat,recoverAccountTask};
 }

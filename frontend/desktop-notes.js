@@ -69,9 +69,7 @@ async function refreshPlannedDesktopNote(now){
   finally{desktopPlanBusy=false;}
 }
   function canPost(id,turnId,notes=state.desktopNotes||[]){
-    const day=localDay();
-    return accountMode&&desktopChar()?.id===id&&!notes.some(n=>n.sourceTurn===turnId)&&
-      notes.filter(n=>localDay(new Date(n.createdAt))===day).length<2;
+    return accountMode&&desktopChar()?.id===id&&!notes.some(n=>n.sourceTurn===turnId);
   }
   function makeNote(id,turnId,text){
     if(typeof text!=='string'||!text.trim()||text.length>120||!canPost(id,turnId))return;

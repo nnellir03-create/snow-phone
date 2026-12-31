@@ -85,7 +85,9 @@ export async function readMidterm(writer:MemoryWriter,role:string,message:string
   const check=db.prepare(sql+' AND (turn_id=? OR id=?) ORDER BY ordinal DESC,bubble DESC,id DESC');
   const stamp=db.prepare('SELECT total_changes() AS writes,data_version FROM pragma_data_version');
   let seen=stamp.get();
-  const dialogue=context.messages.slice(context.dialogueStart??0,-1);
+  const visible=context.messages.slice(context.dialogueStart??0,-(context.currentCount??1));
+  const sources=context.dialogueSources;
+  const dialogue=sources?visible.flatMap(m=>sources.get(m)??[]):visible;
   const select=(items:Row[],window:Row[])=>{
     let topic:Row[]|undefined;
     const scope=dialogueScope(text,items,Date.now(),input.utcOffsetMinutes,index=>{

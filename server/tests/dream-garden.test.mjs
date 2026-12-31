@@ -328,3 +328,17 @@ test('Reject overlong garden text without retry',async t=>{
   assert.deepEqual(await request(page),{});
   assert.equal(packets.length,1);
 });
+test('Independent garden, sense and idle lanes coexist but the same garden visit cannot race itself',async t=>{
+  const sent=Promise.withResolvers(),late=Promise.withResolvers();
+  const {repo,api,request,packets}=fixture(t,{draw:()=>0,afterSend:()=>{sent.resolve();return late.promise;}});
+  const gate=accountAgents(repo);
+  const visit=request(api.issue());
+  await sent.promise;
+  try{
+    assert.equal(await gate.duringContact('a',async()=>true,'idle'),true);
+    assert.equal(await gate.duringContact('a',async()=>true,'sense'),true);
+    assert.equal(await gate.duringContact('a',()=>assert.fail('duplicate garden'),'garden'),undefined);
+  }finally{late.resolve();}
+  assert.ok((await visit).id);
+  assert.equal(packets.length,1);
+});

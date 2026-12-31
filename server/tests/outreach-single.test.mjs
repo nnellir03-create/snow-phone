@@ -193,3 +193,11 @@ test('a malformed model reply cannot bill the same observation again at the next
   assert.deepEqual((await check()).json(),{handled:true});
   assert.equal(f.packets.length,2);
 });
+test('Independent receipt isolation: an idle reply records actual device access',async t=>{
+  const f=fixture(t,'idle');
+  f.options.independent=true;
+  const result=await f.run();
+  assert.deepEqual(f.reads,[{category:'sleep',mode:'latest'}]);
+  assert.equal(result.senseUsed,true);
+  assert.equal(result.message.text,f.output.text);
+});

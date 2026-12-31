@@ -1,10 +1,11 @@
 import type {MemoryWriter} from './jobs.ts';
+import {messageParts} from '../business/chat-context.ts';
 import {sourceWindow} from './source-window.ts';
 import {fallbackTopicKeys,rankMidterm} from './midterm-match.ts';
-import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {declinesLookup,memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import {sceneContextV1} from '../prompts.ts';
 
-export type Scope='moments'|'garden'|'game';
+export type Scope='moments'|'garden'|'game'|'shopping'|'book'|'invitation';
 const normalize=(s:string)=>s.normalize('NFKC').toLowerCase();
 const week=7*86400000;
 
@@ -157,4 +158,54 @@ export function projectedContext(scope:Scope,recent?:string,memory?:string){
     return compact?sceneContextV1.brief:sceneContextV1.relaxed;
   }
   return sceneContextV1.reference+'\n'+JSON.stringify({recentUserMessage:recent,characterMemory:memory});
+}
+
+export function declinesActivityLookup(rows:readonly {author:string;text:string}[],query=''){
+  const dialogue=rows.map(row=>({role:row.author==='user'?'user' as const:'assistant' as const,text:row.text}));
+  return declinesLookup({current:{text:query},history:dialogue,dialogue},['memory']);
+}
+
+// These are private activities, not public posts. Keep complete sends in chronological
+// order and project only the visible text, never row identifiers or action references.
+export function activityHistory(w:MemoryWriter,role:string,limit:number,query=''){
+  const rows=sourceWindow(w,role,{limit:Math.min(96,limit*4+4)});
+  const parts=w.db.prepare('SELECT payload FROM messages WHERE role_id=? AND id=? AND revision=?');
+  const result=[];
+  const now=Date.now();
+  // Source filtering erases confidential text. Check consent locally before
+  // projecting the allowed conversation, without restoring text to a source row.
+  const consent=rows.filter(row=>row.author==='user'&&(!row.reason||row.reason==='private')&&
+    row.createdAt>=now-week&&row.createdAt<=now).map(row=>row.reason==='private'?
+      {author:row.author,text:JSON.parse(String(parts.get(role,row.id,row.revision)?.payload)).text}:row);
+  if(declinesActivityLookup(consent,query))return;
+  if(!limit)return [];
+  let remaining=limit;
+  for(const row of rows.reverse()){
+    if(row.reason||row.createdAt<now-week||row.createdAt>now)continue;
+    const user=row.author==='user';
+    if(user)remaining--;
+    const texts=user?messageParts(JSON.parse(String(parts.get(role,row.id,row.revision)?.payload))):[row.text];
+    result.push({row,messages:texts.map(text=>({author:user?'user':'character',text}))});
+    if(!remaining)break;
+  }
+  return result.reverse();
+}
+
+export function activityProjection(recent:NonNullable<ReturnType<typeof activityHistory>>,memories:string[],budget:number){
+  const format=(start:number,items:string[])=>sceneContextV1.reference+'\n'+JSON.stringify({
+    recentConversation:recent.slice(start).flatMap(r=>r.messages),characterMemories:items
+  });
+  const fits=(start:number,items:string[])=>Buffer.byteLength(format(start,items))+12<=budget;
+  const selected:string[]=[];
+  let start=recent.length;
+  // Keep the latest exchange ahead of recall and earlier turns.
+  const prior=(end:number)=>{
+    const index=recent.slice(0,end).findLastIndex(item=>item.row.author==='user');
+    return Math.max(0,index);
+  };
+  if(start&&fits(prior(start),selected))start=prior(start);
+  for(const text of memories)if(fits(start,[...selected,text]))selected.push(text);
+  while(start&&fits(prior(start),selected))start=prior(start);
+  const visible=recent.slice(start);
+  return {content:visible.length||selected.length?format(start,selected):'',visible,selected};
 }

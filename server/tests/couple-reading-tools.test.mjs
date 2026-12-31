@@ -26,3 +26,10 @@ test('Shared space contracts select only bound resources and never accept role o
   assert.equal(contract('read_shared_discussion').output.safeParse({status:'ok',entries:[
     {question:'Our passage',answer:'The same passage',charId:'other'}]}).success,false);
 });
+
+test('the shared invitation tool accepts the character’s answer format and rejects arbitrary modes',()=>{
+  const schema=coupleReadingTools.find(tool=>tool.name==='couple_question').input;
+  const question='Could you show me the new flowers?';
+  for(const kind of ['answer','photo'])assert.deepEqual(schema.parse({question,kind}),{question,kind});
+  for(const kind of ['guess','file',''])assert.equal(schema.safeParse({question,kind}).success,false);
+});

@@ -188,6 +188,17 @@ export function notePrivacyBoundary(text:string){
   // Short refusals can refer back to an earlier turn without naming Notes again.
   return privateNote.test(text)||refused.test(text)||declinesMemoryRecording(text);
 }
+// Keep explicit privacy and writing refusals. An unrelated negative in another
+// clause, or the second character in 特别, is not a refusal to leave a note.
+export function boardPrivacyBoundary(text:string){
+  if(memoryPrivacyBoundary(text)||/只读|只讀|仅查看|只看|只查|\bread[ -]only\b/iu.test(text))return true;
+  return text.normalize('NFKC').split(/[，。！？；,.!?;\n]/u).some(part=>{
+    const clause=part.trim();
+    if(/^(?:请|請|please\s+)?(?:别|別|不要|不用|不必|不行|算了|停止|取消|拒绝|no(?: more)?|stop|never|don't|don’t|do not)(?:了|吧|啦|\s+please)?$/iu.test(clause))return true;
+    return /留言|便[签箋]|桌面|\b(?:notes?|board|desktop)\b/iu.test(clause)&&
+      (refused.test(clause.replace(/[特分区區识識][别別]/gu,''))||/禁止|拒绝|不可以|不允许|\b(?:no|cannot|can't|must not)\b/iu.test(clause));
+  });
+}
 // Foreground creation only. Preserve the original text for the model.
 const speech=(text:string)=>text.replace(/特[别別](?![写寫记記录錄存留抄])/gu,' ');
 const recordingSubject=/备忘|備忘|[笔筆][记記]|便签|便箋|[记記][录錄下]|[写寫]下|保存|存档|存檔|留痕|留底|留档|留存|本子|清单|清單|\b(?:notes?|memos?|record\w*|sav(?:e|ing)|write|writing (?:it|this|that|down)|keep|log|jot|remember|store)\b/iu;

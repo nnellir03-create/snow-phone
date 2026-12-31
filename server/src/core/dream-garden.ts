@@ -7,6 +7,7 @@ import type {ConfigRepository} from '../b2/repository.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {Transport} from '../upstream.ts';
 import {dreamGardenV3} from '../prompts.ts';
+import {activityAuthorization,activityContext} from './activity-context.ts';
 import {accountAgents,roleEvents,sendContact} from './agent-runtime.ts';
 import {AgentBudget} from './agent-resources.ts';
 import {calendar} from './daily-input.ts';
@@ -77,7 +78,7 @@ function permission(repo:ProfileRepository,role:string){
   if(!visitor||visitor.history.some(notePrivacyBoundary))return;
   const {selection,character}=visitor;
   const stamp=JSON.stringify([selection,access.revision,access.gardenRevision]);
-  return {stamp,revision:access.gardenRevision,character};
+  return {stamp,revision:access.gardenRevision,character,history:visitor.query?visitor.history:[],query:visitor.query};
 }
 
 const tool='visit_dream_garden';
@@ -113,7 +114,7 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
   const pages=new Map<string,number>();
   // Completed requests release their HTTP signal. Keep only the facts needed
   // to recheck a single page write, never the model key or the request.
-  const pending=new Map<string,{session:string;role:string;stamp:string;revision?:number;zone:string;day:string;until:number;expected:string}>();
+  const pending=new Map<string,{session:string;role:string;stamp:string;query?:string;memory?:string;revision?:number;zone:string;day:string;until:number;expected:string}>();
   function consume(id:string,session:string,role:string,value?:unknown,explain=false){
     const denied=(code:string)=>explain?fail(409,code):false;
     const entry=pending.get(id);
@@ -123,7 +124,9 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
     if(now>=entry.until||calendar(entry.zone)(now).schedule!==entry.day)return denied('garden_visit_expired');
     if(!value||canonicalDigest(value)!==entry.expected)return denied('garden_target_changed');
     const valid=entry.revision===undefined?JSON.stringify(repo.gardenAccess(role))===entry.stamp:
-      models.read().revision===entry.revision&&permission(repo,role)?.stamp===entry.stamp;
+      models.read().revision===entry.revision&&permission(repo,role)?.stamp===entry.stamp&&
+      (!entry.query||repo.gardenVisitor(role)?.query===entry.query&&
+        !!entry.memory&&activityAuthorization(repo,role)===entry.memory);
     return valid||denied('garden_permission_changed');
   }
   function consumeWrite(id:string,session:string,role:string,value:unknown){
@@ -184,15 +187,21 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
       }
       const brief=letter(plan);
       const {actions,focus,foundSeed}=brief;
-      const request=JSON.stringify({character:access.character,actions,foundSeed,focus});
-      if(Buffer.byteLength(request)>24000)return {};
+      const base=JSON.stringify({character:access.character,actions,foundSeed,focus});
+      if(Buffer.byteLength(base)>24000)return {};
       const config=models.read();
       if(!config.activeId)return {};
       const snap=models.snapshot(config.revision);
       const controller=new AbortController();
       const active=AbortSignal.any([signal,superseded,controller.signal]);
-      const current=roleEvents.eligible(active,()=>valid()&&models.read().revision===snap.revision&&
-        permission(repo,role)?.stamp===access.stamp,undefined,{zone,now:at});
+      const {request,valid:memoryCurrent}=await activityContext(repo,role,base,
+        access.history.slice().reverse().map(text=>({author:'user',text})),active,24000);
+      const query=request===base?undefined:access.query;
+      const current=roleEvents.eligible(active,()=>{
+        if(!valid()||!memoryCurrent()||models.read().revision!==snap.revision)return false;
+        const latest=permission(repo,role);
+        return latest?.stamp===access.stamp&&(!query||latest.query===query);
+      },undefined,{zone,now:at});
       const id=randomUUID();
       const meter=models.bill?.task('garden-visit',snap,{id,role,source:'idle'});
       const budget=AgentBudget.forWake(agents.limits,controller);
@@ -208,7 +217,8 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
         budget.result(receipt);
         if(session){
           while(pending.size>=128)pending.delete(pending.keys().next().value!);
-          pending.set(id,{session,role,zone,day,stamp:access.stamp,revision:snap.revision,until:at+40000,expected:expectedWrite(space.payload,receipt)});
+          pending.set(id,{session,role,zone,day,stamp:access.stamp,query,memory:query?activityAuthorization(repo,role):undefined,
+            revision:snap.revision,until:at+40000,expected:expectedWrite(space.payload,receipt)});
         }
         meter?.result('pending');
         return receipt;
@@ -220,7 +230,7 @@ export function gardenVisits(repo:ProfileRepository,models:ConfigRepository,tran
         }
         throw error;
       }finally{budget.close();}
-    })??{};
+    },'garden')??{};
   }
   return {issue,visit,consume,consumeWrite,care};
 }

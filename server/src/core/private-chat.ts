@@ -31,7 +31,7 @@ import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact}
 import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenTask,
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
 import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,scopedObject,
-  directAppPackages,discoveryReads,domain,firstReads,gardenLook,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,profilePrivacyBoundary,
+  boardPrivacyBoundary,directAppPackages,discoveryReads,domain,firstReads,gardenLook,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,profilePrivacyBoundary,
   priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,orderMandate,paymentTarget,selectPrivateTools,spendsFunds} from './tool-selection.ts';
 import {dreamSpecies,seedNames} from './couple-reading-tools.ts';
 import {dreamGardenChatV1,appSnapshotV1,appToolInstruction,capabilityListV1,capabilityPromptV1,changedAppsV1,coupleActionsV1,
@@ -73,7 +73,7 @@ function legacyAnniversary(value:unknown,field:'title'|'text'){
 // Owner mode reserves the background dispatcher for managed jobs. A manual refresh,
 // a submitted comment and a reader's question are foreground page requests.
 const appScenes=new Set(['chat-image-scene','delivery-shops','shopping-recommendation','forum-generate','forum-reply',
-  'moment-update-with-image','moment-reply','book-discussion','forum-character-post']);
+  'moment-update-with-image','moment-reply','book-discussion','forum-character-post','together-invite']);
 const identity={turnId, attemptId:turnId};
 const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'] as const;
 const timePreference=z.strictObject({
@@ -123,7 +123,7 @@ function stickerChoices(value?:string){
 }
 // Ignore retired garden fields from older providers without losing otherwise valid replies.
 const replySchema=z.strictObject({gardenCare:z.unknown().optional(),gardenAction:z.unknown().optional(),desktopNote:z.unknown().optional(),stickerIndex:z.unknown().optional(),toysInvite:z.unknown().optional(),reply:z.union([bubble,z.array(bubble).min(1).max(100)]),reaction:z.string().max(32).default(''),musicAction:z.unknown().optional(),
-  coupleQuestion:z.unknown().optional(),
+  coupleQuestion:z.unknown().optional(),coupleQuestionKind:z.unknown().optional(),
   gameInvite:z.unknown().optional(),amberAction:z.unknown().optional(),
   keepMessage:z.unknown().optional(),calendarDraft:z.unknown().optional(),media:z.unknown().optional(),insights:z.unknown().optional(),avatarAction:z.unknown().optional(),musicShare:z.unknown().optional()});
 const taskReplySchema=replySchema.pick({reply:true,reaction:true,insights:true}).extend({clarify:z.boolean().optional()});
@@ -532,10 +532,17 @@ function restrictScene(input:ChatInput,name:string,scope:string){
 }
 
 function sceneQuery(input:ChatInput,name:string,scope:string){
+  if(scope==='shopping'||name==='together-invite-generate')return '';
+  // Generated instructions, book quotations and photo placeholders are not user search requests.
+  if(scope==='book'&&input.current.text==='Write one brief reading annotation about the supplied passage.'||
+    scope==='invitation'&&input.current.text==='The user shared a photo.')return '';
+  if(scope==='book'||scope==='invitation')return input.current.text;
   if(scope==='garden')return ''; // The scene binding reads both species names from the original record.
   const text=input.current.text;
   // Automatic publication has no public topic. Never search with its generation instruction.
-  if(scope==='moments'&&name!=='moment-reply'&&/^write a new post for moments[.!]?$/i.test(text.trim()))return '';
+  if(scope==='moments'&&name!=='moment-reply'&&(
+    /^write a new post for moments[.!]?$/i.test(text.trim())||
+    text.trim()==='Write a text-only post for Moments. Leave imageDescription empty.'))return '';
   if(name==='moment-reply'&&!topical(text)&&!memoryPrivacyBoundary(text))
     return (input.app?.post||text).slice(0,500);
   return text.slice(0,500);
@@ -578,7 +585,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     if(accountRepo&&(name==='desktop-note-plan'||name==='together-invite-generate'||name==='habit-wake-up')){
       const proof=body.timed;
       if(!proof||!accountActive?.(req)||billRole(req)!==proof.role||body.stream||body.memory||body.personal||
-        body.daily||body.sceneRef||body.chatSource||body.toolConnectionId)return fail(403,'timed_event_invalid');
+        body.daily||body.sceneRef&&(name!=='together-invite-generate'||body.sceneRef.role!==proof.role)||body.chatSource||body.toolConnectionId)return fail(403,'timed_event_invalid');
       const event=roleEvents.timed(accountRepo,name,proof,body.input.app);
       if(!event)return fail(403,'timed_event_invalid');
       // A page timer yields to a private turn and cannot preempt another contact.
@@ -598,7 +605,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const entered=performance.now(),now=Date.now();
     const connection=body.toolConnectionId;
     const isChat=name==='private-chat';
-    if(!isChat&&(body.chatImages||body.board))return fail(400,'invalid_request');
+    const invitationPhoto=name==='together-invite'&&body.input.app?.invitationKind==='photo'&&
+      body.chatImages?.length===1&&body.chatImages[0].kind==='photo';
+    if(!isChat&&(body.board||body.chatImages&&!invitationPhoto))return fail(400,'invalid_request');
     const daily=name==='character-schedule'||name==='character-diary';
     const proof=body.daily;
     if(proof&&(!daily||name!=='character-'+proof.kind||proof.day!==body.input.app?.day||
@@ -631,7 +640,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const outputBudget=tokens??scene.defaultOutput??4096;
     const moments=['moment-reply','moment-update','moment-update-with-image'].includes(name);
     const gardenNote=name==='garden-note';
-    const contextWindow=isChat||moments||gardenNote?snapshot.parameters.contextWindow:null;
+    const activity=name==='book-discussion'?'book':name==='shopping-recommendation'?'shopping':
+      name==='together-invite'||name==='together-invite-generate'?'invitation':undefined;
+    const contextWindow=isChat||moments||gardenNote||activity&&body.sceneRef?snapshot.parameters.contextWindow:null;
     const byTurns=isChat&&!body.personal?.amber?.eventId;
     // Only ordinary account chat selects history by turns alone. Local chat and bar events keep their window.
     const accountTurns=byTurns&&!!accountRepo;
@@ -751,14 +762,20 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       body.input.history=bar?.history?.slice(-100)??[];
     }
     const barText=bar?.event==='say';
-    const sceneScope=moments?'moments':gardenNote?'garden':barSession&&bar?'game':undefined;
+    const sceneScope=moments?'moments':gardenNote?'garden':barSession&&bar?'game':activity;
     if(body.sceneRef&&(!sceneScope||!memory?.bindScene||body.memory||connection||strict||
       accountActive&&!accountActive(req)||sceneScope==='game'&&body.sceneRef.role!==amberRef?.role||
       billRole(req)&&billRole(req)!==body.sceneRef.role))
       return fail(403,'memory_forbidden');
-    if(sceneScope)restrictScene(body.input,name,sceneScope);
+    if(activity){
+      delete body.input.memories;
+      if(memory?.bindScene&&activity!=='book'){
+        body.input.history=[];
+        if(activity==='shopping'&&body.input.app)body.input.app.conversation='[]';
+      }
+    }else if(sceneScope)restrictScene(body.input,name,sceneScope);
     const sceneRead=body.sceneRef&&sceneScope?memory!.bindScene!(owner,body.sceneRef,sceneScope,sceneQuery(body.input,name,sceneScope),body.input):undefined;
-    if(sceneRead)Object.assign(body.input,sceneRead.books);
+    if(sceneRead&&!activity)Object.assign(body.input,sceneRead.books);
     if(barSession)body.context.history=Math.min(6,body.context.history??6);
     let sceneContext:object|undefined=sceneScope?{scope:sceneScope,reason:'unbound',recent:0,memories:0}:undefined;
     const contextEligible=!amberEvent&&regularChat&&!strict&&!draftOnly;
@@ -948,11 +965,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const barCost=bar?estimateText(amberData)+(eventLabel?estimateText(eventLabel):0):0;
     const ruleCost=extraRules?estimateText(extraRules):0;
     const build=(input:typeof body.input)=>{
-      const value=builder.build(name,scene,input,{mcp,memoryReserve,chat:modelHistory,input:inputLimit-extra-barCost-ruleCost,settings:body.context});
+      const value=builder.build(name,scene,input,{mcp,memoryReserve,chat:modelHistory,input:inputLimit-extra-barCost-ruleCost,settings:activity&&body.sceneRef?{...body.context,history:scene.history}:body.context});
       if(bar){
         const current=value.messages.at(-1)!;
         if(eventLabel)current.content=eventLabel+current.content;
-        value.messages.splice(-1,0,{role:'user',content:amberData});
+        value.messages.splice(-value.currentCount,0,{role:'user',content:amberData});
         value.tokens.app+=barCost;
       }
       const system=value.messages.find(m=>m.role==='system');
@@ -1180,11 +1197,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const musicCrowdsContext=byTurns&&built.musicIncluded&&added>0&&
           built.tokens.system+built.tokens.current+built.tokens.app+built.framingEstimate+added>24000;
         if(musicCrowdsContext||added>availableRoom(built)){built=baseline;detail.estimatedInput=built.tokens;}
-        built.messages.splice(built.messages.length-1,0,...selected.map(content=>({role:'user' as const,content})));
+        built.messages.splice(-built.currentCount,0,...selected.map(content=>({role:'user' as const,content})));
         built.tokens.app+=added;
       }
       if(sceneContent){
-        built.messages.splice(built.messages.length-1,0,{role:'user',content:sceneContent});
+        built.messages.splice(-built.currentCount,0,{role:'user',content:sceneContent});
         built.tokens.memory+=estimateText(sceneContent);
       }
       if(trace)preparationMs.context=elapsed();
@@ -1226,13 +1243,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             grants.add(()=>{if(!turn.current())return fail(403,'app_tool_permission_denied');});
             system.content+=rules;
             built.tokens.system+=cost;
-            built.messages.splice(-1,0,{role:'user',content});
+            built.messages.splice(-built.currentCount,0,{role:'user',content});
             built.tokens.app+=size;
           }
         }
       }
-      const board=!!(body.board&&origin&&chatContext&&regularChat&&!restricted&&!repeat&&!draftOnly&&!privateWakeText(body.input.current.text)&&
-        !policyInput.history.some(m=>m.role==='user'&&privateWakeText(m.text)));
+      const board=!!(body.board&&origin&&chatContext&&regularChat&&!restricted&&!repeat&&!draftOnly&&!boardPrivacyBoundary(body.input.current.text)&&
+        !policyInput.history.some(m=>m.role==='user'&&boardPrivacyBoundary(m.text)));
       const guidance=(work?.recovery&&origin&&singlePass?agentRecoveryV1(work.recovery):'')+(board?desktopChatNoteV1:'')+(body.chatImages?chatPicturesV1+[...(avatar?['profile avatar']:[]),...body.chatImages.map(i=>i.kind)].join(', ')+'.':'');
       if(guidance){
         const system=built.messages.find(m=>m.role==='system')!;
@@ -1401,7 +1418,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(!system||cost+rules>memoryRoom(built))return false;
           system.content+=instruction;
           built.tokens.system+=rules;
-          built.messages.splice(-1,0,{role:'user',content});
+          built.messages.splice(-built.currentCount,0,{role:'user',content});
           built.tokens.app+=cost;
           if(features)for(const image of features.images)image.messageIndex++;
           return true;
@@ -1531,11 +1548,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             if(call.name===recallName){
               if(!canRecall||calls.length!==1)return fail(403,'memory_forbidden');
               // Reuse F1 selection against the actual prompt without injecting it twice.
-              const copy=structuredClone(built),offset=copy.messages.length-1;
+              const copy=structuredClone(built),offset=copy.messages.length-copy.currentCount;
               evidenceCheck=await recall.service.recall(owner,reference,body.turnId,body.attemptId,
                 body.input.current.text,copy,toolTurn!.signal);
               validateMemory();
-              const items=[...new Set(copy.messages.slice(offset,-1).map(message=>message.content))];
+              const items=[...new Set(copy.messages.slice(offset,-copy.currentCount).map(message=>message.content))];
               const value={status:items.length?'found':'unavailable',items};
               return [receipt(call,value)];
             }
@@ -1674,7 +1691,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             ...(lastVisible&&game&&{gameInvite:trailInvitation.safeParse(parsed.gameInvite).data}),
             ...(lastVisible&&mayOfferToys&&parsed.toysInvite===true&&!song&&toyOffer()&&{toysInvite:true}),
             ...(firstVisible&&!switchedMusic&&song&&listening?.includes(song.kind)&&musicAllowed()&&{musicAction:song}),
-            ...(options?.question&&question&&{coupleQuestion:question}),
+            ...(options?.question&&question&&{coupleQuestion:question,
+              ...(parsed.coupleQuestionKind==='photo'&&{coupleQuestionKind:'photo'})}),
             ...(options?.keep&&parsed.keepMessage===true&&{keepMessage:true}),
             ...(options?.calendar&&{calendarDraft:calendarDraft.safeParse(parsed.calendarDraft).data}),
             insights:insights.data,avatarAction:approvedAvatar,media:approvedMedia,

@@ -103,7 +103,7 @@ globalThis.sceneFixtures={
     const char=state.roles.find(item=>item.id==='alpha');
     const invitation={day:localDay(),kind:'answer',options:[],correctIndex:0};
     state.togetherRoleId=char.id;
-    (state.couples??={})[char.id]={invitation};
+    (state.couples??={})[char.id]={acceptedAt:Date.now()-60000,invitation};
     await finishTogetherInvitation(char,invitation,{text:'合成邀请回答'});
     return state.messages.findLast(item=>item.kind==='togetherInvite')?.text;
   },

@@ -66,7 +66,7 @@ async function commitAccountContact(char,{message,note,care,daily,following=[],m
     fields.notes=[note,...rows];
   }
   await commitAppToolFields(fields,guard);
-  return source?.charMedia?source:undefined;
+  return {replies,source:source?.charMedia?source:undefined};
 }
 async function checkAccountContact({scheduled=false,since=0,tasks}={}){
   // Activation checks need a visible page. Scheduled activity survives a tab switch.
@@ -97,16 +97,17 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
         void flushHabitWakeup(now,since);
         continue;
       }
-      const latestTimedText=()=>state.messages.findLast(m=>m.role===char.id&&(m.author==='user'||m.author==='char')&&
+      const delivered=new Set();
+      const latestTimedText=()=>state.messages.findLast(m=>!delivered.has(m)&&m.role===char.id&&(m.author==='user'||m.author==='char')&&
         !m.revoked&&typeof m.text==='string'&&m.text&&Number.isSafeInteger(m.createdAt));
       const last=latestTimedText();
       const hadSense=char.permissions?.[14]===true&&(!tasks||due('sense')),hadTime=state.settings.behavior2===true;
       const allowed=()=>!signal.aborted&&!chatJobs.has(char.id)&&!barPending.has(char.id)&&enabled()&&char.permissions?.[0]===true&&
-        (!hadSense||char.permissions?.[14]===true)&&(!hadTime||state.settings.behavior2===true)&&
+        (!hadTime||state.settings.behavior2===true)&&
         state.roles.includes(char)&&latestTimedText()===last;
       const id=char.id,permissions=char.permissions;
       const generation=pageWrites.saveVersion?.generation;
-      const actionProfile=()=>JSON.stringify([state.user,char.name,char.nickname,char.gender,char.personality,char.bs,char.relation,char.prompt,char.permissions]);
+      const actionProfile=(grants=char.permissions)=>JSON.stringify([state.user,char.name,char.nickname,char.gender,char.personality,char.bs,char.relation,char.prompt,grants]);
       const profile=actionProfile();
       let dailySource=char.chatDaily;
       const mcp=modelClient().accountTools,proactiveActions=mcp&&state.settings.behavior4===true;
@@ -118,11 +119,16 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
       // Snapshot the role's local conversation before either trigger. A reply may
       // arrive after the server's own validation but before the page saves it.
       const contactState=()=>JSON.stringify([replyContext.delivery(),replyContext.stickerCatalog(false),state.settings.interval,state.settings.language,state.settings.behavior2===true,
-        state.messages.filter(m=>m.role===id&&(m.author==='user'||m.author==='char')).slice(-12)
+        state.messages.filter(m=>!delivered.has(m)&&m.role===id&&(m.author==='user'||m.author==='char')).slice(-12)
           .map(m=>[m.id,m.author,m.createdAt,m.revoked,m.text])]);
       const before=contactState();
-      const current=()=>allowed()&&navigator.onLine&&char.id===id&&char.permissions===permissions&&
-        pageWrites.saveVersion?.generation===generation&&profile===actionProfile()&&contactState()===before;
+      // An idle reply can still depend on a device read. Accept a single revoked
+      // sense grant only when the server confirms that no reading was used.
+      const currentFor=(sense,result)=>()=>allowed()&&navigator.onLine&&char.id===id&&
+        (char.permissions===permissions&&profile===actionProfile()||
+         tasks&&!sense&&hadSense&&result.senseUsed===false&&char.permissions?.[14]===false&&
+         profile===actionProfile({...char.permissions,14:true}))&&
+        pageWrites.saveVersion?.generation===generation&&contactState()===before;
       const catalog=replyContext.stickerCatalog(false);
       const format={...replyContext.delivery(),...(catalog&&{stickers:JSON.parse(catalog)})};
       const body={role:id,format,zone:Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -130,50 +136,68 @@ async function checkAccountContact({scheduled=false,since=0,tasks}={}){
       const requestSignal=()=>AbortSignal.any([signal,AbortSignal.timeout(45000)]);
       try{
         habitsApi.contactJobRole=id;
-        const event=hadSense?await senseContact(body,requestSignal(),since):undefined;
-        if(!current())continue;
-        if(event?.handled){
-          if(char.permissions?.[14]!==true)continue;
-          acceptHeart?.(id,event.heart,tasks?.some(task=>task.role===id&&task.autonomous));
-          if(!event.message)continue;
-        }else if(tasks?!due('idle'):!last||now-last.createdAt<Math.max(1,Number(state.settings.interval)||60)*60000)continue;
-        const result=event?.handled?event:await coreModelRequest('/account-wake',{method:'POST',
-          body:since?{...body,openedAt:window.snowAccount.openedAt??since}:body,signal:requestSignal()});
-        if(!event?.handled&&current())acceptHeart?.(id,result.heart,tasks?.some(task=>task.role===id&&task.autonomous));
-        if(!result.message)continue;
-        if(result.voiceCall===true)result.message.voiceCall=true;
-        // An inline daily write may replace only its own daily source.
-        const wake={sense:event?.handled===true,autonomous:!!tasks?.some(task=>task.role===id&&task.autonomous)};
-        let source;
-        try{source=await commitAccountContact(char,result,current,canAct,signal,()=>{dailySource=char.chatDaily;},wake);}
-        catch(error){void modelClient().billResult?.(result.message.id,'save_failed',error);throw error;}
-        globalThis.snowAccount?.confirmTurn?.(result.message.id);
-        void modelClient().billResult?.(result.message.id,'saved');
-        collapseHeart?.(id);
-        showIncomingMessage(result.message);
-        if(source&&enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)){
-          const permitted=()=>enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)&&
-            !source.revoked&&(!event?.handled||char.permissions?.[14]===true);
-          void completeCharMedia(source,char,AbortSignal.any([signal,AbortSignal.timeout(90000)]),permitted).then(()=>{
-            if(!permitted()||session.aborted)return;
-            if(source.charMedia?.kind==='voice'&&document.querySelector('#chatForm'))refreshRecoveredChat(id);
-            else if(!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();
-          }).catch(()=>{ /* Text was committed. Never replay a media request. */ });
+        const idle=tasks?due('idle'):last&&now-last.createdAt>=Math.max(1,Number(state.settings.interval)||60)*60000;
+        const requests=[];
+        // A legacy activation has no server-confirmed due list. Let it probe
+        // for observations before attempting a clock slot inferred on the page.
+        const observation=hadSense&&senseContact(tasks?{...body,independent:true}:body,requestSignal(),since);
+        if(observation)requests.push(observation.then(result=>({sense:true,result})));
+        if(idle&&(tasks||!observation||!(await observation.catch(()=>undefined))?.handled))requests.push(coreModelRequest('/account-wake',{method:'POST',
+          body:{...body,...tasks&&hadSense&&{independent:true},...since&&{openedAt:window.snowAccount.openedAt??since}},signal:requestSignal()}).then(result=>({sense:false,result})));
+        // Start both reads together. Serialize only the page writes, in arrival
+        // order, so a slow or failed request cannot block the other reply.
+        const pending=new Map(requests.map((request,key)=>[key,request.then(
+          value=>({key,...value}),()=>({key}))]));
+        while(pending.size){
+          const {key,result,sense}=await Promise.race(pending.values());
+          pending.delete(key);
+          if(!result)continue;
+          const current=currentFor(sense,result);
+          if(!current()||sense&&(!result.handled||char.permissions?.[14]!==true)){
+            if(result.message?.id){
+              globalThis.snowAccount?.confirmTurn?.(result.message.id);
+              void modelClient().billResult?.(result.message.id,'discarded');
+            }
+            continue;
+          }
+          acceptHeart?.(id,result.heart,tasks?.some(task=>task.role===id&&task.autonomous));
+          if(!result.message)continue;
+          if(result.voiceCall===true)result.message.voiceCall=true;
+          // An inline daily write may replace only its own daily source.
+          const wake={sense:sense||result.senseUsed===true,autonomous:!!tasks?.some(task=>task.role===id&&task.autonomous)};
+          let committed;
+          try{committed=await commitAccountContact(char,result,current,canAct,signal,()=>{dailySource=char.chatDaily;},wake);}
+          catch(error){void modelClient().billResult?.(result.message.id,'save_failed',error);continue;}
+          const {source,replies}=committed;
+          for(const reply of replies)delivered.add(reply);
+          globalThis.snowAccount?.confirmTurn?.(result.message.id);
+          void modelClient().billResult?.(result.message.id,'saved');
+          collapseHeart?.(id,result.message.createdAt);
+          showIncomingMessage(result.message);
+          if(source&&enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)){
+            const permitted=()=>enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)&&
+              !source.revoked&&(!wake.sense||char.permissions?.[14]===true);
+            void completeCharMedia(source,char,AbortSignal.any([signal,AbortSignal.timeout(90000)]),permitted).then(()=>{
+              if(!permitted()||session.aborted)return;
+              if(source.charMedia?.kind==='voice'&&document.querySelector('#chatForm'))refreshRecoveredChat(id);
+              else if(!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();
+            }).catch(()=>{ /* Text was committed. Never replay a media request. */ });
+          }
+          if(result.daily&&!Object.hasOwn(result.daily,'text')){
+            const check=()=>{
+              if(signal.aborted||!enabled()||char.permissions?.[0]!==true||
+                 !state.messages.includes(result.message)||result.message.revoked||wake.sense&&char.permissions?.[14]!==true||
+                 (toolBindingApi.appToolBinding?.roleRef===id&&!(appToolGranted.get('character.schedule.read')>Date.now())))
+                throw Error('tool_permission_denied');
+            };
+            check.source={role:id,permissions:wake.sense?[0,14]:[0]};
+            void requestCharacterDaily(char,result.daily.kind,result.daily.day,'mcp',check,signal);
+          }
+          if(!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();
+          if(result.voiceCall===true&&!signal.aborted&&!document.hidden&&mayOfferAgentCall(id)&&
+             enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)&&state.messages.includes(result.message))
+            showAgentVoiceCall(id,result.message.id);
         }
-        if(result.daily&&!Object.hasOwn(result.daily,'text')){
-          const check=()=>{
-            if(signal.aborted||!enabled()||char.permissions?.[0]!==true||
-               !state.messages.includes(result.message)||result.message.revoked||hadSense&&char.permissions?.[14]!==true||
-               (toolBindingApi.appToolBinding?.roleRef===id&&!(appToolGranted.get('character.schedule.read')>Date.now())))
-              throw Error('tool_permission_denied');
-          };
-          check.source={role:id,permissions:hadSense?[0,14]:[0]};
-          void requestCharacterDaily(char,result.daily.kind,result.daily.day,'mcp',check,signal);
-        }
-        if(!document.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))render();
-        if(result.voiceCall===true&&!signal.aborted&&!document.hidden&&mayOfferAgentCall(id)&&
-           enabled()&&char.permissions?.[0]===true&&state.roles.includes(char)&&state.messages.includes(result.message))
-          showAgentVoiceCall(id,result.message.id);
       }catch{/* Another role can still have a valid pending trigger. */}
       finally{habitsApi.contactJobRole=undefined;}
     }

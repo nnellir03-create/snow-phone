@@ -38,14 +38,17 @@ async function phone(t,behavior4=true){
   return {page,q,enter,image,packets,repo:authority.repo,failures};
 }
 
-test('the desktop character can leave two contextual notes in three turns without extra requests',async t=>{
+test('the desktop character can leave one distinct contextual note per turn without extra requests',async t=>{
   const {page,q,enter,packets,repo,failures}=await phone(t);
   await enter();
   for(let n=1;n<=3;n++){
     await q('#chatForm textarea[name=message]').fill('Rehearsal '+n);
     await q('#chatForm .chat-send').click();
     await q('#thread').getByText('Received '+n,{exact:true}).waitFor();
-    assert.equal(repo.life.read().collections['desktop-note']?.length??0,Math.min(2,n));
+    const notes=repo.life.read().collections['desktop-note'];
+    assert.equal(notes.length,n);
+    assert.equal(new Set(notes.map(row=>row.payload.sourceTurn)).size,n);
+    assert.deepEqual(notes.map(row=>row.payload.text),Array.from({length:n},(_,i)=>'About rehearsal '+(n-i)));
     if(n===2){await page.reload({waitUntil:'networkidle'});await enter();}
   }
   assert.equal(packets.length,3);
@@ -119,6 +122,27 @@ test('the account board displays the daily count without a manual generation but
   await page.evaluate(()=>globalThis.fixture.go('desktopBoard'));
   await q('.desktop-board').waitFor();
   assert.equal(await q('[data-action=desktopNote]').count(),0);
-  assert.match(await q('.desktop-board').innerText(),/0 \/ 2/);
+  assert.match(await q('.desktop-board').innerText(),/(?:今日留言|Notes today) 0(?!\s*\/)/);
   assert.equal(packets.length,0);
+});
+
+test('ordinary descriptions and unrelated refusals do not silence current or later desktop notes',async t=>{
+  const {q,enter,repo,failures}=await phone(t);
+  await enter();
+  for(const [index,text] of ["I don't need coffee.",'今天特别开心！','Rehearsal went really well.'].entries()){
+    await q('#chatForm textarea[name=message]').fill(text);
+    await q('#chatForm .chat-send').click();
+    await q('#thread').getByText('Received '+(index+1),{exact:true}).waitFor();
+  }
+  assert.deepEqual(repo.life.read().collections['desktop-note'].map(r=>r.payload.text),['About rehearsal 3','About rehearsal 2','About rehearsal 1']);
+  assert.deepEqual(failures,[]);
+});
+
+test('the desktop board preserves privacy, read-only and direct refusals',async()=>{
+  const {boardPrivacyBoundary}=await import('../dist/core/tool-selection.js');
+  for(const text of ['特别开心，想给你留言。',"I don't need coffee.",'别忘了音乐会。'])
+    assert.equal(boardPrivacyBoundary(text),false,text);
+  for(const text of ['别再留言了。','不要给我留言。','不要记录','只读','这是隐私。','不要。','算了。',
+    'Please do not leave a note.','Do not record this.','Keep this private.','Read only.',"Don't.",'No.'])
+    assert.equal(boardPrivacyBoundary(text),true,text);
 });

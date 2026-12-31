@@ -150,12 +150,12 @@ function desktopBoard(){
   const published=count>0;
   const planned=!published&&plan?.day===day;
   const pending=planned&&plan.text&&plan.minute<=now.getHours()*60+now.getMinutes();
-  const label=published?(accountMode?gardenText('今日留言 ','Notes today ')+count+' / 2':gardenText('今日已留言','Posted today')):pending?(accountMode?gardenText('留言待发布','Note pending'):gardenText('确认发布','Publish note')):
+  const label=published?(accountMode?gardenText('今日留言 ','Notes today ')+count:gardenText('今日已留言','Posted today')):pending?(accountMode?gardenText('留言待发布','Note pending'):gardenText('确认发布','Publish note')):
     planned&&!plan.text?gardenText('留言生成结果未确认','Note generation unconfirmed'):
     planned?gardenText('计划发布于 ','Scheduled for ')+peekClock(new Date(now.setHours(0,plan.minute))):gardenText('今日还没有留言','No notes today');
   return heading('留言板')+'<div class="desktop-board"><section class="glass card"><div class="row hero">'+avatar(char)+
     '<strong>'+esc(char?name(char):'暂无角色')+'</strong></div>'+
-    (accountMode||!planned?'<span>'+esc(accountMode&&!published&&!planned?gardenText('今日留言 0 / 2','Notes today 0 / 2'):label)+'</span>':
+    (accountMode||!planned?'<span>'+esc(accountMode&&!published&&!planned?gardenText('今日留言 0','Notes today 0'):label)+'</span>':
       '<button type="button" class="primary" data-action="desktopNote" '+(!char||published||planned&&!pending?'disabled':'')+'>'+label+'</button>')+(pending?'<p data-keep-language>'+esc(plan.text)+'</p>':'')+'<p role="status">'+esc(desktopBoardStatus)+'</p></section>'+
     (notes.map(note=>'<article class="glass card"><small>'+esc(note.author)+' · '+esc(shopDate(note.createdAt))+'</small><p>'+esc(note.text)+'</p></article>').join('')||
       '<p class="muted">还没有留言。</p>')+'</div>';

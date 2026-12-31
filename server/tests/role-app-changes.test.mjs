@@ -23,6 +23,7 @@ async function finish(observed,reference,binding,save,window,attemptId){
   const chatResults=new Map(),toolBindingApi={appToolBinding:reference};
   const noop=()=>{};
   const services={
+    mergeChatInsights:appFactory('task-recovery')({}).mergeChatInsights,
     legacyStore:{},state,route:{page:'home'},pending:new Set(),chatJobs:new Map(),chatResults,
     messages:()=>state.messages,eligibleChatContext:()=>true,accountMode:true,dailyChange,toolBindingApi,
     hasForegroundTools:()=>false,avatarChangeEnabled:()=>false,chatReplyLanguages:new Map(),memoryPreview:{},

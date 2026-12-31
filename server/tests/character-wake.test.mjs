@@ -1783,3 +1783,37 @@ test('PRIVATE star trail recovery, private default, role and page isolation',asy
  assert.equal(a.repo.db.prepare('SELECT count(*) AS n FROM role_game_matches').get().n,0);
  assert.throws(()=>a.repo.gameTransaction('a',()=>true));
 });
+
+test('offline board accepts a fresh conversation after a private note and fits long history without replay',async t=>{
+  const a=await setup(t,{modelContext:4096});
+  const db=a.repo.enableManaged();
+  a.worker.host.managed={owner:true,grant:()=>'enabled',read:()=>undefined,ticket:(role,kind,token)=>({
+    preflight(){},current:()=>true,wrap:fn=>fn,
+    reserve:bytes=>db.prepare("INSERT INTO managed_calls VALUES(?,?,?,?,?,1,1,0,0,'settled',NULL,NULL,?,256)")
+      .run(token,kind,role,a.clock.ms,day,bytes)
+  })};
+  a.clock.grant=undefined;
+  a.repo.life.fromPage(randomUUID(),[{domain:'desktop-note',id:'earlier',role:'a',action:'save',expectedRevision:0,
+    payload:{roleId:'a',author:'A',text:'Before rehearsal',createdAt:now-1}}]);
+  for(let i=0;i<7;i++)a.user('a','琴'.repeat(950));
+  const parts=['A long day.\nFinally home.','Rehearsal finished!'];
+  a.repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:randomUUID(),
+    profile:{role:'a',author:'user',text:parts.join('\n'),bubbleParts:parts,createdAt:a.clock.ms}}]});
+  a.clock.raw={choices:[{message:{content:'Congratulations on your concert!'}}]};
+  await a.tick(minute);
+  await a.tick(minute);
+  assert.equal(a.seen.length,1);
+  assert.match(a.seen[0].messages.at(-1).content,/Rehearsal finished!/);
+  assert.deepEqual(JSON.parse(a.seen[0].messages.at(-1).content).history.slice(-2),parts.map(text=>({author:'user',text})));
+  assert.deepEqual(a.repo.life.read().collections['desktop-note'].map(r=>r.payload.text),['Congratulations on your concert!','Before rehearsal']);
+});
+
+test('managed idle sends distinct bubbles without splitting a multiline bubble',async t=>{
+  const a=await setup(t);
+  const parts=['First\nline','Second'];
+  a.repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:randomUUID(),
+    profile:{role:'a',author:'user',text:parts.join('\n'),bubbleParts:parts,createdAt:a.clock.ms}}]});
+  await a.tick(minute);
+  assert.equal(a.seen.length,1);
+  assert.deepEqual(JSON.parse(a.seen[0].messages.at(-1).content).history.slice(-2),parts.map(text=>({author:'user',text})));
+});

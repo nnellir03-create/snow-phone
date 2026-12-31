@@ -5,14 +5,14 @@ import {z} from 'zod';
 import {fail,parse,type textInput} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
 import {abortable} from '../upstream.ts';
-import {barText,sceneMatch,recentForScene,projectedContext,sceneBooks,type Scope} from './scene-context.ts';
+import {activityHistory,activityProjection,barText,declinesActivityLookup,sceneMatch,recentForScene,projectedContext,sceneBooks,type Scope} from './scene-context.ts';
 import {validOriginals} from './source-window.ts';
 import {localMemoryOnly,memoryPrivacyBoundary} from '../core/tool-selection.ts';
 import {fallbackTopicKeys,hasActionQuestion,questionEvidence,recalledPhrase} from './midterm-match.ts';
 import {ContextBuilder} from '../context.ts';
 import type {LocalMemoryRef} from '../business/chat-context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
-import {roleProfileFields} from '../core/wake-context.ts';
+import {characterCard,roleProfileFields} from '../core/wake-context.ts';
 import {rankSpace,spaceDefaults,spaceQuery,spaceSemantic,spaceThreshold} from './space-search.ts';
 import {reviewGraph} from './space-graph.ts';
 import {MemoryWriter,MemoryScheduler,spaceSettings,settings,domains} from './jobs.ts';
@@ -334,9 +334,7 @@ export class MemoryService{
     if(!source||!this.writer.source(role,ref.message)||input.current.id!==turn)return fail(403,'memory_source_invalid');
     const row=db.prepare("SELECT payload FROM profiles WHERE kind='char' AND id=?").get(role);
     const profile=JSON.parse(String(row?.payload));
-    const projection={name:profile.name||profile.nickname||'Char',nickname:profile.nickname,gender:profile.gender,
-      personality:profile.personality,identity:profile.identity,behavior:profile.behavior,chatPrompt:profile.chatPrompt,background:profile.bs,relation:profile.relation,prompt:profile.prompt,
-      foodLikes:profile.foodLikes,foodDislikes:profile.foodDislikes,foodReview:profile.foodReview};
+    const projection=characterCard(profile);
     const projected=roleProfileFields(projection,18000);
     for(const [field,value] of Object.entries(projection)){
       if(input.persona?.[field]!==undefined&&input.persona[field]!==value)return fail(403,'memory_profile_mismatch');
@@ -382,6 +380,17 @@ export class MemoryService{
     const profile=()=>w.db.prepare("SELECT revision,payload FROM profiles WHERE kind='char' AND id=?").get(role);
     const row=profile(),char=JSON.parse(String(row?.payload??'{}'));
     if(!row||input.persona?.name!==(char.name||char.nickname||'Char'))return fail(403,'memory_profile_mismatch');
+    // Only use posts fetched from the bound role. Client fields were stripped
+    // before binding, and must not be able to introduce a private post here.
+    const ownPosts=()=>w.db.prepare(`SELECT json_extract(payload,'$.text') AS text FROM moments
+      WHERE deleted=0 AND role_id=? AND json_extract(payload,'$.visibility')='public'
+      AND json_type(payload,'$.text')='text' AND length(json_extract(payload,'$.text')) BETWEEN 1 AND 1000
+      ORDER BY ordinal DESC,id DESC LIMIT 2`).all(role).map(row=>String(row.text));
+    const posts=scope==='moments'&&!query?ownPosts():[];
+    if(posts.length){
+      input.app={...input.app,recentPublicPosts:JSON.stringify(posts)};
+      query=posts[0]!;
+    }
     let alias='';
     if(scope==='garden'){
       try{
@@ -392,19 +401,22 @@ export class MemoryService{
     }
     if(scope==='game')query=barText(query);
     const bookQuery=[query,alias,scope==='moments'?input.app?.post:''].filter(Boolean).join(' ');
-    const books=sceneBooks(w,role,scope,bookQuery);
+    const activity=scope==='book'||scope==='invitation'||scope==='shopping';
+    if(activity)input.persona={...input.persona,...roleProfileFields(characterCard(char),18000)};
+    const books=activity?{}:sceneBooks(w,role,scope,bookQuery);
     const stamp=w.db.prepare('SELECT total_changes() AS changes,data_version FROM pragma_data_version');
     let previous=stamp.get();
     const verify=()=>{
       if(this.current(owner,ref)!==role)return fail(409,'memory_stale');
       const current=stamp.get();
       if(isDeepStrictEqual(current,previous))return;
-      if(profile()?.revision!==row.revision||!isDeepStrictEqual(books,sceneBooks(w,role,scope,bookQuery)))
+      if(profile()?.revision!==row.revision||posts.length&&!isDeepStrictEqual(posts,ownPosts())||
+        !activity&&!isDeepStrictEqual(books,sceneBooks(w,role,scope,bookQuery)))
         return fail(409,'memory_stale');
       previous=current;
     };
     const {value,read}=w.permissions(role);
-    const budget=read&&value.retrieve?Math.min(value.budget,scope==='moments'?180:900):0;
+    const budget=read&&value.retrieve?Math.min(value.budget,scope==='moments'?180:activity?8000:900):0;
     const readContext=async(signal:AbortSignal,history:number,room:number)=>{
       const active=()=>{
         signal.throwIfAborted();
@@ -413,6 +425,50 @@ export class MemoryService{
       };
       const empty=(reason:string)=>({content:'',reason,recent:0,memories:0,verify});
       if(!budget||!active())return empty('disabled');
+      if(activity){
+        if(memoryPrivacyBoundary(query))return empty('disabled');
+        const recent=activityHistory(w,role,history,query);
+        if(!recent)return empty('disabled');
+        const consentVersion=stamp.get();
+        const latest=recent.findLast(item=>item.row.author==='user')?.row.text;
+        const topic=topical(query)?query:latest;
+        let verifyMemory:(()=>void)|undefined;
+        let hits:Bucket[]=[],failure:string|undefined;
+        if(topic&&topical(topic)){
+          if(w.account){
+            hits=await this.searchSpace(role,topic,()=>{
+              if(!active())return fail(409,'memory_stale');
+            },'automatic',undefined,undefined,{signal,localOnly:true,trace:trace=>{verifyMemory=trace.verify}});
+          }else{
+            const weights=value.hybrid??standardWeights;
+            if(!weights.enabled||weights.lexical){
+              const search=await this.lookup(role,randomUUID(),topic,signal,active,true);
+              failure=search.failure;
+              verifyMemory=()=>{if(!search.current())return fail(409,'memory_stale')};
+              if(sharedSpace(w,role)){
+                const entries=this.modelRows(role,materialRows(materials(w,role),false,false));
+                search.pool.push(...entries);
+                search.rows.push(...materialMatches(entries,topic));
+              }
+              hits=this.ranked(role,search.pool,search.rows,undefined,topic,weights).rows;
+            }
+          }
+        }
+        hits=hits.filter(r=>!r.hidden&&!r.archived&&!memoryPrivacyBoundary(r.content)&&
+          !recent.some(item=>item.row.text===r.content)).slice(0,value.count);
+        const {content,visible,selected}=activityProjection(recent,hits.map(r=>r.content),Math.min(room,budget));
+        const evidence=hits.filter(r=>selected.includes(r.content));
+        const check=()=>{
+          verify();
+          if(!active()||!isDeepStrictEqual(stamp.get(),consentVersion)&&!activityHistory(w,role,history,query)||
+            recent.length&&!validOriginals(w,role,recent.map(r=>r.row),{})||
+            evidence.length&&this.modelRows(role,evidence).length!==evidence.length)return fail(409,'memory_stale');
+          if(evidence.length)verifyMemory?.();
+        };
+        check();
+        return {content,reason:failure??(content?'included':recent.length||hits.length?'budget':'no_match'),
+          recent:visible.length,memories:selected.length,verify:check};
+      }
       if(!topical(query))return empty('no_match');
       if(room<=12)return empty('budget');
       const match=sceneMatch(scope,query,alias);
@@ -625,10 +681,41 @@ export class MemoryService{
     });
   }
   // Server-only. The scheduler binds the trigger, never a model-selected role or query.
+  // Background activities use the account's existing local evidence. They never
+  // send device readings, plant actions or scheduling instructions to an encoder.
+  async activityRecall(role:string,history:readonly {author:string;text:string}[],signal:AbortSignal){
+    const w=this.writer;
+    if(!w.account||!history.length)return;
+    const text=history.findLast(row=>row.author==='user')?.text;
+    if(!text||declinesActivityLookup(history)||history.some(row=>row.author==='user'&&memoryPrivacyBoundary(row.text)))return;
+    const permission=w.permissions(role),{value}=permission;
+    if(!permission.read||!value.retrieve||!value.budget||!value.count)return;
+    let verify:(()=>void)|undefined;
+    const rows=await this.searchSpace(role,text,()=>signal.throwIfAborted(),'automatic',undefined,undefined,
+      {signal,localOnly:true,trace:trace=>{verify=trace.verify}});
+    if(!rows.length||!verify)return;
+    const built=recallContext(text);
+    const {selected}=new ContextBuilder().addCharacterMemories(built,rows,value.budget,value.count,memoryPromptsV1.recall);
+    if(!selected.length)return;
+    const evidence=rows.filter(row=>selected.some(item=>item.id===row.id));
+    const check=verify;
+    const valid=()=>{
+      try{
+        if(signal.aborted||!isDeepStrictEqual(permission,w.permissions(role)))return false;
+        check();
+        return this.modelRows(role,evidence).length===selected.length;
+      }catch{return false}
+    };
+    if(valid())return {valid,value:built.messages.slice(0,-1).map(m=>m.content)};
+  }
   async wakeRecall(role:string,id:string,context:string,signal:AbortSignal,active:()=>boolean){
     const w=this.writer,source=w.source(role,id);
-    if(w.account)return;
     if(!source||source.author!=='user'||!w.permissions(role).read)return;
+    if(w.account){
+      const recall=await this.activityRecall(role,[{author:'user',text:source.text}],signal);
+      if(recall)return {value:recall.value,valid:()=>active()&&w.source(role,id)?.revision===source.revision&&recall.valid()};
+      return;
+    }
     const permitted=()=>active()&&w.permissions(role).read&&w.source(role,id)?.revision===source.revision;
     // Bound cold runtime startup separately from F1's 1.8 second search window.
     const ready=AbortSignal.any([signal,AbortSignal.timeout(5000)]);
