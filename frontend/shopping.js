@@ -15,6 +15,7 @@ const shopCatalog=[
 ].map(([id,title,description,cents,category])=>({id,title,description,cents,category}));
 const shop={screen:'home',query:'',roleId:'',busy:false,note:'',draft:null,swiped:''};
 const shopImageJobs=new Set();
+let shopBatch;
 const shopCategories=['家居','文具','服饰','数码','美妆','食品','运动','其他'];
 const shopModelCategories=['home','stationery','clothing','electronics','beauty','food','sports','other'];
 const shopActive=()=>route.page==='app'&&route.appName==='购物';
@@ -36,6 +37,23 @@ function shopRefresh(){
   const scroll=before?.dataset.shopPage===shop.screen?before.scrollTop:0;
   render();
   view.querySelector('.shop-body').scrollTop=scroll;
+}
+function shopStatus(){
+  if(!shopBatch||shopBatch.role!==shopRole()?.id)return shop.note;
+  const {completed,total}=shopBatch;
+  if(!total)return voiceAddressText('正在更新商品…','Updating products…');
+  if(completed===total)return voiceAddressText('商品已更新 · 正在保存配图…','Products updated · Saving images…');
+  return voiceAddressText('商品已更新 · 配图处理中 ','Products updated · Processing images ')+completed+'/'+total;
+}
+function updateShopBusy(){
+  if(!shopActive())return;
+  const button=view.querySelector('.shop-refresh');
+  if(!button||shop.note)return shopRefresh();
+  button.disabled=shop.busy;
+  if(shop.busy)button.setAttribute('aria-busy','true');
+  else button.removeAttribute('aria-busy');
+  const note=view.querySelector('.shop-note');
+  if(note)note.textContent=shopStatus();
 }
 function shopRole(){
   return state.roles.find(char=>char.id===shop.roleId)||role()||state.roles[0];
@@ -60,7 +78,7 @@ function shopProductCard(item){
     '<div class="shop-product-foot"><span class="shop-price">'+shopMoney(item.cents)+'</span>'+
     '<button type="button" class="shop-plus" data-shop="add" data-product="'+esc(item.id)+'" aria-label="加购 '+esc(item.title)+'">＋</button></div></article>';
 }
-function shopPicture(item,image=shopData().images?.[item.id]){
+function shopPicture(item,image=shopData().images?.[item.id]??shopBatch?.images[item.id]){
   const source=pic(image);
   return source?'<img src="'+source+'" alt="'+esc(item.title)+'" loading="lazy">':itemArt(item,false);
 }
@@ -214,7 +232,7 @@ function shopScreen(){
   if(shop.screen==='home'){
     const items=shopProducts();
     content=(shop.query?'<div class="shop-tools"><button type="button" data-shop="clear">清除搜索</button></div>':'')+
-      '<p class="shop-note" role="status">'+esc(shop.note)+'</p>'+
+      '<p class="shop-note" role="status">'+esc(shopStatus())+'</p>'+
       (items.length?'<div class="shop-grid">'+items.map(shopProductCard).join('')+'</div>':'<p class="shop-empty">没有找到商品。</p>');
   }else if(shop.screen==='cart'){
     content=cart.map(item=>{
@@ -259,7 +277,8 @@ async function shopRecommend({withImages=false}={}){
     .map(row=>({speaker:row.author==='user'?'User':'Char',text:row.text.slice(0,500)})):[];
   if(!char)return;
   const existingNames=(shopData().recommendations[char.id]||[]).slice(0,24).map(item=>item.title);
-  shop.busy=true;shop.note='';shopRefresh();
+  if(withImages)shopBatch={role:char.id,images:{},completed:0,total:0};
+  shop.busy=true;shop.note='';updateShopBusy();
   try{
     const answer=await requestGlobalText('shopping-recommendation',{
       current:{text:'Recommend fictional shopping items.'},history:[],persona:characterPersona(char),
@@ -283,21 +302,28 @@ async function shopRecommend({withImages=false}={}){
       seen.add(signature);
       return true;
     });
-    shop.query='';
     if(!fresh.length)return;
+    // Only the read can overlap persistence. Never dispatch a paid image for an unsaved product.
+    const imageSettings=withImages?imageAPI('/settings').then(settings=>({settings}),error=>({error})):null;
     if(!await saveState({manualEdit:()=>{
       const data=shopData(),picks=data.recommendations||{};
       return {shopping:{...data,recommendations:{...picks,[char.id]:[...fresh,...(picks[char.id]||[])]}}};
     }}))throw Error('商品未保存，请重试。');
+    if(shopBatch)shopBatch.total=fresh.length;
+    shop.query='';
     shopRefresh();
-    if(withImages){
-      const settings=await imageAPI('/settings');
+    if(imageSettings){
+      const result=await imageSettings;
+      if('error' in result)throw result.error;
+      const {settings}=result;
       if(!settings.activeId)return;
-      const pending=fresh.slice(),images={};
+      const pending=fresh.slice(),batch=shopBatch,images=batch.images;
       async function generateNext(){
         while(pending.length&&!globalThis.snowAccount?.signal.aborted){
           const item=pending.shift();
           const thumbnail=await shopGenerateImage(item,{batch:true,expectedRevision:settings.revision});
+          batch.completed++;
+          if(shopBatch===batch&&shopActive()&&shop.screen==='home')updateShopBusy();
           if(thumbnail){
             images[item.id]=thumbnail;
             if(shopActive()&&shop.screen==='home'){
@@ -313,7 +339,7 @@ async function shopRecommend({withImages=false}={}){
       if(count<fresh.length)shop.note=(fresh.length-count)+' 张配图未生成。';
     }
   }catch(error){shop.note=textRequestFailure(error);}
-  finally{shop.busy=false;shopRefresh();}
+  finally{shopBatch=undefined;shop.busy=false;updateShopBusy();}
 }
 function shopAction(button){
   const action=button.dataset.shop;

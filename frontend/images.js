@@ -2,8 +2,14 @@ function createImages({legacyStore,state,pageWrites,systemLocale,pic,messages,el
     archiveModelOutput,toolBindingApi,appToolGranted,modelClient,requestGlobalText,
     coreModelRequest,imageAPI,forumText,imageSignature,uuid}){
 let messageImageScenes=new WeakMap();
+let referenceEncodings=new WeakMap();
 const sceneRowIds=new WeakMap();
-window.addEventListener('pagehide',()=>{messageImageScenes=new WeakMap();});
+function clearImageCaches(){
+  messageImageScenes=new WeakMap();
+  referenceEncodings=new WeakMap();
+}
+window.addEventListener('pagehide',clearImageCaches);
+window.addEventListener('snow-account-closed',clearImageCaches);
 function messageImageContext(message){
   legacyStore.requireVersion(pageWrites.saveVersion);
   const char=state.roles.find(item=>item.id===message.role);
@@ -46,13 +52,14 @@ function validateMessageScene(raw,selected){
 async function generateMessageImage(message,signal){
   const cache=messageImageScenes,client=modelClient(),user=state.user;
   const {char,selected,signature}=messageImageContext(message);
+  signal.throwIfAborted();
+  const preparation=prepareChatReference(char);
   const check=()=>{
     signal.throwIfAborted();
     const context=messageImageContext(message);
-    if(cache!==messageImageScenes||modelClient()!==client||char!==context.char||user!==state.user||signature!==context.signature)
+    if(cache!==messageImageScenes||modelClient()!==client||char!==context.char||user!==state.user||signature!==context.signature||!preparation.current())
       throw Error('request_cancelled');
   };
-  signal.throwIfAborted();
   const [image,language]=await Promise.all([imageAPI('/settings',{signal}),coreModelRequest('/settings',{signal})]);
   if(!image.activeId)throw Error('image_not_configured');
   const material=JSON.stringify([signature,image.activeId,image.revision,language.activeId,language.revision]);
@@ -76,7 +83,7 @@ async function generateMessageImage(message,signal){
       cache.set(message,{fingerprint,client,char,user,permissions:char.permissions,scene});
   }
   return generateAppImage('Create an original image of this scene without captions or chat interfaces. Visual description: '+scene,
-    signal,'private-chat-image',undefined,{role:message.role,check,expectedRevision:image.revision});
+    signal,'private-chat-image',undefined,{role:message.role,check,expectedRevision:image.revision,preparation});
 }
 function generateChatScene(description,signal,id,role){
   return generateAppImage('Generate an original scene for this fictional conversation. Do not include captions or private information. Description: '+
@@ -85,23 +92,52 @@ function generateChatScene(description,signal,id,role){
 async function generateAppImage(prompt,signal,feature,attemptId,options){
   return (await requestAppImage(prompt,signal,feature,attemptId,options)).image;
 }
-async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID(),{autoConnect,check,role,source,expectedRevision,maxEdge}={}){
+async function chatReference(char,picture){
+  if(!pic(picture))throw Error('image_invalid_format');
+  const cache=referenceEncodings;
+  // A media ID may be reused. Resolve the current immutable Blob before reusing its encoding.
+  const inline=picture.startsWith('data:');
+  const key=inline?char:await legacyStore.media.blob(picture);
+  const cached=cache.get(key);
+  if(cached?.picture===picture)return cached.reference;
+  const data=inline?picture:await imageDataUrl(key);
+  const reference=await compactAppImage(data,768);
+  if(reference.length>900000)throw Error('image_too_large');
+  cache.set(key,{picture,reference});
+  return reference;
+}
+function prepareChatReference(char){
+  const picture=char.references?.[0],description=char.prompt,version=pageWrites.saveVersion;
+  const cache=referenceEncodings;
+  const current=()=>cache===referenceEncodings&&char.references?.[0]===picture&&char.prompt===description;
+  const pending=picture&&chatReference(char,picture);
+  // Settings or scene validation can fail before the caller awaits the encoding.
+  if(pending)pending.catch(()=>{});
+  return {current,async read(){
+    const reference=await pending;
+    if(!current())throw Error('request_cancelled');
+    return version===pageWrites.saveVersion?reference:chatReference(char,picture);
+  }};
+}
+async function requestAppImage(prompt,signal,feature='image-preview',attemptId=crypto.randomUUID(),{autoConnect,check,role,source,expectedRevision,maxEdge,preparation}={}){
   const chatImage=feature==='private-chat-image'||feature==='private-chat-auto-image';
   const char=chatImage&&role?state.roles.find(item=>item.id===role):undefined;
   const picture=char?.references?.[0],description=char?.prompt;
+  if(char&&!preparation){
+    signal?.throwIfAborted();
+    check?.();
+    preparation=prepareChatReference(char);
+  }
   if(expectedRevision===undefined)expectedRevision=(await imageAPI('/settings',{signal,autoConnect})).revision;
   signal?.throwIfAborted();
   check?.();
   if(chatImage&&!char)throw Error('request_cancelled');
   let reference;
   if(char){
-    const current=()=>char.id===role&&state.roles.includes(char)&&char.references?.[0]===picture&&char.prompt===description;
+    const current=()=>char.id===role&&state.roles.includes(char)&&preparation.current();
     if(!current())throw Error('request_cancelled');
     if(picture){
-      if(!pic(picture))throw Error('image_invalid_format');
-      const data=picture.startsWith('data:')?picture:await imageDataUrl(await legacyStore.media.blob(picture));
-      reference=await compactAppImage(data,768);
-      if(reference.length>900000)throw Error('image_too_large');
+      reference=await preparation.read();
       prompt='Use the reference image as the primary guide to the character’s identity, appearance and overall styling. Apply the requested scene changes. '+prompt;
     }
     if(description)prompt+='\nSupplementary character description:\n'+description;

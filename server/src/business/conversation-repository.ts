@@ -49,6 +49,14 @@ export function wantsToyInvitation(text:string){
 export class ConversationRepository{
   constructor(private readonly db:DatabaseSync,private readonly transaction:<T>(run:()=>T)=>T){}
 
+  sentSince(role:string,at:number){
+    // Withdrawals and deletions do not undo a send.
+    return !!this.db.prepare(`SELECT 1 FROM messages WHERE role_id=? AND author='user'
+      AND json_extract(payload,'$.createdAt')>=? AND json_type(payload,'$.createdAt')='integer'
+      AND json_extract(payload,'$.imageSourceId') IS NULL AND json_extract(payload,'$.kind') IS NOT 'voiceCall'
+      ORDER BY ordinal DESC LIMIT 1`).get(role,at);
+  }
+
   import(digest:string,plan:ConversationImport){
     const existing=this.db.prepare('SELECT conversation_summary FROM imports WHERE digest=?').get(digest);
     if(typeof existing?.conversation_summary==='string')return {summary:JSON.parse(existing.conversation_summary),replayed:true};

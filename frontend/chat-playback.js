@@ -15,8 +15,8 @@ function refreshChatThread(thread){
 function displayChatMessage(m){
   return chatPresentation.has(m)?chatPresentation.get(m):m;
 }
-function withdrawalNotice({id,role,author,turnId,attemptId,createdAt}){
-  return {id,role,author,turnId,attemptId,createdAt,text:'',revoked:true};
+function withdrawalNotice({id,role,author,turnId,attemptId,createdAt,imageSourceId}){
+  return {id,role,author,turnId,attemptId,createdAt,text:'',revoked:true,...typeof imageSourceId==='string'&&{imageSourceId}};
 }
 function animateChatArrival(reply){
   if(state.settings.interfaceMotion===false||matchMedia('(prefers-reduced-motion: reduce)').matches)return;

@@ -23,14 +23,28 @@ view?.addEventListener('toggle',event=>{
   const id=event.target.dataset?.heartRole;
   if(id)expanded[event.target.open?'add':'delete'](id);
 },true);
-function collapseHeart(id,deliveredAt){
-  if(Number.isSafeInteger(deliveredAt)&&hearts.get(id)?.at>deliveredAt)return;
-  expanded.delete(id);
-  if(Number.isSafeInteger(deliveredAt)){
-    hearts.delete(id);
-    if(route.roleId===id)paintHeart();
-    return;
+function userSent(m,id,at){
+  return m.role===id&&m.author==='user'&&m.kind!=='voiceCall'&&!m.imageSourceId&&m.createdAt>=at;
+}
+function retireHearts(){
+  if(!hearts.size)return;
+  let saved;
+  for(const [id,heart] of hearts){
+    if(!state.messages.some(m=>userSent(m,id,heart.at)))continue;
+    saved??=legacyStore.readState().messages;
+    if(saved.some(m=>userSent(m,id,heart.at)))retireHeart(id,heart.at);
   }
+}
+const retired=new Map();
+function retireHeart(id,at){
+  retired.set(id,Math.max(retired.get(id)??0,at));
+  if(!hearts.has(id)||hearts.get(id).at>at)return;
+  hearts.delete(id);
+  expanded.delete(id);
+  if(route.roleId===id)paintHeart();
+}
+function collapseHeart(id){
+  expanded.delete(id);
   const bubble=view.querySelector('.wake-heart[open]');
   if(bubble&&bubble.dataset.heartRole===id)bubble.open=false;
 }
@@ -53,8 +67,12 @@ function storeHeart(id,heart){
   if(!Number.isSafeInteger(heart?.at)||heart.at>8640000000000000||heart.at<=(hearts.get(id)?.at??0))return false;
   if(typeof heart.first!=='string'||!heart.first.trim()||
     heart.third!==undefined&&(typeof heart.third!=='string'||!heart.third.trim()))return false;
-  // A poll can replay the last heart after delivery, including on a newly opened page.
-  if(state.messages.findLast(m=>m.role===id&&m.kind==='proactive'&&m.author==='char'&&!m.revoked&&m.createdAt>=heart.at))return false;
+  // An optimistic message in the composer is not proof of a successful send.
+  if(heart.at<=(retired.get(id)??0))return false;
+  if(state.messages.some(m=>userSent(m,id,heart.at))&&legacyStore.readState().messages.some(m=>userSent(m,id,heart.at))){
+    retireHeart(id,heart.at);
+    return false;
+  }
   hearts.set(id,heart);
   return true;
 }
@@ -69,6 +87,7 @@ function syncHearts(rows){
   const active=new Set(rows.map(row=>row.role));
   for(const id of hearts.keys())if(!active.has(id)){hearts.delete(id);expanded.delete(id);}
   for(const row of rows){
+    if(Number.isSafeInteger(row.retiredAt))retireHeart(row.role,row.retiredAt);
     if(row.natural)natural.add(row.role);
     storeHeart(row.role,row.heart);
   }
@@ -126,5 +145,5 @@ function chat(){
   '<div id="extraStatus" class="extra-status" role="status"></div>';
 }
 
-  return {acceptHeart,collapseHeart,syncHearts,heartSettings,visibleInChat,messages,eligibleChatContext,modelConversation,chat};
+  return {acceptHeart,retireHearts,syncHearts,heartSettings,visibleInChat,messages,eligibleChatContext,modelConversation,chat};
 }

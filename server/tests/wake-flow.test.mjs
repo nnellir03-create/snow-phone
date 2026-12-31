@@ -248,8 +248,9 @@ test('closing the last real page allows one background wake, shown once when cha
   const message=next.locator('#thread').getByText(text,{exact:true});
   await message.waitFor();
   assert.equal(wake.heart('a').first,'I feel hopeful.');
-  assert.equal(await next.locator('.wake-heart').count(),0,'a sent heart stays retired after reopening');
   await pulse();
+  await next.locator('.wake-heart').waitFor();
+  assert.equal(await next.locator('.wake-heart').count(),1,'a proactive thought survives reopening');
   assert.equal(await message.count(),1);
   assert.deepEqual(calls,[]);
   assert.equal(packets.length,1);

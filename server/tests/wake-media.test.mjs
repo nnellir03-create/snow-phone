@@ -43,7 +43,7 @@ for(const kind of ['image','voice'])test('active wake commits '+kind+' once thro
   assert.deepEqual(failures,[]);
 });
 
-test('wake heart closes on a blank tap and a delivered proactive message, even without a new heart',async t=>{
+test('wake heart survives proactive delivery until the user sends a message',async t=>{
   const {page,failures}=await openAccount(t,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}}],
     messages:[],settings:{toggle0:true,interval:1440}},html=>probePhone(html,
     "globalThis.tryWake=()=>checkAccountContact({scheduled:true,tasks:[{kind:'idle',role:'a'}]});globalThis.nextHeart=()=>syncHearts([{role:'a',heart:{first:'New thought',third:'He waves.',at:Date.now()+1000}}]);globalThis.openHeart=()=>{state.settings.systemLanguage='zh-CN';go('chat','a');syncHearts([{role:'a',heart:{first:'I feel hopeful.',third:'He waves.',at:Date.UTC(2026,11,30,7,29,13)}}])}"));
@@ -62,9 +62,22 @@ test('wake heart closes on a blank tap and a delivered proactive message, even w
   await page.evaluate(()=>globalThis.tryWake());
   await page.locator('#thread').getByText('Hello there',{exact:true}).waitFor();
   assert.equal(blankClosed,true);
-  assert.equal(await bubble.count(),0,'delivery retires both the card and the dots');
+  assert.equal(await bubble.count(),1,'a character message preserves the thought');
+  await page.route('**/api/v1/b2/private-chat',route=>{
+    const {turnId,attemptId}=route.request().postDataJSON();
+    const data={turnId,attemptId,requestId:randomUUID(),reply:{bubbles:['Welcome back.'],reaction:''}};
+    return route.fulfill({contentType:'text/event-stream',body:'event: done\ndata: '+JSON.stringify(data)+'\n\n'});
+  });
+  await page.fill('#chatForm textarea[name=message]','I am here.');
+  await page.tap('#chatForm .chat-send[type=submit]');
+  await page.locator('#thread').getByText('I am here.',{exact:true}).waitFor();
+  assert.equal(await bubble.count(),0,'the user send retires both the card and the dots');
+  await page.locator('#thread').getByText('Welcome back.',{exact:true}).waitFor();
   await page.evaluate(()=>globalThis.openHeart());
   assert.equal(await bubble.count(),0,'polling the previous heart must not resurrect it');
+  await page.reload({waitUntil:'networkidle'});
+  await page.evaluate(()=>globalThis.openHeart());
+  assert.equal(await bubble.count(),0,'a saved user send also retires it after reloading');
   await page.evaluate(()=>globalThis.nextHeart());
   await summary.tap();
   assert.match(await bubble.textContent(),/New thought/);
@@ -219,13 +232,41 @@ test('disabling natural wake during generation discards media with fixed wake st
   assert.equal(authority.repo.conversations.list('a',10).items.length,1);
 });
 
+test('withdrawing a picture derived from an older user message keeps the newer thought',async t=>{
+  const {page,failures,authority:{repo}}=await openAccount(t,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}}],
+    messages:[],settings:{toggle0:true,interval:1440}},html=>probePhone(html,
+    "globalThis.openThought=at=>{go('chat','a');syncHearts([{role:'a',heart:{first:'Still visible',at}}])}"));
+  const at=Date.now()-1000,source=randomUUID(),id=randomUUID();
+  for(const profile of [{id:source,role:'a',author:'user',text:'Before',createdAt:at-100},
+    {id,role:'a',author:'user',imageSourceId:source,kind:'photo',text:'Generated picture',createdAt:at+100}]){
+    repo.conversations.saveMessages('a',randomUUID(),{action:'append',messages:[{id:profile.id,profile}]});
+  }
+  await page.goto(origin,{waitUntil:'networkidle'});
+  await page.evaluate(at=>globalThis.openThought(at),at);
+  const heart=page.locator('.wake-heart');
+  assert.equal(await heart.count(),1);
+  await page.locator('#thread [data-bubble]').last().click();
+  await page.locator('[data-message=withdraw]').click();
+  await page.locator('[data-withdraw-confirm]').click();
+  await page.locator('[data-withdraw-confirm]').waitFor({state:'detached'});
+  assert.equal(await heart.count(),1);
+  const saved=repo.conversations.get('a',id).profile;
+  assert.equal(saved.revoked,true);
+  assert.equal(saved.imageSourceId,source);
+  assert.equal(saved.text,'');
+  await page.reload({waitUntil:'networkidle'});
+  await page.evaluate(at=>globalThis.openThought(at),at);
+  assert.equal(await heart.count(),1);
+  assert.deepEqual(failures,[]);
+});
+
 test('a late older proactive message cannot resurrect a delivered heart on re-entry',async t=>{
   const at=Date.now()-1000;
   const {page,failures,authority:{repo}}=await openAccount(t,{user:{name:'User'},roles:[{id:'a',name:'Synthetic',permissions:{0:true}}],
     messages:[],settings:{toggle0:true,interval:1440}},html=>probePhone(html,
     "globalThis.checkHeart=at=>{go('chat','a');syncHearts([{role:'a',heart:{first:'Saved thought',at}}]);return state.messages.map(m=>m.createdAt)}"));
   for(const createdAt of [at,at-100]){
-    const id=randomUUID(),profile={id,role:'a',author:'char',kind:'proactive',createdAt,text:'Hello '+createdAt};
+    const id=randomUUID(),profile={id,role:'a',...createdAt===at?{author:'user'}:{author:'char',kind:'proactive'},createdAt,text:'Hello '+createdAt};
     repo.conversations.saveMessages('a',id,{action:'append',messages:[{id,profile}]});
   }
   await page.goto(origin,{waitUntil:'networkidle'});

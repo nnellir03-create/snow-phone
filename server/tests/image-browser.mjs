@@ -218,6 +218,75 @@ async function startImageServer(t,transport){
   }
 }
 
+test('manual and automatic chat images reuse only the current reference encoding',async t=>{
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.route('https://fixture.invalid/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html>'}));
+  await page.goto('https://fixture.invalid/');
+  await page.addScriptTag({content:readFileSync(new URL('../../frontend/images.js',import.meta.url),'utf8')});
+  const stats=await page.evaluate(async png=>{
+    const canvas=globalThis.document.createElement('canvas');
+    canvas.width=canvas.height=1536;
+    const ctx=canvas.getContext('2d'),pixels=ctx.createImageData(canvas.width,canvas.height);
+    for(let i=0;i<pixels.data.length;i+=4){
+      pixels.data[i]=(i*17>>>8)%256;pixels.data[i+1]=i%251;pixels.data[i+3]=255;
+    }
+    ctx.putImageData(pixels,0,0);
+    const source=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.85));
+    const char={id:'test',references:['ref']},message={role:'test',author:'user',text:'a private line'};
+    let blob=source,encodes=0,reads=0;
+    const timings=[],references=[],settings={activeId:'model',revision:1};
+    const readsAtSettingsCompletion=[],pageWrites={saveVersion:1};
+    let changeDuringSettings;
+    const encode=globalThis.HTMLCanvasElement.prototype.toDataURL;
+    globalThis.HTMLCanvasElement.prototype.toDataURL=function(...args){encodes++;return encode.apply(this,args);};
+    const api=globalThis.createImages({
+      state:{roles:[char],settings:{},user:{}},legacyStore:{requireVersion(){},media:{async blob(){reads++;return blob;}}},
+      pic:Boolean,pageWrites,messages:()=>[message],eligibleChatContext:()=>true,appToolGranted:new Map(),
+      toolBindingApi:{},modelClient:()=>settings,coreModelRequest:async()=>settings,uuid:()=>crypto.randomUUID(),
+      requestGlobalText:async(_scene,_input,_signal,done)=>{done({});return '{"description":"a small white boat"}';},
+      archiveModelOutput:async()=>{},imageAPI:async(path,{body})=>{
+        if(path==='/settings'){
+          await new Promise(resolve=>setTimeout(resolve,80));
+          readsAtSettingsCompletion.push(reads);
+          changeDuringSettings?.();
+          return settings;
+        }
+        references.push(body.reference);
+        return {image:'data:image/png;base64,'+png};
+      }
+    });
+    const signal=new AbortController().signal;
+    const manual=()=>api.generateMessageImage(message,signal);
+    const auto=()=>api.generateChatScene('boat',signal,crypto.randomUUID(),char.id);
+    for(const generate of [manual,auto,manual,auto]){
+      const start=performance.now();
+      await generate();
+      timings.push(Math.round(performance.now()-start));
+    }
+    const repeated=encodes;
+    blob=await (await fetch('data:image/png;base64,'+png)).blob();
+    await auto();
+    globalThis.dispatchEvent(new Event('pagehide'));
+    await auto();
+    changeDuringSettings=()=>{pageWrites.saveVersion++;blob=source;};
+    await manual();
+    changeDuringSettings=()=>{char.references=['other'];};
+    const cancelled=await auto().then(()=>false,error=>error.message==='request_cancelled');
+    return {timings,repeated,reads,readsAtSettingsCompletion,cancelled,encodes,count:references.length,same:references.slice(0,4).every(v=>v===references[0]),
+      changed:references[4]!==references[0]&&references[4]===references[5]&&references[6]===references[0]};
+  },png);
+  t.diagnostic(JSON.stringify(stats));
+  assert.equal(stats.repeated,1);
+  assert.equal(stats.encodes,4);
+  assert.equal(stats.reads,9);
+  assert.deepEqual(stats.readsAtSettingsCompletion,[1,2,3,4,5,6,7,9]);
+  assert.ok(stats.cancelled);
+  assert.equal(stats.count,7);
+  assert.ok(stats.same&&stats.changed);
+});
+
 test('image settings, visual compatibility and all apps use the active image model', {timeout:45000},async t=>{
   const calls=[],languageCalls=[],voiceCalls=[];
   let failImage=false,invalidAvatarImage=false,holdPreview,avatarPng,invalidScene=false,beforeSceneReply;

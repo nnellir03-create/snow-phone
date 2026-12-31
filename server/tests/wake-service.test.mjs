@@ -869,6 +869,10 @@ test('independent board runs without an anchor, shares a durable retry window an
   assert.deepEqual(f.repo.life.read().collections['desktop-note'].map(n=>n.payload.text),[f.reply.text]);
   assert.equal(f.read().view.pending.length,0);
   assert.doesNotMatch(JSON.stringify(f.packets),/daily quota|How are you|twice a day/i);
+  for(const packet of f.packets){
+    assert.match(JSON.stringify(packet),/directly to the user/i);
+    assert.doesNotMatch(JSON.stringify(packet),/passing thought can stand on its own/i);
+  }
 });
 
 test('independent board discards a revoked response and honors a local writing refusal',async t=>{

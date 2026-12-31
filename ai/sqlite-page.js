@@ -1260,7 +1260,7 @@
           if(!row.revoked&&(row.author!=='user'||!Array.isArray(row.bubbleIds)))continue;
           const {id,role,author,turnId,attemptId,createdAt}=row;
           if(!row.revoked&&!old.bubbleParts?.some((_,i)=>!row.bubbleIds.includes(old.bubbleIds?.[i]??'part-'+i)))continue;
-          const notice=row.revoked?{id,role,author,turnId,attemptId,createdAt,text:'',revoked:true}:structuredClone(row);
+          const notice=row.revoked?{id,role,author,turnId,attemptId,createdAt,text:'',revoked:true,...typeof row.imageSourceId==='string'&&{imageSourceId:row.imageSourceId}}:structuredClone(row);
           saved.messages[i]=notice;
           withdrawals.push(notice);
         }
