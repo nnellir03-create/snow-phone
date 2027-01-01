@@ -25,7 +25,7 @@ const html = path.join(__dirname, '小手机.html');
 // order as file: but keep dialogs, storage, the model bridge and startup separate.
 const groups = {
   shell: [
-    'catalog', 'desktop', 'localization', 'clock', 'wallet', 'fonts', 'ui', 'route',
+    'catalog', 'desktop', 'desktop-video', 'localization', 'clock', 'wallet', 'fonts', 'ui', 'route',
     'appearance', 'controls', 'home', 'home-actions', 'desktop-notes', 'desktop-gestures',
     'layout-gestures', 'habits', 'calendar', 'ledger', 'history', 'install'
   ],
@@ -34,7 +34,7 @@ const groups = {
     'memory-preview', 'daily-work', 'diary', 'schedule', 'account-contact', 'timed-work'
   ],
   chat: [
-    'conversation', 'chat-history', 'chat-playback', 'chat-jobs', 'chat-clicks',
+    'conversation', 'chat-sparks', 'chat-history', 'chat-playback', 'chat-jobs', 'chat-clicks',
     'chat-extras', 'chat-gifts', 'chat-submit', 'bubbles', 'reply-context', 'reply-draft',
     'private-reply', 'task-recovery',
     'message-actions', 'withdrawals', 'reply-media', 'calls', 'speech', 'recording',
@@ -65,6 +65,7 @@ const phoneScripts = new Map(Object.entries(groups).map(([name, modules]) =>
   ['/frontend/phone-' + name + '.js', modules.map(id => 'frontend/' + id + '.js')]));
 const phoneAssets = new Map([
   'base.css', 'communication.css', 'apps.css', 'layout.css', 'memory.css', 'overrides.css',
+  'desktop-layout.css', 'desktop-placement.css', 'desktop-video.css',
   'dialogs.js', 'start.js', 'dream.css', ...Object.values(groups).flat().map(id => id + '.js'),
   'garden/moonlight.mp3', 'garden/touches.mp3', 'garden/petal-serif.woff2',
   ...['pool', 'pot', 'hedge', 'leaves', 'heads0', 'heads1', 'heads2', 'bank', 'sprigs', 'jellies', 'cane',

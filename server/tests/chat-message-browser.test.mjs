@@ -80,7 +80,7 @@ for(const action of ['commit','delete','replace']){
   });
 }
 
-async function openPrivateChat(t){
+async function openPrivateChat(t,prepare){
   const browser=await chromium.launch();
   t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:375,height:730}});
@@ -103,6 +103,7 @@ async function openPrivateChat(t){
     {id:'revoked',role:'a',author:'char',text:'No longer visible',revoked:true,createdAt:4},
     {id:'other',role:'b',author:'user',text:'Other role',createdAt:5}
   ]};
+  if(prepare)await prepare(page,seed);
   await page.goto(origin);
   await page.evaluate(({key,seed})=>localStorage.setItem(key,JSON.stringify(seed)),{key,seed});
   await page.reload();
@@ -112,6 +113,282 @@ async function openPrivateChat(t){
   const thread=page.locator('#thread'),menu=page.locator('dialog.message-dialog[open]');
   return {page,thread,menu,key,errors,enter};
 }
+
+test('Private timestamps group across midnight and a 15-minute gap, reveal on left drag and keep message actions',async t=>{
+  const {page,thread,menu,errors}=await openPrivateChat(t,async(page,seed)=>{
+    const midnight=new Date(2026,5,15).getTime();
+    await page.clock.setFixedTime(new Date(midnight+16*3600000));
+    seed.messages=[-60000,0,899999,1799999].map((offset,i)=>({
+      id:'stamp-'+i,role:'a',turnId:'t'+i,author:i%2?'char':'user',createdAt:midnight+offset,text:'Bubble '+i
+    }));
+    Object.assign(seed.messages[2],{text:'A\nB',bubbleParts:['A','B'],bubbleIds:['a1','a2']});
+  });
+  assert.deepEqual(await thread.locator('.archive-time').allTextContents(),['Yesterday 23:59','Today 00:00','Today 00:29']);
+  const stamps=thread.locator('.chat-sent-at');
+  assert.deepEqual(await stamps.allTextContents(),['23:59','00:00','00:14','00:29']);
+  assert.equal(await thread.locator('[data-message-id="stamp-2"]').count(),2);
+  assert.equal(await thread.locator('[data-message-id="stamp-2"] + .chat-delivery-status').textContent(),'Read');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const bubble=thread.locator('[data-message-id="stamp-3"]');
+  const bounds=await bubble.boundingBox(),x=bounds.x+bounds.width*.75,y=bounds.y+bounds.height*.3;
+  const opacity=()=>stamps.evaluateAll(rows=>rows.map(row=>globalThis.getComputedStyle(row).opacity));
+  assert.deepEqual(await opacity(),['0','0','0','0']);
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(x-63,y,{steps:6});
+  assert.deepEqual(await opacity(),['1','1','1','1']);
+  assert.ok(await stamps.evaluateAll(rows=>rows.every(row=>row.previousElementSibling.getBoundingClientRect().right<=row.getBoundingClientRect().left)));
+  await page.mouse.up();
+  assert.deepEqual(await opacity(),['0','0','0','0']);
+  // Touch initially captures the bubble. Transferring capture to the thread
+  // must not end a drag on the second move.
+  const cdp=await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true});
+  const touch=(type,offset)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:offset===undefined?[]:[{x:x-offset,y}]});
+  const painted=value=>page.waitForFunction(expected=>{
+    const times=globalThis.document.querySelectorAll('#thread .chat-sent-at');
+    return times.length===4&&Array.from(times).every(node=>globalThis.getComputedStyle(node).opacity===expected);
+  },value);
+  await touch('touchStart',0);
+  await touch('touchMove',20);
+  await touch('touchMove',42);
+  await touch('touchMove',65);
+  await painted('1');
+  assert.deepEqual(await opacity(),['1','1','1','1']);
+  await touch('touchEnd');
+  await painted('0');
+  assert.deepEqual(await opacity(),['0','0','0','0']);
+  assert.equal(await menu.count(),0);
+  await bubble.click();
+  await menu.waitFor();
+  assert.deepEqual(errors,[]);
+});
+
+test('Changing the device time zone regroups chat timestamps while keeping the draft',async t=>{
+  let cdp;
+  const {page,thread,errors}=await openPrivateChat(t,async(page,seed)=>{
+    cdp=await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'Asia/Hong_Kong'});
+    await page.clock.setFixedTime(new Date('2026-06-15T12:00:00Z'));
+    seed.messages=['15:59','16:01'].map((time,i)=>({
+      id:'zone-'+i,role:'a',author:'user',text:'Message '+i,createdAt:Date.parse('2026-06-14T'+time+':00Z')
+    }));
+  });
+  const headings=thread.locator('.archive-time'),stamps=thread.locator('.chat-sent-at');
+  assert.deepEqual(await headings.allTextContents(),['Yesterday 23:59','Today 00:01']);
+  assert.deepEqual(await stamps.allTextContents(),['23:59','00:01']);
+  const draft=page.locator('#chatForm textarea[name=message]');
+  await draft.fill('Unsent draft');
+  await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'UTC'});
+  await page.clock.setFixedTime(new Date('2026-06-15T12:01:02Z'));
+  await page.locator('.chat-header [data-chat-spark][data-state=waiting]').waitFor();
+  assert.deepEqual(await headings.allTextContents(),['Yesterday 15:59']);
+  assert.deepEqual(await stamps.allTextContents(),['15:59','16:01']);
+  assert.equal(await draft.inputValue(),'Unsent draft');
+  assert.deepEqual(errors,[]);
+});
+
+test('Standalone sparks display saved chat days without a pill and update at midnight without saving',async t=>{
+  const now=new Date(2026,5,15,18).getTime();
+  const {page,errors,key}=await openPrivateChat(t,async(page,seed)=>{
+    await page.clock.setFixedTime(new Date(now));
+    seed.messages=Array.from({length:7},(_,i)=>({
+      id:'day-'+i,role:'a',author:'user',createdAt:now-(6-i)*86400000,text:'Day '+i
+    }));
+    seed.messages.push({id:'ignored',role:'b',author:'char',text:'Auto',createdAt:now});
+  });
+  const before=await page.evaluate(key=>localStorage.getItem(key),key);
+  const badge=page.locator('.chat-header [data-chat-spark="a"]');
+  await badge.waitFor();
+  assert.equal(await badge.textContent(),'7');
+  assert.equal(await badge.getAttribute('data-level'),'7');
+  assert.equal(await badge.getAttribute('data-state'),'lit');
+  assert.equal(await badge.evaluate(el=>globalThis.getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal(await badge.locator('svg').evaluate(el=>globalThis.getComputedStyle(el).animationName),'none');
+  for(const width of [390,320]){
+    await page.setViewportSize({width,height:844});
+    const avatar=await page.locator('.chat-header .chat-identity').boundingBox();
+    const flame=await badge.locator('svg').boundingBox(),menu=await page.locator('.chat-header .icon-key').boundingBox();
+    const gap=flame.x-avatar.x-avatar.width,button=await badge.boundingBox();
+    assert.ok(gap>=6&&gap<=10,'flame gap '+gap);
+    assert.ok(button.x>=avatar.x+avatar.width&&button.x+button.width<=menu.x);
+  }
+  await badge.click();
+  const details=page.locator('dialog.chat-spark-details[open]');
+  await details.waitFor();
+  assert.match(await details.innerText(),/23 days/);
+  await details.locator('.sheet-close').click();
+  await page.clock.setFixedTime(new Date(now+7*3600000));
+  await page.locator('.chat-header [data-chat-spark][data-state=waiting]').waitFor();
+  assert.match(await page.locator('.archive-time').last().textContent(),/Yesterday/);
+  await page.locator('.chat-header .back-key').click();
+  assert.equal(await page.locator('.grouped-row [data-chat-spark="a"]').textContent(),'7');
+  assert.equal(await page.locator('.grouped-row [data-chat-spark="b"]:visible').count(),0);
+  await page.locator('.grouped-row [data-chat-spark="a"]').click();
+  await badge.waitFor();
+  assert.equal(await details.count(),0);
+  assert.equal(await page.evaluate(key=>localStorage.getItem(key),key),before);
+  assert.deepEqual(errors,[]);
+});
+
+test('Standalone private turns share just the saved role spark and animate a new level once',async t=>{
+  const now=new Date(2026,5,15,18).getTime();
+  const {page,thread,errors}=await openPrivateChat(t,async(page,seed)=>{
+    await page.clock.setFixedTime(new Date(now));
+    seed.messages=Array.from({length:6},(_,i)=>({
+      id:'day-'+i,role:'a',author:'user',createdAt:now-(6-i)*86400000,text:'Day '+i
+    }));
+    seed.messages.push({id:'other',role:'b',author:'user',createdAt:now,text:'Other role'});
+  });
+  const badge=page.locator('.chat-header [data-chat-spark="a"]');
+  assert.equal(await badge.textContent(),'6');
+  await page.evaluate(()=>{
+    const animate=globalThis.Element.prototype.animate;
+    globalThis.upgrades=[];
+    globalThis.Element.prototype.animate=function(...args){
+      if(this.matches('[data-chat-spark]'))globalThis.upgrades.push([this.dataset.level,args[1].duration]);
+      return animate.apply(this,args);
+    };
+  });
+  let sent;
+  await page.route('**/api/v1/b2/private-chat',route=>{
+    sent=route.request().postDataJSON();
+    const {turnId,attemptId,input}=sent;
+    const result={turnId,attemptId,reply:{bubbles:['Reply '+input.current.text]}};
+    return route.fulfill({contentType:'text/event-stream',body:'event: done\ndata: '+JSON.stringify(result)+'\n\n'});
+  });
+  for(const text of ['one','two']){
+    await page.locator('#chatForm textarea[name=message]').fill(text);
+    await page.locator('#chatForm .chat-send[type=submit]').click();
+    await thread.getByText('Reply '+text,{exact:true}).waitFor();
+    assert.equal(sent.input.current.text,text);
+    assert.equal(sent.input.app.chatSpark,undefined);
+    assert.deepEqual(JSON.parse(sent.standaloneSpark),{role:'a',turnId:sent.turnId,days:7,state:'lit',chattedToday:true});
+    assert.equal(await badge.textContent(),'7');
+    assert.deepEqual(await page.evaluate(()=>globalThis.upgrades),[['7',540]]);
+  }
+  assert.deepEqual(errors,[]);
+});
+
+test('Standalone sparks exclude untrusted traffic and require three successive days to recover',()=>{
+  const {localSparks}=factory('chat-sparks','createChatSparks')({view:new EventTarget()});
+  const now=new Date(2026,5,15,18);
+  const msg=age=>({role:'a',text:'chat',author:'user',createdAt:new Date(2026,5,15-age,12).getTime()});
+  const spark=days=>localSparks(days.map(msg),now).get('a');
+  assert.equal(spark([8]),undefined);
+  assert.equal(spark([7]).state,'gray');
+  assert.equal(spark([1]).state,'waiting');
+  assert.equal(spark([8,0]).count,1);
+  assert.equal(spark([7,6,5,3,1,0]).progress,2);
+  assert.equal(spark([6,5,4,2,1,0,0]).count,6);
+  const invalid=[{author:'char'},{author:'system'},{createdAt:now.getTime()+1},{revoked:true},{deleted:true},
+    {importOrigin:{kind:'text'}},{kind:'voiceCall'},{imageSourceId:'duplicate'},{text:'  '}];
+  assert.equal(localSparks(invalid.map(fields=>({...msg(0),...fields})),now).size,0);
+});
+
+test('Standalone SQLite sparks exclude history-only rows even without import metadata',()=>{
+  const create=factory('chat-sparks','createChatSparks'),view=new EventTarget();
+  const now=new Date(2026,5,15,18);
+  const rows=['a','b'].map(role=>({id:'same-id',role,author:'user',text:'Message',createdAt:+now}));
+  const legacyStore={isHistoryOnly:(role,id)=>role==='a'&&id==='same-id'};
+  assert.deepEqual([...create({view,legacyStore}).localSparks(rows,now).keys()],['b']);
+  assert.deepEqual([...create({view}).localSparks(rows,now).keys()],['a','b']);
+});
+
+test('Standalone spark facts omit unsaved, stale, withdrawn and account turns',()=>{
+  const now=new Date(2026,5,15,18).getTime();
+  class FixedDate extends Date{
+    constructor(...args){super(...(args.length?args:[now]));}
+  }
+  const view=new EventTarget(),pageWrites={},localDay=date=>date.toDateString();
+  const create=factory('chat-sparks','createChatSparks',{Date:FixedDate});
+  const {localSparkFact}=create({view,pageWrites,localDay});
+  const message={role:'a',author:'user',turnId:'new',text:'Message',createdAt:now};
+  const earlier={...message,turnId:'prior',createdAt:now-2*86400000};
+  const save=messages=>{pageWrites.saveVersion={raw:JSON.stringify({messages})};};
+  save([earlier]);
+  assert.equal(localSparkFact(message,'new'),undefined);
+  save([earlier,message]);
+  assert.deepEqual(JSON.parse(localSparkFact(message,'new')),
+    {role:'a',turnId:'new',days:1,state:'recovering',chattedToday:true,rekindlingDays:1});
+  assert.equal(localSparkFact(earlier,'prior'),undefined);
+  assert.equal(localSparkFact({...message,role:'b'},'new'),undefined);
+  assert.equal(create({view,pageWrites,localDay,accountMode:true}).localSparkFact(message,'new'),undefined);
+  save([earlier,{...message,revoked:true}]);
+  assert.equal(localSparkFact(message,'new'),undefined);
+});
+
+test('Visible account sparks recheck another page’s send once per minute without a local write',async()=>{
+  const account=new AbortController(),pageWrites={saveVersion:{}},route={page:'messages'};
+  const globals={snowAccount:{signal:account.signal},AbortController,setTimeout,clearTimeout};
+  const view=new EventTarget(),slot=()=>({dataset:{chatSpark:'a'},removeAttribute(){},setAttribute(){},replaceChildren(){}});
+  let target=slot(),calls=0,changed=false;
+  view.querySelector=()=>target;
+  view.querySelectorAll=()=>[target];
+  const day='2026-06-15',now=Date.parse(day+'T12:00:00Z');
+  const chatSparks=async()=>{
+    calls++;
+    return {day,zone:'UTC',sparks:[{role:'a',count:changed?2:1,state:changed?'lit':'waiting',progress:0,today:changed}]};
+  };
+  const {syncSparks}=factory('chat-sparks','createChatSparks',globals)({view,pageWrites,accountMode:true,
+    route,modelClient:()=>({conversationStore:()=>({chatSparks})}),dailyZone:()=>'UTC',
+    localDay:()=>day,voiceAddressText:(_zh,en)=>en});
+  const sync=async seconds=>{syncSparks(new Date(now+seconds*1000));await new Promise(resolve=>setImmediate(resolve));};
+  await sync(0);
+  assert.equal(target.dataset.state,'waiting');
+  assert.match(target.innerHTML,/1$/);
+  changed=true;
+  target=slot();
+  await sync(15);
+  await sync(58);
+  assert.equal(calls,1);
+  await sync(62);
+  assert.equal(target.dataset.state,'lit');
+  assert.match(target.innerHTML,/2$/);
+  await sync(70);
+  assert.equal(calls,2);
+  route.page='home';
+  await sync(125);
+  assert.equal(calls,2);
+});
+
+test('Spark cache retries a failed same-day refresh and drops pending reads on account change',async()=>{
+  const account=new AbortController(),pageWrites={saveVersion:{}};
+  const globals={snowAccount:{signal:account.signal},AbortController,setTimeout,clearTimeout};
+  const view=new EventTarget(),slot=()=>({dataset:{chatSpark:'a'},removeAttribute(){},setAttribute(){},replaceChildren(){this.innerHTML='';}});
+  let target=slot(),calls=0;
+  view.querySelector=()=>target;
+  view.querySelectorAll=()=>[target];
+  const pending=Promise.withResolvers(),day='2026-06-15',now=new Date(day+'T18:00:00Z');
+  const response=count=>({day,zone:'UTC',sparks:[{role:'a',count,state:'lit',progress:0,today:true}]});
+  const chatSparks=async()=>{
+    calls++;
+    if(calls===2)throw Error('offline');
+    if(calls===4)return pending.promise;
+    return response(calls);
+  };
+  const {syncSparks}=factory('chat-sparks','createChatSparks',globals)({view,pageWrites,accountMode:true,
+    route:{page:'messages'},modelClient:()=>({conversationStore:()=>({chatSparks})}),dailyZone:()=>'UTC',
+    localDay:()=>day,voiceAddressText:(_zh,en)=>en});
+  const sync=async stamp=>{syncSparks(stamp);await new Promise(resolve=>setImmediate(resolve));};
+  await sync(now);
+  assert.match(target.innerHTML,/1$/);
+  pageWrites.saveVersion={};
+  await sync(now);
+  await sync(new Date(+now+60000));
+  assert.match(target.innerHTML,/3$/);
+  pageWrites.saveVersion={};
+  await sync(now);
+  target=slot();
+  await sync(now);
+  assert.equal(calls,4,'switching screens reuses a pending read');
+  account.abort();
+  pending.resolve(response(999));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(target.hidden,true);
+  assert.equal(target.innerHTML,'');
+});
 
 test('Typing and entrance motion follow saved replies without blocking the next message',async t=>{
   const {page,thread,key,errors,enter}=await openPrivateChat(t);

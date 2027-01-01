@@ -1,4 +1,4 @@
-/* global createPhoneFonts */
+/* global createPhoneFonts, desktopCardPage, setDesktopCardPage, desktopCompact */
 function createPreferences({phoneDialogs,state,colors,optionGroups,systemLanguages,systemLocale,standardFontSize,
     systemFontSize,systemText,route,view,esc,pic,role,cachedPictures,button,heading,
     headingAction,infoBubble,save,accountMode,hasForegroundTools,restoreAppToolBinding,
@@ -34,6 +34,41 @@ function applyTheme(){
   document.documentElement.dataset.appearance=mode==='system'?(themeMedia.matches?'dark':'light'):mode;
 }
 themeMedia.addEventListener('change',applyTheme);
+function desktopLayoutSettings(){
+  const tr=voiceAddressText,s=state.settings,locked=s.desktopLayoutLocked;
+  const row=(label,attrs,choices,current)=>'<label class="check"><span class="check-label">'+label+'</span>'+
+    '<select style="width:auto;max-width:56%;min-width:0" '+attrs+'>'+choices.map(([value,text])=>
+      '<option value="'+value+'"'+(current===value?' selected':'')+'>'+text+'</option>').join('')+'</select></label>';
+  const cards=[['ourDays','Our Days'],['recent',tr('最近消息','Recent messages')],['board',tr('留言板','Message board')],
+    ['music',tr('音乐卡片','Music')],['video',tr('视频卡片','Video')]];
+  const disabled=locked?' disabled':'';
+  return '<section data-keep-language data-desktop-layout><h2 class="section-label">'+tr('桌面布局','Home screen layout')+'</h2>'+
+    '<div class="glass settings-list">'+settingToggle(tr('隐藏应用名称','Hide app names'),'desktopHideLabels')+
+    row(tr('图标间距','Icon spacing'),'data-setting="desktopCompact"',
+      [[true,tr('跟随手机','Phone')],[false,tr('原有间距','Original')]],desktopCompact(s))+
+    settingToggle(tr('锁定布局','Lock layout'),'desktopLayoutLocked')+
+    '<details data-card-positions><summary>'+tr('卡片位置','Card positions')+'</summary>'+
+    cards.map(([id,title])=>{
+      const current=desktopCardPage(s,id);
+      const choices=[[0,tr('第一页','Page 1')],[1,tr('第二页','Page 2')]];
+      if(current>1)choices.push([current,tr('第 '+(current+1)+' 页','Page '+(current+1))]);
+      choices.push([-1,tr('隐藏','Hidden')]);
+      return row(title,'data-setting="desktopCardPages" data-desktop-card="'+id+'"'+disabled,choices,current);
+    }).join('')+
+    '<button type="button" class="settings-item" data-action="desktopRecommended"'+disabled+'>'+tr('应用推荐布局','Apply suggested layout')+'</button>'+
+    '<p class="muted">'+tr('首页显示视频、Our Days 和最近消息，第二页显示音乐和留言板。','Page 1 shows Video, Our Days and Recent messages. Page 2 shows Music and Message board.')+'</p></details>'+
+    '<button type="button" class="settings-item" data-action="desktopVideoSettings">'+tr('选择与管理视频','Choose or manage video')+'<span aria-hidden="true">›</span></button>'+
+    '<small class="muted" style="padding:0 12px 10px">'+tr('视频仅保存在本机。选择视频后显示卡片，已隐藏的卡片除外。','Video stays on this device. Choosing a video shows the card unless it is hidden.')+'</small></div></section>';
+}
+function syncDesktopControls(){
+  const spacing=view.querySelector('[data-setting="desktopCompact"]');
+  if(!spacing)return;
+  spacing.value=String(desktopCompact(state.settings));
+  for(const el of view.querySelectorAll('[data-desktop-card],[data-action="desktopRecommended"]')){
+    el.disabled=Boolean(state.settings.desktopLayoutLocked);
+    if(el.dataset.desktopCard)el.value=String(desktopCardPage(state.settings,el.dataset.desktopCard));
+  }
+}
 function appearance(kind){
   if(kind==='accent'){
     const current=(state.settings.accent||colors[0][1]).toUpperCase();
@@ -41,6 +76,7 @@ function appearance(kind){
       '<div class="glass settings-list theme-options" data-keep-language>'+themeOptions().map(([id,label])=>
         '<button class="settings-item" type="button" data-theme-choice="'+id+'" aria-pressed="'+(currentTheme()===id)+'">'+
         '<span>'+label+'</span>'+(currentTheme()===id?'<span aria-hidden="true">✓</span>':'')+'</button>').join('')+'</div>'+
+      desktopLayoutSettings()+
       '<p class="section-label">主题强调色</p>'+
       '<div class="grouped-card" style="padding:14px 16px;gap:12px">'+
       '<div class="row"><span>当前强调色</span><span id="accentPreview" class="accent-dot" role="img" aria-label="'+esc(current)+'"></span></div>'+
@@ -228,12 +264,22 @@ async function changePreference(t){
   }
   if(t.dataset.setting!==undefined){
     if(t.checkValidity()){
+      if(t.dataset.setting==='desktopCardPages'){
+        if(!state.settings.desktopLayoutLocked&&t.dataset.desktopCard&&t.value!==''){
+          setDesktopCardPage(state.settings,t.dataset.desktopCard,Number(t.value));
+          save();
+        }
+        syncDesktopControls();
+        return;
+      }
       if(accountMode&&t.dataset.setting==='toggle0'){
         state.settings.splitFixed=true;
         const interval=view.querySelector('#parameter-interval');
         if(interval)interval.disabled=!t.checked;
       }
-      state.settings[t.dataset.setting]=t.type==='checkbox'?t.checked:(t.type==='number'||t.type==='range')?t.valueAsNumber:t.value;
+      state.settings[t.dataset.setting]=t.dataset.setting==='desktopCompact'?t.value==='true':
+        t.type==='checkbox'?t.checked:(t.type==='number'||t.type==='range')?t.valueAsNumber:t.value;
+      if(['desktopHideLabels','desktopLayoutLocked'].includes(t.dataset.setting))syncDesktopControls();
       if(['behavior4','behavior6'].includes(t.dataset.setting)&&!t.checked)cancelAvatarChanges();
       if(['behavior4','behavior7'].includes(t.dataset.setting)&&!t.checked)musicShareApi.musicShareEpoch++;
       let revocation;

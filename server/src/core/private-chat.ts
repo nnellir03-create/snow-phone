@@ -54,6 +54,7 @@ import {packageTool} from './account-package-tools.ts';
 import {voiceInvitation,pendingCall,reactionChoices,chatSelections} from './app-mcp.ts';
 import type {ChatContext,ChatRef} from '../business/chat-context.ts';
 import type {ConversationRepository} from '../business/conversation-repository.ts';
+import {chatZone,sparkFact,standaloneSpark} from '../business/chat-spark.ts';
 import {issueChatReceipt} from '../business/chat-actions.ts';
 import type {BrowserToolBridge} from './browser-tool-bridge.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
@@ -107,10 +108,11 @@ const eventTarget=z.strictObject({title:z.string().trim().min(1).max(80),...even
 const calendarDraft=z.union([eventTarget,
   z.strictObject({action:z.literal('move'),target:eventTarget,...eventSlot}),
   z.strictObject({action:z.literal('cancel'),target:eventTarget})]);
-const chatSource=z.strictObject({role:z.string().min(1).max(256),id:z.string().min(1).max(256)});
+const chatSource=z.strictObject({role:z.string().min(1).max(256),id:z.string().min(1).max(256),zone:chatZone.optional()});
 const timedProof=z.strictObject({role:chatSource.shape.role,day:z.iso.date(),zone:personal.shape.dailyZone.unwrap(),
   habitAt:z.int().positive().optional(),openedAt:z.int().positive().optional()});
 const submission=z.strictObject({...identity,adaptive:z.literal(true).optional(),board:z.literal(true).optional(),
+  standaloneSpark:z.string().max(1024).optional(),
   chatImages:z.array(z.strictObject({kind:z.enum(['photo','sticker']),base64:z.string().min(24).max(240000)})).min(1).max(6).optional(),timed:timedProof.optional(),daily:dailyProof.optional(),sceneRef:sceneReference.optional(),chatSource:chatSource.optional(),personal:personal.optional(),memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
   history:modelParams.shape.history,maxReplies:modelParams.shape.maxReplies,callHistory:modelParams.shape.callHistory,
   weather:weatherPreference.extend({deviceId:z.uuid().optional()}).optional(),
@@ -554,7 +556,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
   syntheticGardenPilot?:'get_garden_status'|'get_garden_tasks',musicListRole?:string,forumPilot?:ForumPilot,phonePilot?:PhonePilot,notePilot?:import('./note-scope.ts').NotePilot,reader?:import('./role-read.ts').RoleRead,taskPilot?:TaskPilot,agents=new AgentGate(agentLimits),chat?:Transport,
   conversations?:Pick<import('../business/conversation-repository.ts').ConversationRepository,'canInviteToToys'>,sense?:SenseAccess,
   timeAllowed?:(req:FastifyRequest)=>boolean,amber?:AmberModel,accountActive?:(req:FastifyRequest)=>boolean,plugins?:PluginSource,
-  chatRepo?:ConversationRepository,accountRepo?:ProfileRepository,singleDecision=true){
+  chatRepo?:ConversationRepository,accountRepo?:ProfileRepository,singleDecision=true,standalone=false){
   // Cache only package names, never tool definitions, grants or content.
   const packagesByChat=new Map<string,Set<string>>();
   const attempts=new Map<string,number>();
@@ -1272,6 +1274,19 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(size<=memoryRoom(built)){
           built.messages.splice(-built.currentCount,0,{role:'user',content});
           built.tokens.app+=size;
+        }
+      }
+      if(contextEligible&&!restricted&&!repeat&&!describeCapabilities&&!priceOnly){
+        const chatSpark=accountRepo&&origin&&chatContext?
+          sparkFact(accountRepo.chatSparks(origin.zone??options?.dailyZone??'UTC',Date.now(),{role:origin.role,source:origin.id})):
+          standalone&&!origin&&!body.memory&&!amberRef&&body.input.current.id===body.turnId?
+            standaloneSpark(body.standaloneSpark,body.turnId,matchesRole):undefined;
+        if(chatSpark){
+          const content=JSON.stringify({chatSpark}),size=estimateText(content);
+          if(size<=memoryRoom(built)){
+            built.messages.splice(-built.currentCount,0,{role:'user',content});
+            built.tokens.app+=size;
+          }
         }
       }
       const messageIndex=built.messages.filter(message=>message.role!=='system').length-1;

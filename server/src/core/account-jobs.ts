@@ -5,6 +5,7 @@ import {readWakeReply,wakeGuidance,wakeRequest} from './wake-model.ts';
 import {accountAgents,duringOutreach,roleEvents,sendContact,skipContact} from './agent-runtime.ts';
 import {outreachContext} from '../context.ts';
 import {activityContext} from './activity-context.ts';
+import {chatZone,sparkFact} from '../business/chat-spark.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {decideOutreach,type SenseReader} from './sense-tool.ts';
@@ -196,7 +197,8 @@ async function idleContact({role,zone,independent,format,mcp,voiceCall,proactive
   // Only the most recent scheduled check is eligible. Never replay missed ticks.
   const scheduled=run?run.opportunity.at:idleSlot(event.state,now,openedAt);
   if(scheduled===undefined)return {};
-  const localTime=timeAware?new Intl.DateTimeFormat('en-GB',{timeZone:zone,dateStyle:'full',timeStyle:'short'}).format(now):undefined;
+  const displayTime=(timeZone:string)=>new Intl.DateTimeFormat('en-GB',{timeZone,dateStyle:'full',timeStyle:'short'}).format(now);
+  const localTime=timeAware?displayTime(zone):undefined;
   const id=randomUUID();
   const payload={localTime,trigger:'idle',...context,...sourceTurn&&board?.recent.length&&{recentDesktopNotes:board.recent},...(format?.stickers&&{stickers:format.stickers})};
   const projection=run&&wakeRequest(payload,run.turn,48000);
@@ -228,6 +230,20 @@ async function idleContact({role,zone,independent,format,mcp,voiceCall,proactive
   let apps:ReturnType<typeof outreachApps>|undefined;
   try{
     if(!current())return {};
+    // An optional topic cannot create a wake, displace another context item
+    // or change the existing authorization and budget gates.
+    if(repo.chatSparks&&chatZone.safeParse(zone).success){
+      const snapshot=repo.chatSparks(zone,now,{role});
+      // A travelling device may show a different time from the account day.
+      const showTime=timeAware&&(snapshot.zone===zone||displayTime(snapshot.zone)===localTime);
+      const chatSpark=sparkFact(snapshot,showTime?now:undefined);
+      if(chatSpark){
+        const enriched={...JSON.parse(request),chatSpark};
+        const text=JSON.stringify(enriched);
+        if(Buffer.byteLength(text)<=(run?48000:32000)&&
+            (!run||Buffer.byteLength(JSON.stringify({...enriched,wake:undefined}))<=32000))request=text;
+      }
+    }
     const history=recent;
     apps=mcp?outreachApps(repo,role,zone,now,owner&&proactiveActions?
       {owner,history,...singleDecision&&{inlineGeneration:!!inlineGeneration}}:undefined,owner):undefined;

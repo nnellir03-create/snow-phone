@@ -1,8 +1,8 @@
-/* global createDesktopLayout */
+/* global createDesktopLayout, desktopCompact */
 function createHome({phoneDialogs,state,apps,systemLocale,systemText,view,esc,role,name,avatar,button,heading,
     visibleInChat,save,localDay,peekClock,accountMode,habitButton,activePartner,daysTogether,
     desktopNotePreview,refreshPlannedDesktopNote,quoteText,uiIcon,voiceAddressText,gardenText,
-    refreshDailyInvitation,hideDesktopIconEdit,shopDate,render,desktopCardHeight},linked){
+    refreshDailyInvitation,hideDesktopIconEdit,shopDate,render,desktopCardHeight,desktopVideo},linked){
 // A desktop shortcut is not a grant to inspect another app.
 const desktopApps=apps.filter(([label])=>label!=='钱包');
 if(accountMode)desktopApps.push(['感知','<path d="M3 9a9.5 9.5 0 0 1 18 0M3 16a9.6 9.6 0 0 0 18 0M1.5 12.7h6l3-6 3 10.5 3-5.2h6"/>']);
@@ -12,13 +12,26 @@ const habitWidgets={
   'habit-steps':{label:'步数',goal:10000,unit:'步',icon:'M31 4c-10 0-15 9-17 19-2 11 0 23 7 29 6 5 15 3 20-4 7-11 6-29 1-38C39 6 35 4 31 4ZM25 61l15-4 4 12c2 7-2 14-8 15-7 2-13-2-14-9ZM69 17c10 0 15 9 17 19 2 11 0 23-7 29-6 5-15 3-20-4-7-11-6-29-1-38 3-4 7-6 11-6ZM75 74l-15-4-4 12c-2 7 2 14 8 15 7 2 13-2 14-9Z'}
 };
 const habitIds=Object.keys(habitWidgets);
-const {desktopRows,desktopPageStart,desktopPageFor,desktopLayout,habitRing}=createDesktopLayout(desktopApps,habitIds);
+const {desktopRows,desktopPageStart,desktopLayout,habitRing,tilePages,swapTiles}=createDesktopLayout(desktopApps,habitIds);
+function pageItems(page){
+  return (tilePages(state,desktopLayout(state).count)[page]||[]).filter(id=>id!=='video'||desktopVideo.hasVideo());
+}
+function pageSlots(page){return pageItems(page).filter(Number.isInteger);}
+function desktopPageFor(slot){return tilePages(state,desktopLayout(state).count).findIndex(row=>row.includes(slot));}
+function swapDesktopItem(id,{card,slot}){
+  const {count,slots}=desktopLayout(state);
+  if(slot!==undefined&&!slots[slot])return false;
+  if(!swapTiles(state,count,id,card??slot))return false;
+  const order=state.settings.desktopTileOrder.flat().filter(item=>['ourDays','recent','board'].includes(item));
+  if(order.length===3)state.cards=order;
+  return true;
+}
 let desktopPage=0;
 let desktopSlide='';
 let desktopBoardStatus='';
 function changeDesktopPage(direction,allowNew=false){
   const {count}=desktopLayout(state),next=desktopPage+direction;
-  if(next<0||(next>=count&&!allowNew))return;
+  if(next<0||next>=64||(next>=count&&(!allowNew||state.settings.desktopLayoutLocked)))return;
   if(next>=count){state.desktopPageCount=next+1;save();}
   desktopPage=next;
   desktopSlide=direction>0?'next':'previous';
@@ -38,6 +51,7 @@ function desktopGraphic(label,style=state.appIconStyles?.[label]){
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">'+paths+'</svg></span>';
 }
 function editDesktopIcon(label){
+  if(state.settings.desktopLayoutLocked)return;
   if(!desktopApps.some(([name])=>name===label)||document.querySelector('.desktop-icon-editor[open]'))return;
   const dialog=document.createElement('dialog');
   dialog.className='message-dialog desktop-icon-editor';
@@ -45,7 +59,7 @@ function editDesktopIcon(label){
   const preview=desktopGraphic(label);
   const {slots,count}=desktopLayout(state), firstPage=desktopPageFor(slots.indexOf(label));
   const pages=Array.from({length:count},(_,page)=>{
-    const space=slots.slice(desktopPageStart(page),desktopPageStart(page+1)).includes(null);
+    const space=pageSlots(page).some(i=>slots[i]===null);
     return '<option value="'+page+'" '+(page===firstPage?'selected':space?'':'disabled')+'>第 '+(page+1)+' 页</option>';
   }).join('');
   dialog.innerHTML='<form><h2>编辑图标</h2><div class="desktop-icon-preview"><div class="app">'+preview+esc(label)+'</div></div>'+
@@ -71,9 +85,8 @@ function editDesktopIcon(label){
     (state.appIconStyles??={})[label]={shape:form.elements.shape.value,tone:form.elements.tone.value};
     const destination=Number(form.elements.desktopPage.value);
     if(destination!==firstPage){
-      const start=desktopPageStart(destination);
-      const empty=slots.slice(start,desktopPageStart(destination+1)).indexOf(null);
-      if(empty>=0){slots[slots.indexOf(label)]=null;slots[start+empty]=label;desktopPage=destination;}
+      const empty=pageSlots(destination).find(i=>slots[i]===null);
+      if(empty!==undefined){slots[slots.indexOf(label)]=null;slots[empty]=label;desktopPage=destination;}
     }
     saveDesktopOrder(slots);
     dialog.close();
@@ -89,9 +102,7 @@ function editDesktopIcon(label){
   phoneDialogs.show(dialog);
 }
 function desktopCardOrder(){
-  const ids=['ourDays','recent','board'];
-  if(!state.cards?.includes('ourDays'))return ids;
-  return [...new Set([...state.cards.filter(id=>ids.includes(id)),...ids])];
+  return pageItems(desktopPage).filter(id=>typeof id==='string');
 }
 function desktopChar(){
   return state.roles.find(char=>char.id===(linked.togetherSpace.coupleRoleId||state.coupleDesktopRoleId))||role()||state.roles[0];
@@ -104,10 +115,10 @@ function recentDialogue(text){
   const sentence=Array.from(new Intl.Segmenter('zh',{granularity:'sentence'}).segment(line)).at(-1).segment.trim();
   return quoted?quoted[0]+sentence+quoted.at(-1):sentence;
 }
-function desktopCards(){
+function desktopCards(ids){
   const roles=new Map(state.roles.map(r=>[r.id,r]));
   let latest;
-  for(const message of state.messages){
+  if(ids.includes('recent'))for(const message of state.messages){
     if((message.author!=='char'&&message.author!=='assistant')||!roles.has(message.role)||message.revoked||!visibleInChat(message))continue;
     if(!(typeof message.text==='string'&&message.text.trim()||message.photo||message.recording||message.generatedVoice))continue;
     if(!latest||(message.createdAt||0)>=(latest.createdAt||0))latest=message;
@@ -122,26 +133,47 @@ function desktopCards(){
     recent:['最近消息',recent?'chat':'messages','<div class="row hero">'+(recent?'<span class="recent-name" data-keep-language>'+esc(recent.name||'Char')+'</span>'+voiceAddressText('：',': '):'')+'<p'+(latest?.text?' data-keep-language':'')+'>'+esc(preview||'打开通讯开始聊天')+'</p></div>',recent],
     board:['留言板','desktopBoard',desktopNotePreview()]
   };
-  return '<div class="desktop-cards">'+desktopCardOrder().map(id=>{
+  return Object.fromEntries(ids.map(id=>{
     const [title,target,content,r]=cards[id];
-    return '<article class="glass card" data-card="'+id+'" style="--card-height:'+(id==='recent'?0:desktopCardHeight(id))+'px"><div class="row card-heading" tabindex="0" role="group" aria-label="调整'+title+'位置，使用方向键">'+button(title,target,id==='board'?'link card-title':'link').replace('type="button"',r?'type="button" data-role="'+esc(r.id)+'"':'type="button"')+'</div><div class="desktop-card-content">'+content+'</div>'+(id==='recent'?'':'<button type="button" class="card-resize" aria-label="'+(systemLocale()==='en'?'Resize card':'调整卡片高度')+'" title="'+(systemLocale()==='en'?'Drag to resize':'拖动调整高度')+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 13 3M3 8v5h5M8 3h5v5"/></svg></button>')+'</article>';
-  }).join('')+'</div>';
+    return [id,'<article class="glass card" data-card="'+id+'" style="--card-height:'+(id==='recent'?0:desktopCardHeight(id))+'px"><div class="row card-heading" tabindex="0" role="group" aria-label="调整'+title+'位置，使用方向键">'+button(title,target,id==='board'?'link card-title':'link').replace('type="button"',r?'type="button" data-role="'+esc(r.id)+'"':'type="button"')+'</div><div class="desktop-card-content">'+content+'</div>'+(id==='recent'?'':'<button type="button" class="card-resize" aria-label="'+(systemLocale()==='en'?'Resize card':'调整卡片高度')+'" title="'+(systemLocale()==='en'?'Drag to resize':'拖动调整高度')+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 13 3M3 8v5h5M8 3h5v5"/></svg></button>')+'</article>'];
+  }));
 }
 function home({slots,count}){
   linked.habitsApi.habitDisplayDay=localDay();
   desktopPage=Math.min(desktopPage,count-1);
-  const pageStart=desktopPageStart(desktopPage);
-  const visible=slots.slice(pageStart,desktopPageStart(desktopPage+1));
-  const widgets=desktopPage===0?desktopCards():'';
+  const items=pageItems(desktopPage),s=state.settings;
+  const textIds=items.filter(id=>['recent','board','ourDays'].includes(id));
+  const markup=textIds.length?desktopCards(textIds):{};
+  markup.music='<div class="desktop-music-slot" data-card="music"></div>';
+  markup.video='<div class="desktop-video-slot" data-card="video"></div>';
   const clock=desktopPage===0?'<div class="clock"><strong id="clock"></strong><span id="today" class="pill"></span></div>':'';
-  return clock+widgets+'<section class="desktop-application-space" style="--desktop-rows:'+desktopRows+'" tabindex="0" aria-label="滑动切换桌面页"><div class="apps" aria-label="桌面应用">'+visible.map((label,index)=>{
-    if(habitIds.includes(label))return '<div class="desktop-slot" data-app-slot="'+(pageStart+index)+'">'+habitButton(label)+'</div>';
+  function appSlot(index){
+    const label=slots[index];
+    if(habitIds.includes(label))return '<div class="desktop-slot" data-app-slot="'+index+'">'+habitButton(label)+'</div>';
     const target=label==='感知'?'sense':label;
     const app=label?button(desktopGraphic(label)+'<span class="desktop-app-label">'+esc(label==='游戏大厅'?'游戏':label)+'</span>',target,'app').replace('data-go=','data-desktop-app="'+esc(label)+'" data-go='):'';
     const editLabel=systemLocale()==='en'?'Edit '+systemText(label)+' icon':'编辑 '+label+' 图标';
     const edit=label?'<button type="button" class="desktop-icon-edit" data-icon-edit="'+esc(label)+'" aria-label="'+esc(editLabel)+'" hidden>'+uiIcon('pencil')+'</button>':'';
-    return '<div class="desktop-slot" data-app-slot="'+(pageStart+index)+'">'+app+edit+'</div>';
-  }).join('')+'</div></section>';
+    return '<div class="desktop-slot" data-app-slot="'+index+'">'+app+edit+'</div>';
+  }
+  const square=desktopPage>0||s.desktopCardPages?.board!==undefined||items.slice(0,items.indexOf('board')).some(Number.isInteger);
+  const mixed=items.some((id,i)=>typeof id==='string'&&
+    ((id==='board'&&square)||items.slice(0,i).some(Number.isInteger)));
+  const inGrid=id=>Number.isInteger(id)||(id==='board'&&square);
+  const first=items.findIndex(inGrid);
+  const split=first<0?items.length:first;
+  const top=items.slice(0,split),rest=items.slice(split);
+  // A run of text cards shares its original drag surface and spacing.
+  const widgets=top.map((id,i)=>{
+    if(!textIds.includes(id))return markup[id];
+    return (textIds.includes(top[i-1])?'':'<div class="desktop-cards">')+markup[id]+
+      (textIds.includes(top[i+1])?'':'</div>');
+  }).join('');
+  const grid=rest.map(id=>Number.isInteger(id)?appSlot(id):
+    '<div class="desktop-grid-card desktop-cards'+(id==='board'?' desktop-grid-board':'')+'">'+markup[id]+'</div>').join('');
+  const four=mixed||desktopPage>0||rest.length>3;
+  return clock+widgets+'<section class="desktop-application-space'+(four?' desktop-four':'')+(mixed?' desktop-mixed':'')+
+    '" style="--desktop-rows:'+desktopRows+'" tabindex="0" aria-label="滑动切换桌面页"><div class="apps" aria-label="桌面应用">'+grid+'</div></section>';
 }
 function desktopBoard(){
   const char=desktopChar(), notes=state.desktopNotes||[],plan=state.desktopNotePlan;
@@ -161,6 +193,18 @@ function desktopBoard(){
       '<p class="muted">还没有留言。</p>')+'</div>';
 }
 function clickHome(b,action){
+  if(action==='desktopVideoSettings'){void desktopVideo.edit();return;}
+  if(action==='desktopRecommended'){
+    if(!state.settings.desktopLayoutLocked){
+      const slots=tilePages(state,desktopLayout(state).count).map(row=>row.filter(Number.isInteger));
+      Object.assign(state.settings,{desktopCompact:true,desktopCardPages:{video:0,ourDays:0,recent:0,music:1,board:1},desktopTileOrder:slots});
+      state.cards=['ourDays','recent','board'];
+      save();render();
+      const group=view.querySelector('[data-card-positions]');
+      if(group)group.open=true;
+    }
+    return;
+  }
   if(b.dataset.iconEdit){editDesktopIcon(b.dataset.iconEdit);return;}
   if(b.dataset.desktopPage){
     const next=Number(b.dataset.desktopPage);
@@ -177,6 +221,10 @@ function clickHome(b,action){
 
 function desktopSnapshot(){return desktopLayout(state);}
 function mountPagination(desktop){
+  desktopVideo.mount();
+  view.classList.toggle('desktop-no-labels',Boolean(desktop&&state.settings.desktopHideLabels));
+  view.classList.toggle('desktop-compact',Boolean(desktop&&desktopCompact(state.settings)));
+  view.classList.toggle('desktop-locked',Boolean(desktop&&state.settings.desktopLayoutLocked));
   view.classList.toggle('desktop-app-page',Boolean(desktop)&&desktopPage>0);
   if(desktop&&desktopSlide)view.classList.add('desktop-slide-'+desktopSlide);
   const pagination=document.querySelector('#desktopPagination');
@@ -185,10 +233,15 @@ function mountPagination(desktop){
     const label=systemLocale()==='en'?'Page '+(index+1):'第 '+(index+1)+' 页';
     return '<button type="button" data-desktop-page="'+index+'" aria-label="'+label+'"'+(index===desktopPage?' aria-current="page"':'')+'></button>';
   }).join(''):'';
+  const active=pagination.querySelector('[aria-current]');
+  if(active&&pagination.scrollWidth>pagination.clientWidth){
+    const dot=active.getBoundingClientRect(),bar=pagination.getBoundingClientRect();
+    pagination.scrollLeft+=dot.left+dot.width/2-bar.left-bar.width/2;
+  }
   if(desktop)desktopSlide='';
 }
 
-  return {desktopSnapshot,mountPagination,habitWidgets,habitIds,desktopPageStart,desktopPageFor,desktopLayout,habitRing,
+  return {desktopSnapshot,mountPagination,habitWidgets,habitIds,desktopPageStart,desktopPageFor,desktopLayout,habitRing,pageSlots,swapDesktopItem,
     changeDesktopPage,saveDesktopOrder,editDesktopIcon,desktopCardOrder,desktopChar,home,
     desktopBoard,clickHome,get desktopPage(){return desktopPage;},
     set desktopPage(value){desktopPage=value;},get desktopSlide(){return desktopSlide;},

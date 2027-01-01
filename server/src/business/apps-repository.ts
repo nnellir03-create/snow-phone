@@ -30,7 +30,18 @@ const decode=(row:Row)=>({...row,value:JSON.parse(row.payload) as Profile,payloa
 const desktopApps=['通讯','日历','情侣空间','外卖','查手机','购物','钱包','备忘录','听歌','世界书','阅读','游戏大厅','X 论坛','玩具','感知'] as const;
 const slots=new Set<string>([...desktopApps,'habit-water','habit-meals','habit-steps']);
 const maxPages=64;
+const desktopCards=z.enum(['ourDays','recent','board','music','video']);
+const desktopSlot=z.int().min(0).max(3+(maxPages-1)*28-1);
 const desktopFields={
+  desktopHideLabels:z.boolean(),
+  desktopCompact:z.boolean(),
+  desktopLayoutLocked:z.boolean(),
+  desktopCardPages:z.partialRecord(desktopCards,z.int().min(-1).max(maxPages-1)),
+  desktopTileOrder:z.array(z.array(z.union([desktopCards,desktopSlot])).max(3+(maxPages-1)*28+5)).max(maxPages)
+    .refine(rows=>{
+      const items=rows.flat();
+      return new Set(items).size===items.length;
+    }),
   appOrder:z.custom(value=>{
     if(!Array.isArray(value)||value.length>3+(maxPages-1)*28)return false;
     const used=value.filter(label=>label!==null);

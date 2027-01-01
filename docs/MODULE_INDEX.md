@@ -15,7 +15,8 @@
 | 梦境花园 | [玩法与存档](DREAM_GARDEN.md) · [交互](../frontend/dream-garden.js) · [生长与解锁](../frontend/dream-plants.js) · [画面](../frontend/dream-scene.js) · [角色到访](../server/src/core/dream-garden.ts) |
 | 记忆页面与来源绑定 | [页面、请求和历史](../frontend/memory-preview.js) · [角色与后台频道](../frontend/memory-binding.js) · [图谱](../frontend/memory-network.js) · [资料与事实](../frontend/memory-catalog.js) · [信件](../frontend/memory-letters.js) · [设置与详情](../frontend/memory-settings.js) |
 | 前端样式与加载顺序 | [入口](../小手机.html) · [基础](../frontend/base.css) · [通讯](../frontend/communication.css) · [应用](../frontend/apps.css) · [布局](../frontend/layout.css) · [记忆图谱](../frontend/memory.css) · [后置样式](../frontend/overrides.css) |
-| 桌面、显示与语言 | [应用目录](../frontend/catalog.js) · [桌面布局与分页](../frontend/desktop.js) · [本地化](../frontend/localization.js) · [字体](../frontend/fonts.js) |
+| 桌面、显示与语言 | [应用目录](../frontend/catalog.js) · [桌面布局与视频](FRONTEND.md#桌面布局与视频) · [分页](../frontend/desktop.js) · [本地化](../frontend/localization.js) · [字体](../frontend/fonts.js) |
+| 桌面音乐、私聊时间与火花 | [第二页音乐卡片](FRONTEND.md#第二页音乐卡片) · [消息时间](../frontend/chat-history.js) · [左滑](../frontend/press-events.js) · [火花展示](../frontend/chat-sparks.js) · [按日统计](../server/src/business/chat-spark.ts) · [主动联系](WAKE_V2.md#聊天火花与主动联系) |
 | 本地时间、钱包 | [时钟](../frontend/clock.js) · [账本计算](../frontend/wallet.js) · [钱包结算](../frontend/ledger.js) · [提交协调](../frontend/persistence.js) |
 | 前端资源访问 | [共享白名单与 HTTP 分组](../snow-phone-music.cjs) · [Fastify](../server/src/core/app.ts) · [静态资源测试](../tests/music-entry.test.cjs) |
 | HTTP 客户端、登录与 CSRF | [core-client.js](../ai/core-client.js) |

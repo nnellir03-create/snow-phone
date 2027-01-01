@@ -503,7 +503,8 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       musicListRole,forumPilot,phonePilot,syntheticNoteRead,reader,taskPilot,agents,chat?.transport,
       ownerRegister?authority?.repo.conversations:undefined,sense,
       hasAccount?req=>accountActive(req)&&authority.repo.timeAware():undefined,amber,accountActive,plugins,
-      authority?.repo.conversations,accountId?authority?.repo:undefined,!syntheticLegacyTurns);
+      authority?.repo.conversations,accountId?authority?.repo:undefined,!syntheticLegacyTurns,
+      !accountId&&!accountActive&&!authority&&!businessProfiles&&!proxy);
   },serverFactory(handler){
     return createServer((req,res)=>{
       if(proxy&&!proxy.accept(req)){res.writeHead(403).end();return;}

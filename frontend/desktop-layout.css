@@ -1,0 +1,88 @@
+/* The dock is independent of the page indicator. Preserve the full drag targets. */
+.desktop-pagination{
+  display:flex;align-self:center;align-items:center;flex:none;max-width:100%;
+  overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;
+  height:30px;margin:-3px auto 5px;padding:0 16px;border-radius:999px;
+  background:transparent;
+  box-shadow:inset 0 1px 1px #ffffff70,inset 0 -1px 1px #ffffff36,0 1px 5px #12141d1c;
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+}
+.desktop-pagination[hidden]{display:none}
+.desktop-pagination button{
+  display:grid;place-items:center;flex:0 0 15px;height:100%;padding:0;background:none;
+  border-radius:999px;outline-offset:-2px;touch-action:manipulation
+}
+.desktop-pagination button:first-child{padding-left:7px;flex-basis:22px;margin-left:-7px}
+.desktop-pagination button:last-child{padding-right:7px;flex-basis:22px;margin-right:-7px}
+.desktop-pagination button::before{content:"";width:7px;height:7px;border-radius:50%;background:#a4a4aa;opacity:.55}
+[data-appearance=dark] .desktop-pagination button::before{background:#fff;opacity:.34}
+.desktop-pagination button[aria-current=page]::before{background:#fff;opacity:1}
+/* Keep a flat white dot legible on a plain white desktop. */
+:root:not([data-appearance=dark]) .desktop-pagination button[aria-current=page]::before{outline:.5px solid #14162224}
+.desktop-pagination button.app-drop{background:#ffffff45;outline:2px solid var(--accent);outline-offset:-2px}
+.desktop-video-slot{width:min(100%,calc(75% + var(--desktop-icon-size)));align-self:center}
+.desktop-view.desktop-locked .card-heading{cursor:default;touch-action:pan-y}
+.desktop-view.desktop-locked :is(.card-resize,.desktop-icon-edit),.desktop-grid-board .card-resize{display:none}
+.desktop-view.desktop-no-labels .desktop-app-label{
+  position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap
+}
+.desktop-view.desktop-no-labels .desktop-application-space .app:not(.habit-widget){gap:0}
+.desktop-view .desktop-application-space.desktop-four .apps{grid-template-columns:repeat(4,minmax(0,1fr))}
+.desktop-view .desktop-grid-card.desktop-cards{
+  grid-column:1/-1;min-width:0;align-self:start;padding:0;width:calc(75% + var(--desktop-icon-size));
+  justify-self:center;margin-block:0 14px
+}
+.desktop-view .desktop-grid-card :is(.desktop-music-slot,.desktop-video-slot){width:100%;padding:0}
+.desktop-view .desktop-application-space.desktop-mixed{flex:none;min-height:auto}
+.desktop-view .desktop-application-space.desktop-mixed .apps{
+  grid-template-rows:none;grid-auto-rows:auto;grid-auto-flow:row;column-gap:0;align-items:start;flex:none
+}
+.desktop-view .desktop-mixed .desktop-slot{min-height:68px}
+.desktop-view .desktop-grid-card.desktop-grid-board{
+  grid-column:span 2;grid-row:span 2;width:calc(50% + var(--desktop-icon-size));aspect-ratio:1;
+  grid-template-rows:minmax(0,1fr);align-self:start;margin:0
+}
+.desktop-view .desktop-grid-board .card[data-card=board]{
+  min-height:0;min-width:0;height:100%;max-height:100%;padding:clamp(8px,3.3cqi,14px);
+  border-radius:18px;grid-template-rows:auto minmax(0,1fr);overflow:hidden;
+  box-shadow:0 4px 13px -3px #17182e1b,0 0 0 1px #80808918
+}
+.desktop-view .desktop-grid-board .card .desktop-card-content{align-content:stretch;min-height:0}
+.desktop-grid-board [data-desktop-note-preview]{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.desktop-grid-board [data-desktop-note-preview] p{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.desktop-grid-board [data-desktop-note-preview] .desktop-note-signature{
+  flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:auto
+}
+.desktop-view .desktop-grid-board .card .card-heading .card-title{font-size:clamp(12px,4cqi,15px)}
+.desktop-view .desktop-grid-board .card p{font-size:clamp(11px,3.6cqi,13px);line-height:1.5}
+.desktop-view .desktop-grid-board .card-heading{min-height:22px}
+/* Three center-to-center intervals and one square fill the player's width. */
+.desktop-view.desktop-compact .desktop-four .apps{
+  --face:calc((75cqi + 48px) / 5.38);
+  --stride:calc(1.6 * var(--face));
+  align-self:center;flex:none;width:calc(5.84 * var(--face));gap:0;
+  grid-template-rows:none;grid-auto-rows:auto;align-items:start
+}
+.desktop-view.desktop-compact.desktop-no-labels .desktop-four .apps{--stride:calc(1.46 * var(--face))}
+.desktop-view.desktop-compact .desktop-four .apps .desktop-slot{min-height:var(--stride)}
+.desktop-view.desktop-compact .desktop-four .app .desktop-app-icon{
+  width:var(--face);border-radius:28%
+}
+.desktop-view.desktop-compact .desktop-four .desktop-app-icon[data-shape=circle]{border-radius:50%}
+.desktop-view.desktop-compact .desktop-four .desktop-app-icon[data-shape=square]{border-radius:8px}
+.desktop-view.desktop-compact .desktop-four .desktop-app-icon svg{width:calc(.535 * var(--face));height:auto;aspect-ratio:1}
+.desktop-view.desktop-compact .desktop-four .app:not(.habit-widget){
+  gap:calc(.068 * var(--face));font-size:clamp(11px,calc(.205 * var(--face)),12px)
+}
+.desktop-view.desktop-compact .desktop-four .app .desktop-app-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.desktop-view.desktop-compact .desktop-four .desktop-grid-card{width:calc(5.38 * var(--face))}
+.desktop-view.desktop-compact .desktop-four .desktop-grid-board{
+  width:calc(2.46 * var(--face));margin-top:calc((var(--stride) - 1.46 * var(--face)) / 2)
+}
+.desktop-view.desktop-compact .desktop-four .habit-ring{width:var(--face)}
+.desktop-view.desktop-compact>.desktop-cards{width:min(100%,calc(75% + var(--desktop-icon-size)));align-self:center;padding:0}
+.desktop-view.desktop-compact .desktop-four .desktop-icon-edit{right:max(0px,calc((100% - var(--face) - 10px)/2))}
+.settings-list [data-card-positions] summary{padding:13px 16px;cursor:pointer}
+.settings-list [data-card-positions] .muted{padding:0 16px 12px;line-height:1.5}
+.settings-list [data-card-positions] .check{padding-block:6px}
+.settings-list [data-card-positions] summary::marker{color:var(--ink-secondary)}

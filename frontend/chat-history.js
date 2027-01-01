@@ -198,14 +198,23 @@ function chatIndices(id){
   });
   return indices;
 }
-function timelineBubble(index){
+function datedRow(message,html,info){
+  if(!info?.short)return html;
+  const time=message.createdAt;
+  const {separator,divider,short}=info;
+  const heading=separator?'<time class="archive-time" data-stamp="'+time+'" data-keep-language>'+esc(divider)+'</time>':'';
+  return heading+'<div class="chat-time-row'+(message.author==='user'?' from-user':'')+'">'+html+
+    '<time class="chat-sent-at" data-keep-language datetime="'+new Date(time).toISOString()+'">'+short+'</time></div>';
+}
+function timelineBubble(index,stamp){
   const message=state.messages[index];
-  return renderBubble(message,index)+(message.mock?'<small data-chat-mock>模拟回复</small>':'');
+  const html=renderBubble(message,index);
+  return datedRow(message,html,html&&stamp?.(message.createdAt))+(message.mock?'<small data-chat-mock>模拟回复</small>':'');
 }
 function inlineHistory(history,rows,from,until,liveIndices){
   const {char,id}=history;
-  if(from===Infinity)return liveIndices.map(timelineBubble).join('');
-  const stamp=rows.length&&archiveClock(systemLocale());
+  const stamp=archiveClock(systemLocale());
+  if(from===Infinity)return liveIndices.map(index=>timelineBubble(index,stamp)).join('');
   const events=[];
   const inRange=time=>time>=from&&time<until;
   function addDiary(time,entry){
@@ -231,14 +240,13 @@ function inlineHistory(history,rows,from,until,liveIndices){
     if(count%100===0)html+='<div class="archive-block">';
     const m=row.profile;
     through(m.createdAt);
-    const {label,separator}=stamp(m.createdAt);
-    if(separator)html+='<time class="archive-time">'+esc(label)+'</time>';
-    html+=archivedChatRow(row,char,label);
+    const info=stamp(m.createdAt);
+    html+=datedRow(m,archivedChatRow(row,char,info.label),info);
     if(++count%100===0||count===rows.length)html+='</div>';
   }
   for(const position of liveIndices){
     through(state.messages[position].createdAt);
-    html+=timelineBubble(position);
+    html+=timelineBubble(position,stamp);
   }
   through(Infinity);
   return html;
@@ -276,7 +284,9 @@ async function fetchEarlierChat(h){
     if(!control)return;
     const first=!h.rows.length,start=next?items[0].profile.createdAt:-Infinity;
     const html=inlineHistory(h,items,start,h.start,first?chatIndices(h.id):[]);
-    const anchor=control.nextElementSibling;
+    const previous=control.nextElementSibling;
+    const heading=!first&&previous?.querySelector('.archive-time');
+    const anchor=heading?.nextElementSibling||previous;
     const follow=first&&(emptyArchive(thread)||thread.scrollHeight-thread.scrollTop-thread.clientHeight<32);
     const top=!follow&&anchor?.getBoundingClientRect().top;
     if(first){
@@ -292,6 +302,12 @@ async function fetchEarlierChat(h){
     h.after=next;
     h.loading=false;
     control.outerHTML=archiveControls(h)+cachedPictures(html);
+    // The first loaded row used to be a page boundary. Recheck it against its new predecessor.
+    if(heading&&items.length){
+      const stamp=archiveClock(systemLocale());
+      stamp(items.at(-1).profile.createdAt);
+      if(!stamp(Number(heading.dataset.stamp)).separator)heading.remove();
+    }
     if(follow)thread.scrollTop=thread.scrollHeight;
     else if(anchor?.isConnected)thread.scrollTop+=anchor.getBoundingClientRect().top-top;
   }catch{
@@ -439,11 +455,12 @@ function chatTimeline(id){
   const size=50;
   const grouped=indices.length>size*2?Math.floor((indices.length-size)/size)*size:0;
   let html=earlier;
+  const stamp=archiveClock?.(systemLocale());
   for(let i=0;i<indices.length;i++){
     const position=indices[i],message=state.messages[position];
     if(i<grouped&&i%size===0)html+='<div class="chat-history-block">';
     while(entries[index]&&diaryTime(entries[index])<=message.createdAt)html+=diaryNotice(entries[index++]);
-    html+=signedThrough(message.createdAt)+timelineBubble(position);
+    html+=signedThrough(message.createdAt)+timelineBubble(position,stamp);
     if(i<grouped&&(i+1)%size===0)html+='</div>';
   }
   return html+entries.slice(index).map(diaryNotice).join('')+signedThrough(Infinity);

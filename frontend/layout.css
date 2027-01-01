@@ -1,3 +1,6 @@
+@import url("desktop-layout.css");
+@import url("desktop-placement.css");
+@import url("desktop-video.css");
 /* Find X9 portrait aspect ratio, scaled to the available viewport. */
 .phone,.phone.delivery-phone,.phone.shop-device,.phone.music-device,.phone.inspect-chat-device{
   width:min(100%,396px,calc((100dvh - 40px)*.45507246));
@@ -186,7 +189,8 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .desktop-icon-edit[hidden]{display:none}
 .desktop-icon-edit .ui-icon{width:17px;height:17px;padding:3px;border-radius:50%;background:var(--surface);box-shadow:0 1px 4px #0002}
 .apps.reordering .desktop-icon-edit{pointer-events:none}
-.desktop-application-space .app .desktop-app-icon{width:min(100%,48px);border-radius:15px}
+.desktop-view{--desktop-icon-size:48px}
+.desktop-application-space .app .desktop-app-icon{width:min(100%,var(--desktop-icon-size));border-radius:15px}
 .desktop-application-space .app:not(.habit-widget){
   gap:8px;font-size:clamp(11px,3.2cqi,12px);font-weight:400;line-height:1.2;
 }
@@ -206,12 +210,6 @@ body[data-snow-phone-motion=off] .desktop-cards .card{transition:none}
 .phone.moments-device>#view.screen{grid-auto-rows:minmax(100%,max-content)}
 .moments-device .cover-target,.moments-device .moments-cover{border-radius:0}
 .moments-device .moments-empty{padding:10px 14px;border-radius:var(--radius-card);background:var(--surface)}
-.desktop-pagination{display:flex;flex:none;justify-content:center;align-items:center;margin:-8px 0 2px}
-.desktop-pagination[hidden]{display:none}
-.desktop-pagination button{display:grid;place-items:center;width:28px;height:36px;padding:0;border-radius:var(--radius-pill);background:none}
-.desktop-pagination button::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ink-muted);opacity:.4}
-.desktop-pagination button[aria-current=page]::before{background:var(--ink);opacity:1}
-.desktop-pagination button.app-drop{background:var(--surface);outline:2px solid var(--accent);outline-offset:-2px}
 .desktop-board{display:grid;gap:10px}
 .desktop-board article{overflow-wrap:anywhere}
 .desktop-board article p{margin:6px 0 0}
@@ -408,6 +406,95 @@ input[type=range]::-webkit-slider-thumb{
 input[type=range]::-moz-range-track{height:3px;border-radius:99px;background:var(--range-rest)}
 input[type=range]::-moz-range-progress{height:3px;border-radius:99px;background:var(--range-fill)}
 input[type=range]::-moz-range-thumb{width:17px;height:17px;border:0;border-radius:50%;background:var(--range-thumb)}
+/* Keep the saved seven rows, including empty drop targets, below the second-page player. */
+/* The outer icon centers span three of the four columns. Include the two half-icons. */
+.desktop-music-slot{
+  container-type:inline-size;flex:none;padding-top:10px;align-self:center;
+  width:min(100%,calc(75% + var(--desktop-icon-size)));
+}
+.desktop-music-slot+.desktop-application-space .apps{flex:none;grid-template-rows:repeat(var(--desktop-rows),minmax(68px,auto))}
+.desktop-music{
+  position:relative;isolation:isolate;overflow:hidden;display:grid;align-items:center;
+  grid-template-columns:52% minmax(0,1fr);gap:5.5%;padding:4.6cqi 5.8cqi 4.6cqi 4cqi;
+  border-radius:8cqi;background:linear-gradient(120deg,#827f80,#44596b 78%);color:#fffaf6;
+  box-shadow:0 5px 16px #18223521;line-height:1.3;font-variant-numeric:tabular-nums;
+}
+.desktop-music>img{position:absolute;inset:-16%;width:132%;height:132%;object-fit:cover;filter:blur(24px) brightness(.55);z-index:-1}
+.desktop-music-art{position:relative;overflow:hidden;border-radius:4.4cqi;aspect-ratio:1;display:grid;place-items:center;background:linear-gradient(155deg,#b7bfc6,#455467);box-shadow:0 3px 12px #14233429}
+.desktop-music-art>.ui-icon{width:33%;height:auto;opacity:.75}
+.desktop-music-art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.desktop-music-art small{position:absolute;inset:auto 0 0;background:#000b;color:#fff;font-size:11px;overflow-wrap:anywhere}
+.desktop-music-art small:not(:empty){padding:7px}
+.desktop-music button{border:0;padding:0;display:grid;place-items:center;background:none;color:inherit}
+.desktop-music-open{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;z-index:1}
+.desktop-music-open:focus-visible{outline:2px solid currentColor;outline-offset:-5px}
+.desktop-music[data-idle]{
+  background:
+    radial-gradient(ellipse 51% 55% at 18% 115%,rgba(149,174,158,.42),transparent 76%),
+    radial-gradient(ellipse 50% 57% at 93% 112%,rgba(185,151,150,.34),transparent 77%),
+    radial-gradient(ellipse 84% 80% at 43% 10%,#97989c 0%,#87888c 48%,transparent 94%),
+    linear-gradient(154deg,#707176 0%,#77787a 47%,#575859 83%,#616163 100%);
+  box-shadow:0 5px 16px #171a2221,inset 0 1px 1px #ffffff4a,inset 0 -1px 1px #ffffff22,inset 0 -8px 30px #17181912;
+}
+/* Keep the same footprint as the loaded player, even on narrow screens. */
+.desktop-music[data-idle] :is(.desktop-music-art,.desktop-music-info){visibility:hidden}
+.desktop-music-idle-tile{
+  position:absolute;left:6.55%;top:10.2%;width:18.6%;aspect-ratio:1;display:grid;place-items:center;
+  border-radius:28%;background:linear-gradient(145deg,#ffffff33,#ffffff20);box-shadow:inset 0 0 1px #ffffff22;color:#ffffff4a;
+}
+.desktop-music-idle-tile svg{width:68%;height:68%;margin-left:3%;margin-bottom:2%}
+.desktop-music-output{position:absolute;right:6.55%;top:11.4%;width:8.4%;height:auto;color:#fffffff2}
+.desktop-music-idle-title{
+  position:absolute;left:6.55%;top:53.5%;transform:translateY(-50%);font-size:clamp(15px,5.18cqi,18px);
+  line-height:1.25;letter-spacing:.015em;font-weight:500;color:#ffffffd1;
+}
+.desktop-music-idle-actions{position:absolute;z-index:2;inset:auto 9% 7.3%;display:flex;align-items:center;justify-content:space-between;pointer-events:none;color:#fff}
+.desktop-music-idle-actions button{width:48px;height:44px;pointer-events:auto}
+.desktop-music-idle-actions button:disabled{opacity:.27;cursor:default}
+.desktop-music-idle-skip{width:clamp(20px,7.1cqi,25px);height:auto}
+.desktop-music-idle-actions [data-music=next] svg{transform:scaleX(-1)}
+.desktop-music-idle-play{width:clamp(23px,7.8cqi,28px);height:auto;margin-right:2px;opacity:.97}
+.desktop-music-info{min-width:0;padding-top:1.7cqi}
+.desktop-music-info :is(button,input){position:relative;z-index:2}
+.desktop-music-info button:disabled{opacity:.4;cursor:default}
+.desktop-music-title,.desktop-music-time,.desktop-music-buttons,.desktop-music-volume{display:flex;align-items:center;justify-content:space-between}
+.desktop-music-title{height:clamp(32px,9.7cqi,42px)}
+.desktop-music-title>div{min-width:0}
+.desktop-music-title :is(strong,span){display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.desktop-music-title strong{font-size:clamp(12.5px,3.5cqi,14px);font-weight:550;letter-spacing:.01em}
+.desktop-music-title span{font-size:clamp(11px,3cqi,12px);margin-top:2px;opacity:.84}
+.desktop-music-title button{justify-items:end;flex:none;width:clamp(36px,11cqi,44px);height:100%}
+.desktop-music-title button[aria-pressed=true]{color:#ff3349}
+.desktop-music-title .ui-icon{width:clamp(18px,5.4cqi,22px);height:auto;overflow:visible}
+.desktop-music-info input[type=range]{height:24px;display:block;--range-fill:#fffaf6;--range-rest:#ffffff59;--range-thumb:#fffaf6}
+.desktop-music-info input[type=range]::-webkit-slider-runnable-track{height:1.6px}
+.desktop-music-info input[type=range]::-webkit-slider-thumb{width:6px;height:6px;margin-top:-2.2px}
+.desktop-music-info input[type=range]:active::-webkit-slider-thumb{transform:scale(1.55)}
+.desktop-music-info input[type=range]::-moz-range-track{height:1.6px}
+.desktop-music-info input[type=range]::-moz-range-progress{height:1.6px}
+.desktop-music-info input[type=range]::-moz-range-thumb{width:6px;height:6px}
+.desktop-music-time{font-size:clamp(10px,2.75cqi,11px);line-height:1.15;opacity:.87;margin-top:-5px}
+.desktop-music-buttons{height:clamp(38px,11.4cqi,50px);margin:1px 0}
+.desktop-music-buttons button{width:min(44px,33.33%);height:100%}
+.desktop-music-buttons .ui-icon{width:clamp(16px,4.9cqi,21px);height:auto}
+.desktop-music-buttons #musicPlay .ui-icon{width:clamp(22px,6.45cqi,28px)}
+.desktop-music-volume{gap:5px}
+.desktop-music-volume .ui-icon{width:clamp(12px,3.45cqi,15px);height:auto}
+.desktop-music-beats{display:none;position:absolute;bottom:8%;left:8%;height:9%;align-items:end;gap:2.5px;filter:drop-shadow(0 1px 2px #0005)}
+.desktop-music-slot.playing .desktop-music-beats{display:flex}
+.desktop-music-beats i{width:2.5px;height:50%;border-radius:2px;background:currentColor;transform-origin:bottom}
+.desktop-music-beats i:nth-child(2){height:91%;animation-delay:-.45s}
+.desktop-music-beats i:nth-child(3){height:66%;animation-delay:-.14s}
+.desktop-music-beats i:nth-child(4){height:80%;animation-delay:-.64s}
+@keyframes desktop-music-wave{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-snow-phone-motion=off]) .desktop-music-beats i{animation-name:desktop-music-wave;animation-duration:.84s;animation-iteration-count:infinite;animation-direction:alternate}
+  body:not([data-snow-phone-motion=off]) .desktop-music-title .ui-icon{transition:fill .2s,color .2s}
+}
+@container(max-width:285px){
+  .desktop-music{padding:5.1cqi 4.35cqi 5.1cqi 3.7cqi;gap:4.6%}
+  .desktop-music-buttons{margin:0}
+}
 .settings-group{display:grid;gap:8px;min-width:0}
 .settings-group .settings-section-title{margin:0;padding-inline:8px}
 .settings-device .font-family-picker .settings-item[aria-pressed=true] .row-badge{color:var(--ink);font-weight:650}

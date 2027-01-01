@@ -1,3 +1,20 @@
+// Read preferences without materializing them in old saves.
+const desktopCardIds=['video','music','ourDays','recent','board'];
+function desktopCardPage(settings,id){
+  const page=settings.desktopCardPages?.[id];
+  return Number.isInteger(page)&&page>=-1&&page<64?page:id==='music'?1:0;
+}
+function desktopCompact(settings){
+  return settings.desktopCompact??Boolean(settings.desktopHideLabels||settings.desktopCardPages);
+}
+function setDesktopCardPage(settings,id,page){
+  if(settings.desktopLayoutLocked||!desktopCardIds.includes(id)||!Number.isInteger(page)||page< -1||page>=64)return;
+  settings.desktopCardPages={...settings.desktopCardPages,[id]:page};
+  // Retain the positions of unrelated cards and app slots.
+  if(Array.isArray(settings.desktopTileOrder)){
+    settings.desktopTileOrder=settings.desktopTileOrder.map(row=>row.filter(item=>item!==id));
+  }
+}
 function createDesktopLayout(desktopApps, habitIds) {
   const homeAppCount = 3;
   const desktopRows = 7;
@@ -65,7 +82,45 @@ function createDesktopLayout(desktopApps, habitIds) {
     return svg;
   }
 
-  return {desktopRows, desktopPageStart, desktopPageFor, desktopLayout, habitRing};
+  // Slot numbers stay stable, including empty drag targets. A card can trade
+  // places with a slot even when the original three home slots are all occupied.
+  function tilePages(state,count){
+    const settings=state.settings, order=settings.desktopTileOrder;
+    const cards=Array.isArray(state.cards)&&state.cards.includes('ourDays')?state.cards.filter(id=>['ourDays','recent','board'].includes(id)):[];
+    const sequence=[...new Set(['video','music',...cards,...desktopCardIds])];
+    const custom=Array.isArray(order)&&order.length<=count&&order.every(Array.isArray);
+    const seen=new Set();
+    const rows=Array.from({length:count},(_,page)=>{
+      const row=[];
+      for(const id of custom?order[page]||[]:[]){
+        if(seen.has(id))continue;
+        if(Number.isInteger(id)?id<0||id>=desktopPageStart(count):!desktopCardIds.includes(id)||desktopCardPage(settings,id)!==page)continue;
+        seen.add(id);row.push(id);
+      }
+      const missing=sequence.filter(id=>desktopCardPage(settings,id)===page&&!seen.has(id));
+      return [...missing,...row];
+    });
+    for(let slot=0;slot<desktopPageStart(count);slot++){
+      if(!seen.has(slot))rows[desktopPageFor(slot)].push(slot);
+    }
+    return rows;
+  }
+  function swapTiles(state,count,id,target){
+    const settings=state.settings;
+    if(settings.desktopLayoutLocked||!desktopCardIds.includes(id)||id===target)return false;
+    const rows=tilePages(state,count);
+    const from=rows.findIndex(row=>row.includes(id)),to=rows.findIndex(row=>row.includes(target));
+    if(from<0||to<0)return false;
+    const a=rows[from].indexOf(id),b=rows[to].indexOf(target);
+    rows[from][a]=target;rows[to][b]=id;
+    if(from!==to){
+      setDesktopCardPage(settings,id,to);
+      if(typeof target==='string')setDesktopCardPage(settings,target,from);
+    }
+    settings.desktopTileOrder=rows;
+    return true;
+  }
+  return {desktopRows, desktopPageStart, desktopPageFor, desktopLayout, habitRing,tilePages,swapTiles};
 }
 
 function createPhoneDock(dock,go,button,uiIcon){

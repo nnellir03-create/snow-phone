@@ -19,7 +19,9 @@ function roleList(target){
     const last=latest.get(id);
     return last?musicChatPreview(last)||quoteText(last):systemText('开始聊天');
   };
-  const rows=roles.map(r=>'<button class="grouped-row" data-role="'+r.id+'" data-go="'+target+'" data-role-name="'+esc(name(r).toLowerCase())+'">'+avatar(r)+'<span style="flex:1;min-width:0"><b>'+esc(name(r))+'</b>'+(target==='chat'?'<br><small>'+esc(lastChatPreview(r.id))+'</small>':'')+'</span><span class="row-chevron" aria-hidden="true">›</span></button>').join('');
+  const rows=roles.map(r=>'<button class="grouped-row" data-role="'+esc(r.id)+'" data-go="'+target+'" data-role-name="'+esc(name(r).toLowerCase())+'">'+avatar(r)+
+    '<span style="flex:1;min-width:0"><b>'+esc(name(r))+'</b>'+(target==='chat'?'<span data-chat-spark="'+esc(r.id)+'" data-keep-language hidden></span><br><small>'+esc(lastChatPreview(r.id))+'</small>':'')+
+    '</span><span class="row-chevron" aria-hidden="true">›</span></button>').join('');
   return '<div class="search-capsule">'+uiIcon('search')+'<input type="search" data-role-filter aria-label="'+placeholder+'" placeholder="'+placeholder+'"></div>'+
     (rows?'<div class="grouped-card">'+rows+'</div>':'<p class="muted" style="text-align:center;padding:24px 0">暂无角色</p>');
 }

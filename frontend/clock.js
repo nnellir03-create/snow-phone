@@ -22,25 +22,31 @@ function createPhoneClock(localDay) {
       utcOffsetMinutes:-now.getTimezoneOffset(),capturedAt:now.toISOString()};
   }
   // Each history page has its own separator and locale. Adjacent messages often share a minute.
-  function archiveClock(locale){
+  function archiveClock(locale,now=new Date()){
     const clock=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'});
-    let previous,minute,day,label;
+    const yesterday=new Date(now);
+    yesterday.setDate(now.getDate()-1);
+    const today=localDay(now),priorDay=localDay(yesterday);
+    let previous,minute,day,label,short,divider;
     return time=>{
       if(!Number.isFinite(time)||Math.abs(time)>8640000000000000){
         previous=undefined;
         return {label:'',separator:false};
       }
       const current=Math.floor(time/60000);
-      let separator=!previous||time-previous>=900000;
+      let separator=previous===undefined||time-previous>=900000;
       if(current!==minute){
         const date=new Date(time),nextDay=localDay(date);
         separator||=day!==nextDay;
         day=nextDay;
         minute=current;
         label=clock.format(date);
+        short=clockTime(date);
+        divider=day===today?(locale==='en'?'Today ':'今天 ')+short:
+          day===priorDay?(locale==='en'?'Yesterday ':'昨天 ')+short:label;
       }
       previous=time;
-      return {label,separator};
+      return {label,separator,short,divider};
     };
   }
   // The service owns deadlines. Merge simultaneous resume and timer reads, but

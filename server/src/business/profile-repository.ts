@@ -18,6 +18,7 @@ import type {DatabaseSync,StatementSync} from 'node:sqlite';
 import {openDatabase} from '../timed-sqlite.ts';
 import {ConversationRepository} from './conversation-repository.ts';
 import {installTimeline} from './chat-timeline.ts';
+import {chatSparks,type SparkScope} from './chat-spark.ts';
 import {conversationMigration} from './conversation-schema.ts';
 import type {ConversationImport} from './conversation-import.ts';
 import {LifeRepository,localDate} from './life-repository.ts';
@@ -133,6 +134,10 @@ export class ProfileRepository {
     this.checkWrite=guard;
   }
   assertActive(){this.checkWrite?.();}
+  chatSparks(zone:string,now=Date.now(),scope?:SparkScope){
+    this.assertActive();
+    return chatSparks(this.db,this.life.noteZone?.(zone)??zone,now,scope);
+  }
   assertBackgroundAuthority(guard:()=>void,generation:string){
     if(!this.checkWrite||this.checkWrite!==guard)throw Error('Background authority guard mismatch');
     this.assertActive();
