@@ -1,0 +1,29 @@
+.desktop-view [data-card]{-webkit-touch-callout:none;user-select:none}
+.desktop-view[data-swap-card] :is([data-card],[data-app-slot]){cursor:crosshair}
+.desktop-view[data-swap-card] [data-card] input{pointer-events:none}
+.desktop-view[data-swap-card="board"] [data-card="board"],
+.desktop-view[data-swap-card="recent"] [data-card="recent"],
+.desktop-view[data-swap-card="ourDays"] [data-card="ourDays"],
+.desktop-view[data-swap-card="music"] [data-card="music"],
+.desktop-view[data-swap-card="video"] [data-card="video"]{
+  outline:2px solid var(--ink);outline-offset:3px;border-radius:18px
+}
+.desktop-swap-notice{
+  flex:none;display:flex;gap:8px;justify-content:space-between;align-items:center;
+  background:var(--surface);color:var(--ink);border-radius:18px;box-shadow:var(--shadow-card);
+  margin:0 0 8px;padding:0 7px 0 14px;font-size:13px
+}
+.desktop-swap-notice button{flex:none;min-width:44px;min-height:44px;background:none;color:inherit;font-size:inherit}
+body>.message-dialog.desktop-placement{
+  inset:0;margin:auto;width:min(264px,calc(100% - 32px));height:fit-content;border-radius:22px;
+  background:var(--surface);color:var(--ink);padding:6px 14px;animation:none
+}
+.desktop-placement .row{justify-content:space-between;align-items:center;padding-left:6px}
+.desktop-placement button{min-height:44px;padding:0 8px;background:none;color:inherit;font-size:14px}
+.desktop-placement [data-place-close]{min-width:44px;font-size:21px;margin-right:-7px;color:var(--ink-secondary)}
+.desktop-placement .desktop-place-pages{display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;border-radius:16px;background:var(--surface-soft);margin:2px 0 5px}
+.desktop-place-pages button{border-radius:13px;line-height:1.2}
+.desktop-place-pages [aria-pressed=true]{background:var(--ink);color:var(--surface);font-weight:600}
+.desktop-placement>button{display:flex;align-items:center;width:100%;gap:10px;text-align:start;border-radius:0}
+.desktop-placement>button+button{border-top:1px solid color-mix(in srgb,var(--ink) 10%,transparent)}
+.desktop-placement>button svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.6}

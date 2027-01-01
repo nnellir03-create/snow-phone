@@ -2,6 +2,7 @@ import type {FastifyInstance} from 'fastify';
 import {z} from 'zod';
 import type {LocalAccess} from '../security.ts';
 import {registerConversationRoutes} from './conversation-routes.ts';
+import {chatZone} from './chat-spark.ts';
 import {registerLifeRoutes} from './life-routes.ts';
 import {registerSocialRoutes} from './social-routes.ts';
 import type {BrowserToolBridge} from '../core/browser-tool-bridge.ts';
@@ -22,6 +23,11 @@ const roleWrite=write.extend({id});
 export function registerBusinessProfiles(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,policy:AppToolPolicy,bridge:BrowserToolBridge){
   const prefix='/api/v1/business';
   const service=new ProfileService(repo);
+  app.get(prefix+'/chat-sparks',req=>{
+    access.authorize(req);
+    const {zone}=parse(z.strictObject({zone:chatZone}),req.query);
+    return repo.chatSparks(zone);
+  });
   app.get(prefix+'/page-updates',req=>{
     access.authorize(req);
     const {since}=parse(z.strictObject({since:z.coerce.number().int().nonnegative()}),req.query);

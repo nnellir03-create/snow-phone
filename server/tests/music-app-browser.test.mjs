@@ -94,6 +94,238 @@ async function openMusic(t,loggedIn=false,seed,bindings){
   return {page,open,tab,song,playing};
 }
 
+test('The second desktop keeps its slots and opens the shared player without starting a song',async t=>{
+  const {page,tab}=await openMusic(t);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.evaluate(()=>globalThis.go('home'));
+  const card=page.locator('.desktop-music');
+  assert.equal(await card.count(),1);
+  assert.equal(await page.locator('[data-app-slot]').count(),28);
+  assert.ok(await card.locator('[data-music="play"]').isDisabled());
+  assert.ok(await card.locator('[data-music-like]').isDisabled());
+  assert.ok(await card.locator('#musicSeek').isDisabled());
+  for(const width of [320,390]){
+    await page.setViewportSize({width,height:640});
+    const layout=await card.evaluate(el=>{
+      const rect=selector=>el.querySelector(selector).getBoundingClientRect();
+      return [el.scrollWidth<=el.clientWidth+1,rect('.desktop-music-art').width>rect('.desktop-music-info').width,
+        rect('.desktop-music-art').height>rect('#musicVolume').bottom-rect('.desktop-music-title').top,
+        rect('#musicSeek').height>=24,rect('#musicVolume').height>=24,
+        el.getBoundingClientRect().bottom<=globalThis.document.querySelector('.desktop-slot').getBoundingClientRect().top];
+    });
+    assert.deepEqual(layout,[true,true,true,true,true,true]);
+  }
+  await page.locator('[data-desktop-page="0"]').click();
+  assert.equal(await card.count(),0);
+  await page.locator('[data-desktop-page="1"]').click();
+  await card.locator('[data-action="restoreMusic"]').click();
+  assert.equal(await tab('player').getAttribute('aria-current'),'page');
+  assert.equal(await page.evaluate(()=>globalThis.playingAudio),undefined);
+  assert.equal(await page.locator('[data-music-leave]').count(),0);
+});
+
+test('Desktop music idle state offers a single entry to Listen Together without playing or inviting',async t=>{
+  const {page,tab}=await openMusic(t,false,{settings:{systemLanguage:'zh-CN'},roles:[],messages:[]});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.evaluate(()=>globalThis.go('home'));
+  const card=page.locator('.desktop-music');
+  assert.ok(await card.getByText('未在播放',{exact:true}).isVisible());
+  assert.equal(await card.locator('img:visible,input:visible,[data-music-like]:visible,.desktop-music-time:visible').count(),0);
+  assert.equal(await card.locator('button:visible:enabled').count(),1);
+  assert.equal(await card.locator('button:visible:disabled').count(),2);
+  const triangle=card.locator('.desktop-music-idle-play');
+  const {x,y,width,height}=await triangle.boundingBox();
+  await page.touchscreen.tap(x+width/2,y+height/2);
+  assert.equal(await tab('player').getAttribute('aria-current'),'page');
+  assert.equal(await page.evaluate(()=>globalThis.playingAudio),undefined);
+  assert.equal(await page.locator('[data-music-leave]').count(),0);
+});
+
+for(const source of ['saved playlist','queued song'])test('Desktop music stays idle until a tap for a '+source,async t=>{
+  const local=source==='saved playlist';
+  const track=local?{title:'本地示例',artist:'示例歌手',url:'https://example.invalid/synthetic'}:daily[1];
+  const {page,song,playing}=await openMusic(t,!local,{settings:{systemLanguage:'zh-CN'},messages:[],roles:[],
+    ...local&&{musicImport:[track]}});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  if(!local){
+    await song(track).click({delay:700});
+    await page.locator('[data-music-put="end"]').tap();
+  }
+  await page.evaluate(()=>globalThis.go('home'));
+  const card=page.locator('.desktop-music');
+  const saved=()=>page.evaluate(()=>globalThis.localStorage.getItem('xiaoshouji-demo-v1'));
+  const before=await saved();
+  assert.equal(await page.evaluate(()=>globalThis.playingAudio),undefined);
+  assert.ok(await card.getByText('未在播放',{exact:true}).isVisible());
+  assert.equal(await card.locator('img:visible,input:visible').count(),0);
+  const {x,y,width,height}=await card.locator('.desktop-music-idle-play').boundingBox();
+  await page.touchscreen.tap(x+width/2,y+height/2);
+  if(local)await page.waitForFunction(url=>globalThis.playingAudio?.src===url&&!globalThis.playingAudio.paused,track.url);
+  else await playing(track);
+  assert.ok(await card.getByText(track.title,{exact:true}).isVisible());
+  assert.ok(await card.locator('#musicSeek').isEnabled());
+  assert.equal(await saved(),before);
+});
+
+test('Desktop music aligns with the outer icon edges and keeps its size while playing and paused',async t=>{
+  const {page,song,playing,tab}=await openMusic(t,true,{settings:{systemLanguage:'en'},messages:[],roles:[]});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.evaluate(()=>globalThis.go('home'));
+  const card=page.locator('.desktop-music');
+  const geometry=async()=>{
+    const sizes=[];
+    for(const width of [320,390,430]){
+      await page.setViewportSize({width,height:640});
+      const layout=await card.evaluate(el=>{
+        const icons=globalThis.document.querySelectorAll('.desktop-application-space .desktop-app-icon');
+        const rect=el.getBoundingClientRect();
+        return [rect.left-icons[0].getBoundingClientRect().left,rect.right-icons[3].getBoundingClientRect().right,
+          rect.width,rect.height,icons[0].getBoundingClientRect().top-rect.bottom];
+      });
+      assert.ok(Math.abs(layout[0])<.6&&Math.abs(layout[1])<.6,'outer icon edges at '+width+': '+layout);
+      assert.ok(layout[4]>0);
+      sizes.push(layout.slice(2));
+    }
+    return sizes;
+  };
+  const idle=await geometry();
+  assert.ok(await card.getByText('Not Playing',{exact:true}).isVisible());
+  await page.locator('[data-desktop-app="听歌"]').tap();
+  await song(daily[0]).tap();await playing(daily[0]);
+  await tab('player').tap();
+  await page.locator('[data-action="minimizeMusic"]').tap();
+  assert.deepEqual(await geometry(),idle);
+  await page.evaluate(()=>{
+    const audio=globalThis.playingAudio;
+    audio.currentTime=63;audio.dispatchEvent(new Event('timeupdate'));
+  });
+  await card.locator('[data-music="play"]').tap();
+  assert.equal(await page.evaluate(()=>globalThis.playingAudio.paused),true);
+  assert.ok(await card.getByText(daily[0].title,{exact:true}).isVisible());
+  assert.equal(await card.locator('#musicElapsed').innerText(),'1:03');
+  assert.ok(await card.locator('#musicSeek').isEnabled());
+  assert.ok(await card.locator('#musicVolume').isVisible());
+  assert.equal(await card.getByText('Not Playing',{exact:true}).count(),0);
+  assert.deepEqual(await geometry(),idle);
+  await card.locator('[data-music="play"]').tap();await playing(daily[0]);
+  assert.equal(await page.evaluate(()=>globalThis.playingAudio.currentTime),63);
+});
+
+test('Desktop music opens on the first tap after an icon swipe but dragging the music float does not open it',async t=>{
+  const {page,tab,song,playing}=await openMusic(t,true);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await song(daily[0]).click();await playing(daily[0]);
+  await page.evaluate(()=>globalThis.go('home'));
+  const drag=await musicDrag(page);
+  await drag(page.locator('[data-desktop-app]').first(),{dx:0,dy:72},{cancel:true});
+  await page.locator('.desktop-music-open').tap({position:{x:42,y:40}});
+  assert.equal(await tab('player').count(),1);
+  assert.equal(await tab('player').getAttribute('aria-current'),'page');
+  await page.locator('[data-action="minimizeMusic"]').tap();
+  await page.locator('[data-desktop-page="0"]').tap();
+  const float=page.locator('.music-float');
+  const start=await float.boundingBox();
+  await drag(float,{dx:-85,dy:-50});
+  assert.equal(await tab('player').count(),0);
+  const end=await float.boundingBox();
+  assert.ok(Math.abs(start.x-end.x-85)<2&&Math.abs(start.y-end.y-50)<2);
+  // Chromium consumes a tap immediately after a fast touch drag without dispatching a click.
+  // Model a separate gesture and verify the drag never opened the player, even on release.
+  await page.waitForTimeout(450);
+  assert.equal(await tab('player').count(),0);
+  await float.tap();
+  assert.equal(await tab('player').getAttribute('aria-current'),'page');
+  await playing(daily[0]);
+});
+
+test('Desktop music shares the audio, queue, seek, volume, artwork, heart and listening partner',async t=>{
+  const {page,tab,song,playing}=await openMusic(t,true,{roles:[{id:'a',name:'Listener',permissions:{}}],messages:[]});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const likes=[];
+  await page.route(sharedCover,route=>route.fulfill({contentType:'image/gif',
+    body:Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==','base64')}));
+  await page.route(url=>url.pathname===prefix+'like',route=>{
+    const params=new URL(route.request().url()).searchParams;
+    likes.push([params.get('id'),params.get('liked')]);
+    return route.fulfill({json:{liked:params.get('liked')==='true'}});
+  });
+  await song(daily[0]).click();await playing(daily[0]);
+  await tab('player').click();
+  await page.locator('[data-music-panel="invite"]').click();
+  await page.locator('[data-listen-role]').first().click();
+  await page.locator('[data-action="minimizeMusic"]').click();
+  const card=page.locator('.desktop-music');
+  await card.getByText(daily[0].title,{exact:true}).waitFor();
+  assert.equal(await page.locator('.music-float').count(),0);
+  await page.locator('[data-desktop-page="0"]').click();
+  await page.locator('.music-float').waitFor();
+  await page.locator('[data-desktop-page="1"]').click();
+  assert.equal(await page.locator('.music-float').count(),0);
+  await playing(daily[0]);
+  await card.getByText(daily[0].artist,{exact:true}).waitFor();
+  assert.equal(await card.locator('.desktop-music-art img').getAttribute('src'),sharedCover);
+  await page.evaluate(()=>{
+    const audio=globalThis.originalAudio=globalThis.playingAudio;
+    audio.currentTime=63;audio.dispatchEvent(new Event('timeupdate'));
+  });
+  assert.equal(await card.locator('#musicElapsed').innerText(),'1:03');
+  assert.equal(await card.locator('#musicDuration').innerText(),'3:00');
+  await card.locator('[data-music="play"]').click();
+  assert.equal(await page.evaluate(()=>globalThis.originalAudio.paused),true);
+  for(const selector of ['#musicSeek','#musicVolume']){
+    const box=await card.locator(selector).boundingBox();
+    await page.mouse.move(box.x+4,box.y+box.height/2);
+    await page.mouse.down();
+    await page.mouse.move(box.x+box.width*.8,box.y+box.height/2,{steps:8});
+    await page.mouse.up();
+    assert.equal(await page.locator('[data-desktop-page="1"]').getAttribute('aria-current'),'page');
+    assert.equal(await card.count(),1);
+  }
+  const [current,volume]=await page.evaluate(()=>[globalThis.playingAudio.currentTime,globalThis.playingAudio.volume]);
+  assert.ok(current>135&&current<155&&volume>.75&&volume<.86);
+  await card.locator('[data-music="play"]').click();await playing(daily[0]);
+  assert.equal(await page.evaluate(()=>globalThis.originalAudio===globalThis.playingAudio),true);
+  await card.locator('[data-music-like]').click();
+  await card.locator('[data-music-like][aria-pressed=true]').waitFor();
+  assert.deepEqual(likes,[[daily[0].originalId,'true']]);
+  assert.equal(await card.evaluate(el=>el.getAnimations({subtree:true}).length),0);
+  await card.locator('[data-music="next"]').click();await playing(daily[1]);
+  await card.getByText(daily[1].title,{exact:true}).waitFor();
+  await card.locator('[data-music-like][aria-pressed=false]').waitFor();
+  assert.equal(await page.evaluate(()=>globalThis.playingAudio.volume),volume);
+  await card.locator('[data-music="prev"]').click();await playing(daily[0]);
+  await card.locator('[data-music-like][aria-pressed=true]').waitFor();
+  await card.locator('[data-action="restoreMusic"]').click({position:{x:42,y:40}});
+  await page.locator('[data-music-leave]').waitFor();
+  await page.locator('[data-music-like][aria-pressed=true]').waitFor();
+  assert.equal(await tab('player').getAttribute('aria-current'),'page');
+  await playing(daily[0]);
+});
+
+test('Desktop music clears the cloud track when logout completes after leaving the account tab',async t=>{
+  const {page,tab,song,playing}=await openMusic(t,true);
+  const gate=Promise.withResolvers();
+  t.after(()=>gate.resolve());
+  await page.route(url=>url.pathname===prefix+'account/logout',async route=>{
+    await gate.promise;
+    return route.fulfill({json:{}});
+  });
+  await song(daily[0]).click();await playing(daily[0]);
+  await tab('account').click();
+  const pending=page.waitForRequest(req=>new URL(req.url()).pathname===prefix+'account/logout');
+  await page.locator('[data-qr-logout]').click();await pending;
+  await page.evaluate(()=>globalThis.go('home'));
+  const card=page.locator('.desktop-music');
+  await card.getByText(daily[0].title,{exact:true}).waitFor();
+  gate.resolve();
+  await page.waitForFunction(()=>globalThis.playingAudio.paused);
+  assert.equal(await card.getByText(daily[0].title,{exact:true}).count(),0);
+  assert.ok(await card.locator('[data-music-like]').isDisabled());
+  assert.ok(await card.locator('[data-music="play"]').isDisabled());
+  assert.ok(await card.getByText(/^(未在播放|Not Playing)$/).isVisible());
+  assert.equal(await card.locator('img:visible,input:visible').count(),0);
+});
+
 test('Music navigation keeps guest charts, QR sign-in and the signed-in library separate',async t=>{
   const {page,tab,song}=await openMusic(t);
   await song(hot[0]).waitFor();

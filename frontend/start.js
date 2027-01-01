@@ -3,7 +3,7 @@
   createConversation,createGames,createHome,createModelRequests,createToolBinding,
   createAppReads,createDailyWork,createCharacters,createSpeech,createAccountSettings,
   createActivity,createRecording,createSchedule,createDreamPlants,createDreamScene,createDreamGarden,createPhoneAccess,createImages,
-  createChatHistory,createTogether,createInvitations,createReader,createTrail,createShopping,
+  createChatHistory,createChatSparks,createTogether,createInvitations,createReader,createTrail,createShopping,
   createInspection,createDelivery,createGiftTools,createListening,createAppTools,
   createTurnActions,createMusicShare,createMusicView,createVoiceSettings,createCalendar,
   createHabits,createRelationships,createDesktopNotes,createDiary,createPrivateActions,
@@ -15,7 +15,7 @@
   createMomentActions,createPressEvents,createClicks,createChatGifts,createCalls,
   createChatExtras,createInputEvents,createForms,createDesktopGestures,createHistory,
   createAccountContact,createChatClicks,createHomeActions,createInstall,createChatSubmit,
-  createPhoneDock,createDeviceStyle,createSettingsPages,createPageHTML,createAppScreen,
+  createPhoneDock,createDesktopVideo,createDeviceStyle,createSettingsPages,createPageHTML,createAppScreen,
   createRender,createNavigation,createTimedWork,createMemoryPreview,SnowPhoneLegacyStore */
 // Compose one page after storage is ready. Forward callbacks break cycles without loading a second instance.
 function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
@@ -129,7 +129,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     avatar,backIcon,save,musicInvitePresentation:(...args)=>musicInvitePresentation(...args),
     voiceAddressText,
     renderMusicFloat:(...args)=>renderMusicFloat(...args),remoteMusic,musicOnline,musicAPI,
-    toggleMusicLike,musicCardTrack:(...args)=>musicCardTrack(...args),
+    toggleMusicLike,updateMusicLike,musicCardTrack:(...args)=>musicCardTrack(...args),
     openMusicPanel:(...args)=>openMusicPanel(...args),
     updateRangeProgress:(...args)=>updateRangeProgress(...args),
     render,go,
@@ -153,8 +153,11 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     recordSceneUsage:(...args)=>recordSceneUsage(...args),chatReplyLanguages,
     chatPersona:(...args)=>chatPersona(...args),render,
     go,navigateBack,uuid});
-  const desktopUi=createHome({phoneDialogs,
-    state:fields('cards roles coupleDesktopRoleId messages user desktopNotes desktopNotePlan','desktopPageCount appOrder desktopLayoutVersion appIconStyles'),
+  const desktopVideo=createDesktopVideo({view,phoneDialogs,systemLocale,render,onFirstSave(){
+    // Video is device-local. An absent preference already means page one.
+  }});
+  const desktopUi=createHome({phoneDialogs,desktopVideo,
+    state:fields('settings roles coupleDesktopRoleId messages user desktopNotes desktopNotePlan','cards desktopPageCount appOrder desktopLayoutVersion appIconStyles'),
     apps,systemLocale,systemText,view,esc,role,name,avatar,button,heading,visibleInChat,save,
     localDay,peekClock,accountMode,habitButton:(...args)=>habitButton(...args),
     activePartner:(...args)=>activePartner(...args),
@@ -560,7 +563,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     loadModels,voiceAddressText,render});
   const {leaveImagePreview,
     imageModelFields,imageModelAction,imageModelBody}=imageSettingsApi;
-  const {renderMusicFloat,hideDesktopIconEdit,clickAfterDrag}=createLayoutGestures({state:fields('appOrder desktopLayoutVersion desktopPageCount','musicFloatPosition'),route,
+  const {renderMusicFloat,hideDesktopIconEdit,clickAfterDrag}=createLayoutGestures({state:fields('settings appOrder desktopLayoutVersion desktopPageCount','musicFloatPosition'),route,
     view,save,desktopPageStart,desktopPageFor,desktopLayout,desktopUi,changeDesktopPage,
     saveDesktopOrder,editDesktopIcon,showHabitUndo,player,musicIcon,
     render});
@@ -612,8 +615,10 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     canInviteTrail,attachToysInvitation,logAction,savedReactions,hasForegroundTools,
     activityReceipt,charMediaEnabled,uuid,withdrawalNotice,save,saveState,accountMode,
     dailyChange,showIncomingMessage,clearMessageAudio,clearWithdrawnMedia});
+  const {syncSparks,localSparkFact}=createChatSparks({accountMode,pageWrites,legacyStore,modelClient,route,view,systemLocale,refreshChatThread,
+    voiceAddressText,showTemporaryDialog,localDay,dailyZone,archiveClock});
   const {replyToPrivateMessage}=createPrivateReply({legacyStore,state:fields('roles settings messages'),route,pending,view,
-    archiveModelOutput,save,amber,dailyZone,memoryPreview,hasForegroundTools,toolBindingApi,
+    archiveModelOutput,save,amber,dailyZone,localSparkFact,memoryPreview,hasForegroundTools,toolBindingApi,
     managedTasks,appToolGranted,readAppFeatureCapabilities,appToolRequest,
     restoreAppToolBinding,appToolHandlers,chatJobs,chatResults,avatarAttempts,
     avatarChangeEnabled,modelClient,userAvatarForModel,textRequestFailure,changedChatApps,
@@ -639,7 +644,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     changeInvitationPhoto,changePicker,changeWallpaper,changeMoment,changePeek,
     changePreference,importCharacter});
   const {desktopCardHeight}=createDesktopGestures({state:fields('settings','cards'),route,view,save,changeDesktopPage,desktopCardOrder,
-    openHabitSteps,linkedSteps,render});
+    openHabitSteps,linkedSteps,desktopUi,swapDesktopItem:desktopUi.swapDesktopItem,phoneDialogs,systemLocale,render});
   createHistory({phoneDialogs,route,view,navigateBack,controlsApi,
     closeFloatingSelect,closeMenus});
   const {checkAccountContact}=createAccountContact({acceptHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state:fields('couples messages roles settings user'),pageWrites,accountMode,barPending,
@@ -683,7 +688,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     leaveParameters,backModelPanel,closeCouplePanel,openDelivery,leaveInspection,switchMusicPage,
     musicApp,minimizeMusic,isMusicPartner,backToys,toysActive,resetForum,forumActive,forumBack,backWorldbook,
     backBook,render});
-  const timedWorkApi=createTimedWork({syncHearts,state:fields('desktopNotePlan couples togetherRoleId'),pageWrites,systemLocale,route,view,
+  const timedWorkApi=createTimedWork({syncHearts,syncSparks,state:fields('desktopNotePlan couples togetherRoleId'),pageWrites,systemLocale,route,view,
     role,localDay,paintClock,accountWork,openedAt,openingDate,syncWalletSalary,accountMode,
     desktopChar,habitsApi,flushHabitWakeup,desktopNotesApi,refreshPlannedDesktopNote,
     currentCharacterSchedule,dailyCharacterFailures,dailyDates,refreshCharacterDaily,

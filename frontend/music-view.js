@@ -314,6 +314,8 @@ const musicApp=(()=>{
       catalog.clear();musicLibraryApi.likedSongs=undefined;
       if(changed&&musicTracks().some(t=>t.originalId)){
         stopMusic();player.neteaseQueue=[];player.sharedMusicQueue=[];player.musicIndex=0;player.musicStatus='';
+        // Logout or QR confirmation can finish after the user returns to the desktop.
+        if(route.page==='home')updateMusic();
       }
       if(changed){keyword=search='';detail=backTo=scroll=null;musicShareApi.musicShareEpoch++;}
     }

@@ -1,6 +1,48 @@
 function createPressEvents({messageForBubble,speechPlayer,view,stageChatText,openChatBubble,messageMenu,showForumDelete,
     momentDeleteDialog,momentActionsApi,showMomentCommentActions}){
 const heldVoiceButtons=new WeakSet();
+// A horizontal reveal belongs to the thread, not the bubble's long-press menu.
+let timeDrag,suppressClick;
+view.addEventListener('pointerdown',event=>{
+  suppressClick=undefined;
+  const thread=event.target.closest('#thread');
+  if(!thread||!event.isPrimary||event.button!==0||event.clientX<18||event.clientX>innerWidth-18||
+     event.target.closest('button,input,textarea,a,audio,video,summary,select,.chat-quote,[contenteditable]'))return;
+  timeDrag={thread,id:event.pointerId,x:event.clientX,y:event.clientY};
+});
+view.addEventListener('pointermove',event=>{
+  if(timeDrag?.id!==event.pointerId)return;
+  const {thread,x,y}=timeDrag,dx=x-event.clientX,dy=Math.abs(y-event.clientY);
+  if(!timeDrag.active){
+    if(dx< -10||dy>10&&dy>=dx){timeDrag=undefined;return;}
+    if(dx<12||dx<=dy*1.25)return;
+    timeDrag.active=true;
+    clearBubblePress();
+    thread.setPointerCapture(event.pointerId);
+    thread.classList.add('show-chat-times');
+  }
+  thread.style.setProperty('--time-reveal',Math.max(0,Math.min(1,dx/56)));
+});
+function endTimeDrag(event){
+  if(!timeDrag||event.pointerId!==undefined&&event.pointerId!==timeDrag.id)return;
+  const {thread,active}=timeDrag;
+  // Moving implicit touch capture from a child to the thread releases that child first.
+  if(event.type==='lostpointercapture'&&event.target!==thread)return;
+  timeDrag=undefined;
+  if(!active)return;
+  thread.classList.remove('show-chat-times');
+  thread.style.removeProperty('--time-reveal');
+  if(event.type==='pointerup')suppressClick=thread;
+}
+for(const event of ['pointerup','pointercancel','lostpointercapture'])document.addEventListener(event,endTimeDrag);
+window.addEventListener('blur',endTimeDrag);
+view.addEventListener('click',event=>{
+  if(event.detail&&suppressClick?.contains(event.target)){
+    suppressClick=undefined;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+},true);
 function openRecordedVoiceMenu(bubble){
   const play=bubble.querySelector('[data-play-voice]');
   if(!play||heldVoiceButtons.has(play)||!bubble.isConnected)return;

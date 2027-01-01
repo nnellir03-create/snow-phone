@@ -329,6 +329,7 @@
     const saveMessages=(body,signal)=>put('/messages',body,signal);
     return {
       bulkMessagePages:true,
+      chatSparks:(zone,signal)=>json('/chat-sparks?zone='+encodeURIComponent(zone),{signal}),
       pageUpdates:(since,signal)=>json('/page-updates?since='+since,{signal}),
       desktopRole:(role,signal)=>json(query('/desktop-role',role,{}),{signal}),
       replacedMessages:(role,ids,signal)=>post('/replaced-messages',{role,ids},signal),

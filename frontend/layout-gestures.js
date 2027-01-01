@@ -1,6 +1,7 @@
 function createLayoutGestures({state,route,view,save,desktopPageStart,desktopPageFor,desktopLayout,desktopUi,
     changeDesktopPage,saveDesktopOrder,editDesktopIcon,showHabitUndo,player,musicIcon,render}){
 let layoutDrag=null, suppressLayoutClick=false;
+const locked=()=>state.settings.desktopLayoutLocked===true;
 const boundUnit=value=>Math.min(1,Math.max(0,value));
 function placeMusicFloatLayer(){
   const layer=document.querySelector('#musicFloatLayer');
@@ -14,7 +15,8 @@ function placeMusicFloatLayer(){
 }
 function renderMusicFloat(){
   const floatLayer=document.querySelector('#musicFloatLayer');
-  floatLayer.innerHTML=player.musicMinimized&&!(route.page==='app'&&route.appName==='听歌')?'<button type="button" class="music-float" title="恢复听歌" aria-label="恢复听歌" data-action="restoreMusic" style="--float-x:'+floatPosition('x')+';--float-y:'+floatPosition('y')+'">'+musicIcon('record')+'</button>':'';
+  const visible=player.musicMinimized&&!(route.page==='app'&&route.appName==='听歌')&&!view.querySelector('.desktop-music');
+  floatLayer.innerHTML=visible?'<button type="button" class="music-float" title="恢复听歌" aria-label="恢复听歌" data-action="restoreMusic" style="--float-x:'+floatPosition('x')+';--float-y:'+floatPosition('y')+'">'+musicIcon('record')+'</button>':'';
   placeMusicFloatLayer();
 }
 window.addEventListener?.('resize',placeMusicFloatLayer);
@@ -33,11 +35,11 @@ document.addEventListener('pointerdown',event=>{
   if(!event.target.closest('[data-icon-edit],.desktop-icon-editor'))hideDesktopIconEdit();
   const float=event.target.closest('.music-float');
   const app=event.target.closest('[data-desktop-app]');
-  const ring=event.target.closest('.sense-rings button[data-habit]');
+  const ring=event.target.closest('.sense-rings button[data-habit]')||(locked()&&app?.dataset.habit?app:null);
   const target=float||app||ring;
   if(!target)return;
   suppressLayoutClick=false;
-  const drag={target,float:Boolean(float),ring:Boolean(ring),id:event.pointerId,x:event.clientX,y:event.clientY,active:false};
+  const drag={target,float:Boolean(float),ring:Boolean(ring),locked:Boolean(app)&&locked(),id:event.pointerId,x:event.clientX,y:event.clientY,active:false};
   layoutDrag=drag;
   if(float){
     const rect=target.getBoundingClientRect();
@@ -48,7 +50,7 @@ document.addEventListener('pointerdown',event=>{
   drag.timer=setTimeout(()=>{
     if(layoutDrag!==drag||!target.isConnected)return;
     drag.armed=true;target.setPointerCapture(drag.id);
-    if(drag.ring)return;
+    if(drag.ring||drag.locked)return;
     target.closest('.apps').classList.add('reordering');
     const edit=target.closest('.desktop-slot').querySelector('[data-icon-edit]');
     if(edit)edit.hidden=false;
@@ -60,7 +62,7 @@ document.addEventListener('pointermove',event=>{
   const dx=event.clientX-drag.x,dy=event.clientY-drag.y;
   if(!drag.active&&Math.hypot(dx,dy)>7){
     clearTimeout(drag.timer);
-    if(drag.ring||!drag.float&&!drag.armed){
+    if(drag.ring||drag.locked||!drag.float&&!drag.armed){
       drag.moved=true;
       return;
     }
@@ -106,15 +108,14 @@ function finishLayoutDrag(event){
     return;
   }
   drag.drop?.classList.remove('app-drop');
-  if(event.type!=='pointerup'||!drag.drop)return;
+  if(event.type!=='pointerup'||!drag.drop||locked())return;
   const {slots:order}=desktopLayout(state);
   const from=order.indexOf(drag.target.dataset.desktopApp);
   const destination=Number(drag.drop.dataset.desktopPage);
   let to=Number(drag.drop.dataset.appSlot);
   if(Number.isInteger(destination)){
-    const start=desktopPageStart(destination),end=desktopPageStart(destination+1);
-    const empty=order.slice(start,end).indexOf(null);
-    to=empty<0?end-1:start+empty;
+    const indices=desktopUi.pageSlots(destination);
+    to=indices.find(i=>order[i]===null)??indices.at(-1);
   }
   if(from<0||!Number.isInteger(to)||to<0||to>=order.length||from===to)return;
   [order[from],order[to]]=[order[to],order[from]];
@@ -135,7 +136,7 @@ view.addEventListener('keydown',event=>{
   if(event.target.matches('.desktop-application-space')&&['ArrowLeft','ArrowRight'].includes(event.key)){
     event.preventDefault();
     const direction=event.key==='ArrowRight'?1:-1;
-    changeDesktopPage(direction,direction>0);
+    changeDesktopPage(direction,direction>0&&!locked()&&!view.hasAttribute('data-swap-card'));
     view.querySelector('.desktop-application-space')?.focus();
     return;
   }
@@ -143,12 +144,12 @@ view.addEventListener('keydown',event=>{
   if(!app||!(event.key==='F10'&&event.shiftKey))return;
   event.preventDefault();
   if(app.dataset.habit)return showHabitUndo(app);
-  editDesktopIcon(app.dataset.desktopApp);
+  if(!locked()&&!view.hasAttribute('data-swap-card'))editDesktopIcon(app.dataset.desktopApp);
 });
 
 
 function clickAfterDrag(b){
-  if(suppressLayoutClick&&(b.dataset.desktopApp||b.dataset.habit||b.dataset.action==='restoreMusic')){
+  if(suppressLayoutClick&&(b.dataset.desktopApp||b.dataset.habit||b.classList.contains('music-float'))){
     suppressLayoutClick=false;return;
   }
   return false;

@@ -73,9 +73,13 @@ async function toggleMusicLike(){
   if(errorMessage){
     linked.player.musicStatus=errorMessage;updateMusicStatus();
   }else if(document.body.dataset.snowPhoneMotion!=='off'&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
-    view.querySelector('[data-music-like]:not([aria-busy=true]) .ui-icon')?.animate(
-      [{transform:'scale(.85)'},{transform:'scale(1.22)',offset:.55},{transform:'scale(1)'}],
-      {duration:240,easing:'ease-out'});
+    const heart=view.querySelector('[data-music-like]:not([aria-busy=true])');
+    const liked=heart?.getAttribute('aria-pressed')==='true';
+    heart?.querySelector('.ui-icon')?.animate(liked?[
+      {transform:'scale(1)'},{transform:'scale(.84)',offset:.16},{transform:'scale(1.25)',offset:.43},
+      {transform:'scale(.97)',offset:.73},{transform:'scale(1)'}
+    ]:[{transform:'scale(1)'},{transform:'scale(.87)',offset:.4},{transform:'scale(1)'}],
+    {duration:liked?460:270,easing:'cubic-bezier(.32,.04,.3,1)'});
   }
 }
 

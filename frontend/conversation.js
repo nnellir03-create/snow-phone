@@ -131,7 +131,8 @@ function chat(){
   const sendButton=generating
     ?'<button type="button" class="primary round-button chat-send" data-action="cancelChat" aria-label="'+(systemLocale()==='en'?'Stop generating':'停止生成')+'"><svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor"><rect x="4" y="4" width="12" height="12" rx="1.5"/></svg></button>'
     :'<button type="submit" class="primary round-button chat-send" aria-label="发送"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17V3m-6 6 6-6 6 6"/></svg></button>';
-  return '<div class="chat-header"><button class="soft back-key" data-action="back" aria-label="返回">'+backIcon+'</button><button class="chat-identity" data-go="profileFromChat" aria-label="'+esc(name(r))+' 的资料">'+avatar(r)+'</button>'+menuKey('chatInsights','角色动态')+chatInsights()+heartBubble(r)+'</div>'+
+  return '<div class="chat-header"><button class="soft back-key" data-action="back" aria-label="返回">'+backIcon+'</button><button class="chat-identity" data-go="profileFromChat" aria-label="'+esc(name(r))+' 的资料">'+avatar(r)+'</button>'+
+  '<button type="button" data-chat-spark="'+esc(r.id)+'" data-keep-language hidden></button>'+menuKey('chatInsights','角色动态')+chatInsights()+heartBubble(r)+'</div>'+
   '<div class="chat-thread"><div class="thread" id="thread">'+chatThreadContent(chatTimeline(route.roleId))+'</div></div>'+
   chatExtras()+'<section data-quote-drafts aria-live="polite">'+draftQuotesHTML(route.roleId)+'</section><form id="chatForm" class="row glass composer">'+
   '<button type="button" class="chat-jump" hidden aria-label="'+(systemLocale()==='en'?'Jump to latest message':'回到底部')+'">'+

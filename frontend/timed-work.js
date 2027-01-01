@@ -1,4 +1,4 @@
-function createTimedWork({syncHearts,state,pageWrites,systemLocale,route,view,role,localDay,paintClock,accountWork,openedAt,
+function createTimedWork({syncHearts,syncSparks,state,pageWrites,systemLocale,route,view,role,localDay,paintClock,accountWork,openedAt,
     openingDate,syncWalletSalary,accountMode,desktopChar,habitsApi,flushHabitWakeup,
     desktopNotesApi,refreshPlannedDesktopNote,currentCharacterSchedule,dailyCharacterFailures,
     dailyDates,refreshCharacterDaily,recoverAccountTask,agentNotice,settingsHub,senseApi,refreshSense,
@@ -12,6 +12,7 @@ function tick(){
   updatePeekVisit();
   if(document.hidden)return;
   paintClock(view,now,systemLocale());
+  syncSparks?.(now);
   const visibleSchedule=view.querySelector('[data-current-char-schedule]');
   if(visibleSchedule){
     const text=currentCharacterSchedule(role(),now);

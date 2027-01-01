@@ -1,4 +1,4 @@
-function createPrivateReply({legacyStore,state,route,pending,view,archiveModelOutput,save,amber,dailyZone,
+function createPrivateReply({legacyStore,state,route,pending,view,archiveModelOutput,save,amber,dailyZone,localSparkFact,
     memoryPreview,hasForegroundTools,toolBindingApi,managedTasks,appToolGranted,
     readAppFeatureCapabilities,appToolRequest,restoreAppToolBinding,appToolHandlers,
     chatJobs,chatResults,avatarAttempts,avatarChangeEnabled,modelClient,userAvatarForModel,
@@ -189,7 +189,7 @@ async function replyToPrivateMessage(message, replaced, retry=false){
       !legacyStore.isHistoryOnly?.(id,message.id);
     if(privateSource&&(capabilities.localActions===undefined||capabilities.chatActions===true&&!restricted)){
       if(client.memoryEnabled&&!body.memory)throw Error('chat_source_unavailable');
-      body.chatSource={role:id,id:message.id};
+      body.chatSource={role:id,id:message.id,...client.accountTools&&{zone:dailyZone()}};
     }else if(message.quotes?.length)throw Error('chat_source_unavailable');
     const observed=!restricted&&handlers?.size?await changedChatApps(reference,handlers,input.app.readingPosition,controller.signal):undefined;
     if(!valid()||observed&&reference!==toolBindingApi.appToolBinding)throw Error('request_cancelled');
@@ -199,6 +199,10 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     if(!restricted&&!replaced&&body.chatSource&&desktopNotesApi.canPost(id,turnId))body.board=true;
     const stickers=replyContext.stickerCatalog(restricted||message.kind==='amber');
     if(stickers)input.app.stickers=stickers;
+    if(!client.accountTools&&!retry&&!replaced&&!message.musicShare&&(!message.kind||['text','voiceMessage'].includes(message.kind))){
+      const fact=localSparkFact?.(message,turnId);
+      if(fact)body.standaloneSpark=fact;
+    }
     const result=handlers?.size?await client.privateChatWithTools(body,reference,controller.signal,handlers,onEvent):
       await client.privateChat(body,controller.signal,onEvent,id);
     job.pendingBill=result.requestId;
