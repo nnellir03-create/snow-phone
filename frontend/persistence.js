@@ -112,6 +112,9 @@ async function earlierMessages(id,active=()=>true){
     return true;
   });
 }
+// An accepted background arrival can only append proactive replies or update
+// notes and invitations. It cannot change the user's qualifying spark days.
+const sparkSources=new WeakMap();
 function bindBackgroundContacts(refresh){
   return legacyStore.onBackgroundContact?.((before,version,rows,board,invite,garden)=>{
     if(saveVersion!==before||pendingStateSave||outstandingSaves||pendingMusicShare||
@@ -129,6 +132,7 @@ function bindBackgroundContacts(refresh){
         !sameSource(state.desktopNotePlan,stored.desktopNotePlan))return false;
       Object.assign(state,board);
     }
+    sparkSources.set(version,sparkSources.get(before)??before);
     saveVersion=version;
     if(invite)state.couples[invite.role].invitation=invite.invitation;
     if(garden)state.couples[garden.role].garden=garden.garden;
@@ -538,6 +542,7 @@ function fields(read,replace=''){
     get pendingStateSave(){return pendingStateSave;},
     get outstandingSaves(){return outstandingSaves;},
     get saveVersion(){return saveVersion;},
+    get sparkVersion(){return sparkSources.get(saveVersion)??saveVersion;},
     get pendingMusicShare(){return pendingMusicShare;},
     get rolePermissionCommit(){return rolePermissionCommit;}};
 }

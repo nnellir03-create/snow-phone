@@ -117,13 +117,14 @@ function createChatSparks({accountMode,pageWrites,legacyStore,modelClient,route,
     turns.clear();
     paint();
   }
+  const sparkVersion=()=>pageWrites.sparkVersion??pageWrites.saveVersion;
   async function read(ticket,now){
     const {controller}=ticket,{signal}=controller;
     const timeout=setTimeout(()=>controller.abort(),10000);
     try{
       const result=await modelClient().conversationStore({source:'sqlite'}).chatSparks(ticket.zone,signal);
       if(signal.aborted||request!==ticket||session!==globalThis.snowAccount?.signal||
-         ticket.version!==pageWrites.saveVersion||ticket.zone!==dailyZone())return;
+         ticket.version!==sparkVersion()||ticket.zone!==dailyZone())return;
       const format=new Intl.DateTimeFormat('sv-SE',{timeZone:result.zone});
       if(result.day!==format.format(now))return;
       const received=new Map();
@@ -164,10 +165,11 @@ function createChatSparks({accountMode,pageWrites,legacyStore,modelClient,route,
     }
     if(current?.aborted)return;
     const mounted=first!==slot,minute=Math.floor(now.getTime()/60000),newMinute=minute!==checkedMinute;
-    if(!mounted&&checkedVersion===pageWrites.saveVersion&&!newMinute)return;
+    const source=sparkVersion();
+    if(!mounted&&checkedVersion===source&&!newMinute)return;
     slot=first;
     checkedMinute=minute;
-    checkedVersion=pageWrites.saveVersion;
+    checkedVersion=source;
     const local=localDay(now),deviceZone=dailyZone();
     if(!mounted&&localZone!==deviceZone&&route.page==='chat'){
       // A new time zone can split or merge groups. Refresh only the timeline,

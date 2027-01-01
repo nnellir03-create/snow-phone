@@ -213,7 +213,7 @@ function timelineBubble(index,stamp){
 }
 function inlineHistory(history,rows,from,until,liveIndices){
   const {char,id}=history;
-  const stamp=archiveClock(systemLocale());
+  const stamp=rows.length||liveIndices.length?archiveClock(systemLocale()):null;
   if(from===Infinity)return liveIndices.map(index=>timelineBubble(index,stamp)).join('');
   const events=[];
   const inRange=time=>time>=from&&time<until;
