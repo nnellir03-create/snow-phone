@@ -29,6 +29,7 @@ for(const account of [false,true])test('Theme manages desktop layout in '+(accou
   },{seed:fixture,account});
   const item=key=>page.locator('[data-setting="'+key+'"]');
   const labels=item('desktopHideLabels'),lock=item('desktopLayoutLocked'),spacing=item('desktopCompact');
+  const stack=item('desktopCardStack');
   const placements=item('desktopCardPages'),board=page.locator('[data-desktop-card="board"]');
   const open=async()=>{
     await page.goto(url.href);
@@ -45,12 +46,15 @@ for(const account of [false,true])test('Theme manages desktop layout in '+(accou
   assert.equal(await labels.isChecked(),false);
   assert.equal(await spacing.inputValue(),'false');
   assert.equal(await lock.isChecked(),false);
+  assert.equal(await stack.isChecked(),true);
+  assert.equal(await page.getByLabel(account?'Stack video and Our Days':'堆叠视频与纪念日').count(),1);
   assert.deepEqual(await page.evaluate(()=>Object.keys(globalThis.themeSettings()).filter(key=>
-    ['desktopCompact','desktopLayoutLocked','desktopCardPages','desktopHideLabels'].includes(key))),[]);
+    ['desktopCompact','desktopLayoutLocked','desktopCardPages','desktopHideLabels','desktopCardStack'].includes(key))),[]);
   const video=page.locator('[data-action="desktopVideoSettings"]');
   assert.equal(await video.isEnabled(),true);
   assert.equal(await page.getByText(account?'Home screen layout':'桌面布局',{exact:true}).count(),1);
   assert.ok(await page.locator('#view').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await stack.uncheck();
   await labels.check();
   assert.equal(await spacing.inputValue(),'true');
   await labels.uncheck();
@@ -68,13 +72,16 @@ for(const account of [false,true])test('Theme manages desktop layout in '+(accou
   assert.equal(await page.evaluate(()=>globalThis.themeSettings().desktopCardPages.board),-1);
   await page.waitForFunction(()=>{
     const settings=JSON.parse(globalThis.localStorage.getItem('xiaoshouji-demo-v1')).settings;
-    return settings.desktopLayoutLocked&&settings.desktopHideLabels&&settings.desktopCompact===false&&settings.desktopCardPages?.board===-1;
+    return settings.desktopLayoutLocked&&settings.desktopHideLabels&&settings.desktopCompact===false&&settings.desktopCardStack===false&&settings.desktopCardPages?.board===-1;
   });
   await open();
   assert.equal(await board.inputValue(),'-1');
   assert.equal(await board.isDisabled(),true);
   assert.equal(await labels.isChecked(),true);
+  assert.equal(await stack.isChecked(),false);
   await lock.uncheck();
+  await stack.check();
+  assert.equal(await page.evaluate(()=>globalThis.themeSettings().desktopCardStack),true);
   assert.equal(await page.locator('[data-action="desktopRecommended"]').isEnabled(),true);
   await board.selectOption('1');
   assert.equal(await page.evaluate(()=>globalThis.themeSettings().desktopCardPages.board),1);

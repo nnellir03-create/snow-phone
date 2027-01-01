@@ -6,6 +6,13 @@ const tr=(zh,en)=>systemLocale()==='en'?en:zh;
 const cardNames={ourDays:['Our Days','Our Days'],recent:['最近消息','Recent messages'],board:['留言板','Message board'],
   music:['音乐卡片','Music'],video:['视频卡片','Video']};
 let placement,press,consumePress=false,desktopSwipe;
+function showStackPanel(stack,index){
+  if(!stack.isConnected||!['0','1'].includes(index)||stack.dataset.slide===index)return;
+  stack.dataset.slide=index;
+  for(const panel of stack.querySelectorAll('[data-panel]'))panel.inert=panel.dataset.panel!==index;
+  for(const dot of stack.querySelectorAll('[data-slide-to]'))dot.setAttribute('aria-pressed',String(dot.dataset.slideTo===index));
+  view.dispatchEvent(new Event('desktop-stack-change'));
+}
 function stopPress(){
   clearTimeout(press?.timer);
   press=null;
@@ -98,6 +105,13 @@ view.addEventListener('pointerdown',event=>{
 },true);
 document.addEventListener('pointermove',event=>{
   if(press?.id===event.pointerId&&Math.hypot(event.clientX-press.x,event.clientY-press.y)>7)stopPress();
+  if(desktopSwipe?.id!==event.pointerId)return;
+  const dx=event.clientX-desktopSwipe.x,dy=event.clientY-desktopSwipe.y;
+  if(desktopSwipe.app?.closest('.reordering')){desktopSwipe=undefined;return;}
+  if(Math.hypot(dx,dy)>9)consumePress=true;
+  if(Math.abs(dx)>7&&Math.abs(dx)>Math.abs(dy)*1.1){
+    view.style.setProperty('--swipe-offset',Math.max(-80,Math.min(80,dx*.6))+'px');
+  }
 },true);
 for(const type of ['pointerup','pointercancel'])document.addEventListener(type,event=>{
   if(press?.id===event.pointerId)stopPress();
@@ -111,6 +125,13 @@ view.addEventListener('contextmenu',event=>{
   else openPlacement(card);
 });
 view.addEventListener('click',event=>{
+  const dot=event.target.closest('.desktop-stack [data-slide-to]');
+  if(dot){
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    showStackPanel(dot.closest('.desktop-stack'),dot.dataset.slideTo);
+    return;
+  }
   if(!placement)return;
   const card=event.target.closest('[data-card]'),slot=event.target.closest('[data-app-slot]');
   if(!card&&!slot)return;
@@ -144,7 +165,7 @@ function resizeDesktopCard(card,height){
 }
 view.addEventListener('pointerdown',event=>{
   const handle=event.target.closest('.card-resize');
-  if(!handle||event.button!==0||!event.isPrimary||locked()||placement)return;
+  if(!handle||handle.closest('.desktop-stack')||event.button!==0||!event.isPrimary||locked()||placement)return;
   const card=handle.closest('[data-card]'),startY=event.clientY,height=card.offsetHeight;
   handle.setPointerCapture(event.pointerId);
   handle.onpointermove=move=>{
@@ -178,11 +199,24 @@ function moveCard(id,target,previous=desktopCardRects()){
     if(x||y)card.animate([{transform:'translate('+x+'px,'+y+'px)'},{transform:'none'}],{duration:240,easing:'cubic-bezier(.2,.7,.25,1)'});
   }
 }
+document.querySelector('#desktopPagination')?.addEventListener('pointerdown',e=>{
+  if(route.page!=='home'||e.button!==0||!e.isPrimary||e.currentTarget.scrollWidth>e.currentTarget.clientWidth)return;
+  desktopSwipe={id:e.pointerId,x:e.clientX,y:e.clientY,bar:true};
+  e.target.setPointerCapture(e.pointerId);
+});
 view.addEventListener('pointerdown',e=>{
-  if(route.page!=='home'||e.button!==0)return;
+  if(route.page!=='home'||e.button!==0||!e.isPrimary)return;
+  if(e.target.closest('input,select,textarea,.card-resize,[data-icon-edit],.music-float'))return;
+  const stack=e.target.closest('.desktop-stack');
+  if(stack){
+    desktopSwipe={id:e.pointerId,x:e.clientX,y:e.clientY,stack};
+    // Keep capture on the actual tap target so an unmoved tap still opens the card.
+    e.target.setPointerCapture(e.pointerId);
+    return;
+  }
   const handle=!locked()&&!placement&&!e.target.closest('button')&&e.target.closest('.card-heading');
   if(!handle){
-    if(!e.target.closest('button,input,select,textarea'))desktopSwipe={id:e.pointerId,x:e.clientX,y:e.clientY};
+    desktopSwipe={id:e.pointerId,x:e.clientX,y:e.clientY,app:e.target.closest('[data-desktop-app]')};
     return;
   }
   const card=handle.closest('[data-card]');
@@ -194,6 +228,11 @@ view.addEventListener('pointermove',e=>{
   if(!route.dragged||route.dragged.pointer!==e.pointerId)return;
   const x=e.clientX-route.dragged.x,y=e.clientY-route.dragged.y;
   if(!route.dragged.active&&Math.hypot(x,y)<5)return;
+  if(!route.dragged.active&&Math.abs(x)>Math.abs(y)*1.1){
+    desktopSwipe={id:e.pointerId,x:route.dragged.x,y:route.dragged.y};
+    route.dragged=null;
+    return;
+  }
   stopPress();
   route.dragged.active=true;
   route.dragged.card.classList.add('card-dragging');
@@ -203,11 +242,19 @@ view.addEventListener('pointermove',e=>{
   route.dragged.target=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-card]');
   if(route.dragged.target!==route.dragged.card)route.dragged.target?.classList.add('card-drop');
 });
-view.addEventListener('pointerup',e=>{
+document.addEventListener('pointerup',e=>{
   if(desktopSwipe?.id===e.pointerId){
+    view.style.removeProperty('--swipe-offset');
     const x=e.clientX-desktopSwipe.x,y=e.clientY-desktopSwipe.y;
+    const {stack,bar,app}=desktopSwipe;
     desktopSwipe=undefined;
-    if(route.page==='home'&&Math.abs(x)>52&&Math.abs(x)>Math.abs(y)*1.35){
+    if(app?.closest('.reordering'))return;
+    if(stack&&route.page==='home'&&Math.abs(y)>=16&&Math.abs(y)>Math.abs(x)*1.1){
+      consumePress=true;
+      showStackPanel(stack,y<0?'1':'0');
+      return;
+    }
+    if(route.page==='home'&&Math.abs(x)>=(bar?12:24)&&Math.abs(x)>Math.abs(y)*1.1){
       consumePress=true;
       changeDesktopPage(x<0?1:-1);return;
     }
@@ -219,14 +266,25 @@ view.addEventListener('pointerup',e=>{
   target?.classList.remove('card-drop');
   if(previous)moveCard(id,target.dataset.card,previous);
 });
-view.addEventListener('pointercancel',e=>{
-  if(desktopSwipe?.id===e.pointerId)desktopSwipe=undefined;
+document.addEventListener('pointercancel',e=>{
+  if(desktopSwipe?.id===e.pointerId){
+    view.style.removeProperty('--swipe-offset');
+    desktopSwipe=undefined;
+  }
   if(route.dragged?.pointer!==e.pointerId)return;
   route.dragged.card.classList.remove('card-dragging');
   route.dragged.target?.classList.remove('card-drop');
   route.dragged=null;
 });
 view.addEventListener('keydown',e=>{
+  const stack=e.target.closest('.desktop-stack');
+  if(stack&&['ArrowUp','ArrowDown'].includes(e.key)){
+    e.preventDefault();
+    const index=e.key==='ArrowDown'?'1':'0';
+    showStackPanel(stack,index);
+    stack.querySelector('[data-slide-to="'+index+'"]')?.focus({preventScroll:true});
+    return;
+  }
   if(locked()||placement||!e.target.matches('.card-heading')||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))return;
   e.preventDefault();
   const id=e.target.closest('[data-card]').dataset.card;

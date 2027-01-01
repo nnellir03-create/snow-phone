@@ -76,7 +76,7 @@ test('PRIVATE chat appearance and role weather choices persist without importing
 test('desktop choices only persist from bounded page writes and survive an older settings writer',async t=>{
   const {request,calls}=await fixture(t);
   const desktop={appOrder:['habit-steps',null,'感知','X 论坛'],desktopLayoutVersion:5,desktopPageCount:3,
-    desktopHideLabels:true,desktopCompact:true,desktopLayoutLocked:false,
+    desktopHideLabels:true,desktopCompact:true,desktopLayoutLocked:false,desktopCardStack:false,
     desktopCardPages:{board:1,video:-1,music:0},desktopTileOrder:[['music',3,0,1,2],['board',4]],
     cards:['board','recent','ourDays'],desktopCardHeights:{board:560,ourDays:0},
     appIconStyles:{'感知':{shape:'circle',tone:'dark'}},fontColor:'#aBb123'};
@@ -95,7 +95,7 @@ test('desktop choices only persist from bounded page writes and survive an older
   await write({...base,font:13});
   assert.deepEqual(row.value,{...base,...desktop,font:13});
   for(const invalid of [
-    {desktopHideLabels:1,desktopCompact:'yes',desktopLayoutLocked:null,
+    {desktopHideLabels:1,desktopCompact:'yes',desktopLayoutLocked:null,desktopCardStack:'false',
       desktopCardPages:{board:64},desktopTileOrder:[[3],['video',3]]},
     {desktopCardPages:{unknown:2},desktopTileOrder:[['other']]},
     {appOrder:['secret'],desktopPageCount:Number.MAX_SAFE_INTEGER,desktopLayoutVersion:8,

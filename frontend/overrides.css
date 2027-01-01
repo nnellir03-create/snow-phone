@@ -804,8 +804,11 @@ body #extraStatus .chat-sticker-tray button{
 .message-dialog .sheet-handle{background:rgb(24 24 27 / .2)}
 .chat-screen :is(.composer textarea,.chat-transfer input,.chat-virtual-location input)::placeholder{color:#36363b;opacity:1}
 body .phone .chat-screen>.composer.glass{
-  --pane-alpha:min(1,calc(var(--frost-opacity) + .08));
+  --pane-alpha:1;
   box-shadow:inset 0 6px 18px rgb(255 254 250 / .11),0 4px 16px rgb(23 25 32 / .08);
+}
+@supports (backdrop-filter:blur(3px)) or (-webkit-backdrop-filter:blur(3px)){
+  body .phone .chat-screen>.composer.glass{--pane-alpha:clamp(.36,calc(var(--frost-opacity) - .06),.80)}
 }
 [data-appearance=dark] :is(.sp-drawer,.sp-dialog,.incoming-card,.sp-detail .select-float,.settings-device .select-float){
   --frost-fill:29 30 36;
@@ -824,6 +827,19 @@ body .chat-screen .thread .bubble.mine:not(.chat-transfer-message,.chat-photo,.v
   -webkit-backdrop-filter:var(--frost-filter);
   backdrop-filter:var(--frost-filter);
   box-shadow:inset 0 -8px 18px rgb(0 0 0 / .04),0 4px 16px color-mix(in srgb,var(--accent) 18%,transparent);
+}
+/* The scrollport has 6px of space on the right. Fade only the outer shadow,
+   keeping the message, reaction badges and swipe timestamps unmasked. */
+@supports (mask-clip:no-clip){
+  body .chat-screen .thread .bubble.mine:is(.bubble-text,:has(>.bubble-text)):not(.chat-transfer-message,.chat-photo,.virtual-location-card,.recorded-voice,.music-card-bundle *){
+    box-shadow:inset 0 -8px 18px rgb(0 0 0 / .04);
+  }
+  body .chat-screen .thread .bubble.mine:is(.bubble-text,:has(>.bubble-text)):not(.chat-transfer-message,.chat-photo,.virtual-location-card,.recorded-voice,.music-card-bundle *)::before{
+    content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+    box-shadow:0 4px 16px color-mix(in srgb,var(--accent) 18%,transparent);
+    mask-image:linear-gradient(to right,#000 calc(100% - 8px),#0009 calc(100% - 5px),transparent 100%);
+    mask-clip:no-clip;mask-repeat:no-repeat;mask-position:-32px -32px;mask-size:calc(100% + 38px) calc(100% + 64px)
+  }
 }
 body .book-chat{background:color-mix(in srgb,var(--book-paper,#fff) calc(var(--frost-opacity) * 100%),transparent)}
 [data-appearance=dark] :is(.sp-push [role=status],.sp-data output){--frost-fill:255 255 255}
@@ -874,4 +890,5 @@ body .book-chat{background:color-mix(in srgb,var(--book-paper,#fff) calc(var(--f
 @keyframes favorite-ring{18%{scale:.6;opacity:0}38%{opacity:.88}100%{scale:2.05;opacity:0}}
 @media(prefers-reduced-transparency:reduce),(forced-colors:active){
   :root{--frost-filter:none;--frost-opacity:1;--glass-alpha:1!important}
+  body .phone .chat-screen>.composer.glass{--pane-alpha:1}
 }

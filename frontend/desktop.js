@@ -105,10 +105,22 @@ function createDesktopLayout(desktopApps, habitIds) {
     }
     return rows;
   }
-  function swapTiles(state,count,id,target){
+  function swapTiles(state,count,id,target,hasVideo=false){
     const settings=state.settings;
     if(settings.desktopLayoutLocked||!desktopCardIds.includes(id)||id===target)return false;
     const rows=tilePages(state,count);
+    // Exchange the entire visible stack, retaining separate placement preferences when unstacked.
+    const pair=hasVideo&&settings.desktopCardStack!==false&&rows.find(row=>row.includes('video')&&row.includes('ourDays'));
+    const panel=item=>item==='video'||item==='ourDays';
+    let companion;
+    if(pair&&(panel(id)||panel(target))){
+      if(panel(id)&&panel(target))return false;
+      const anchor=pair.find(panel);
+      companion=anchor==='video'?'ourDays':'video';
+      pair.splice(pair.indexOf(companion),1);
+      if(panel(id))id=anchor;
+      if(panel(target))target=anchor;
+    }
     const from=rows.findIndex(row=>row.includes(id)),to=rows.findIndex(row=>row.includes(target));
     if(from<0||to<0)return false;
     const a=rows[from].indexOf(id),b=rows[to].indexOf(target);
@@ -116,6 +128,11 @@ function createDesktopLayout(desktopApps, habitIds) {
     if(from!==to){
       setDesktopCardPage(settings,id,to);
       if(typeof target==='string')setDesktopCardPage(settings,target,from);
+    }
+    if(companion){
+      const page=panel(id)?to:from,row=rows[page];
+      row.splice(row.findIndex(panel),1,'video','ourDays');
+      if(from!==to)setDesktopCardPage(settings,companion,page);
     }
     settings.desktopTileOrder=rows;
     return true;

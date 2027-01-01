@@ -30,6 +30,28 @@ async function open(t,language='zh-CN',otherRole=false){
   await p.locator('.desktop-cards').waitFor();
   return p;
 }
+test('Mobile screens start at the safe top edge without stacking outer gaps',async t=>{
+  const p=await open(t);
+  const top=async selector=>Math.round((await p.locator(selector).first().boundingBox()).y);
+  await p.locator('[data-desktop-page="1"]').click();
+  assert.equal(await top('.desktop-music'),0);
+  const client=await p.context().newCDPSession(p);
+  const inset=top=>client.send('Emulation.setSafeAreaInsetsOverride',{insets:{top,topMax:top}});
+  await inset(38);
+  assert.equal(await top('.desktop-music'),38);
+  await inset(0);
+  for(const route of ['settings','accent','messages','contacts','日历','备忘录','购物','外卖','听歌','home']){
+    await p.evaluate(key=>globalThis.go(key),route);
+    await p.locator('#view').evaluate(el=>Promise.all(el.getAnimations().map(animation=>animation.finished.catch(()=>{}))));
+    assert.equal(await top('#view'),0,route);
+  }
+  await p.locator('[data-desktop-page="0"]').click();
+  await p.locator('[data-card=recent] [data-go=chat]').click();
+  await p.locator('#thread').waitFor();
+  assert.equal(await top('#view'),0);
+  await inset(38);
+  assert.equal(await top('#view'),38);
+});
 test('The recent card shows the original role name instead of a portrait, and preserves the message',async t=>{
   const p=await open(t,'en');
   const recent=p.locator('[data-card=recent]');

@@ -21,7 +21,7 @@ function desktopPageFor(slot){return tilePages(state,desktopLayout(state).count)
 function swapDesktopItem(id,{card,slot}){
   const {count,slots}=desktopLayout(state);
   if(slot!==undefined&&!slots[slot])return false;
-  if(!swapTiles(state,count,id,card??slot))return false;
+  if(!swapTiles(state,count,id,card??slot,desktopVideo.hasVideo()))return false;
   const order=state.settings.desktopTileOrder.flat().filter(item=>['ourDays','recent','board'].includes(item));
   if(order.length===3)state.cards=order;
   return true;
@@ -146,6 +146,17 @@ function home({slots,count}){
   const markup=textIds.length?desktopCards(textIds):{};
   markup.music='<div class="desktop-music-slot" data-card="music"></div>';
   markup.video='<div class="desktop-video-slot" data-card="video"></div>';
+  if(s.desktopCardStack!==false&&items.includes('video')&&items.includes('ourDays')){
+    const video=items.indexOf('video'),days=items.indexOf('ourDays');
+    items.splice(Math.max(video,days),1);
+    items[Math.min(video,days)]='stack';
+    const videoLabel=systemLocale()==='en'?'Video':'视频';
+    markup.stack='<div class="desktop-stack" data-slide="0">'+
+      '<div class="stack-panel" data-panel="0">'+markup.video+'</div>'+
+      '<div class="stack-panel desktop-cards" data-panel="1" inert>'+markup.ourDays+'</div>'+
+      '<div class="stack-dots"><button type="button" data-slide-to="0" aria-pressed="true" aria-label="'+videoLabel+'"></button>'+
+      '<button type="button" data-slide-to="1" aria-pressed="false" aria-label="Our Days"></button></div></div>';
+  }
   const clock=desktopPage===0?'<div class="clock"><strong id="clock"></strong><span id="today" class="pill"></span></div>':'';
   function appSlot(index){
     const label=slots[index];

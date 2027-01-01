@@ -28,4 +28,35 @@ document.addEventListener('click',event=>{
     if(tip!==current)tip.open=false;
   }
 },true);
+// Android can deliver system Back as a close request instead of a history traversal.
+if(!window.CloseWatcher||!/Android/i.test(navigator.userAgent)||!matchMedia('(display-mode: standalone)').matches)return ()=>{};
+let watcher;
+function disarm(){
+  watcher?.destroy();
+  watcher=null;
+}
+function sync(){
+  if(route.page==='home'){disarm();return;}
+  if(watcher)return;
+  watcher=new window.CloseWatcher();
+  watcher.onclose=()=>{
+    watcher=null;
+    phoneBack();
+    sync();
+  };
+}
+// A modal can share a close-request group with the underlying screen.
+// Replace the screen watcher outside that group immediately. A dialog may be
+// removed before its asynchronous close event can reach the document.
+document.addEventListener('cancel',event=>{
+  if(!event.isTrusted||!event.target.matches('dialog'))return;
+  disarm();
+  sync();
+},true);
+document.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!phoneDialogs.top()&&document.querySelector('.overflow-menu:not([hidden]),#extras:not([hidden])')){
+    event.preventDefault();
+  }
+},true);
+return sync;
 }

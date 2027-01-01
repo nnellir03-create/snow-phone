@@ -4,10 +4,19 @@
   overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;
   height:30px;margin:-3px auto 5px;padding:0 16px;border-radius:999px;
   background:transparent;
-  box-shadow:inset 0 1px 1px #ffffff70,inset 0 -1px 1px #ffffff36,0 1px 5px #12141d1c;
+  position:relative;clip-path:inset(1px 3px round 999px);
   backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
 }
+.desktop-pagination::after{
+  content:"";position:absolute;inset:3px 5px;pointer-events:none;border-radius:999px;
+  box-shadow:inset 0 1px 1px #ffffff70,inset 0 -1px 1px #ffffff36,0 1px 4px #12141d20
+}
 .desktop-pagination[hidden]{display:none}
+.desktop-pagination:has(>button:last-child:nth-child(-n+10)),
+.desktop-pagination:has(>button:last-child:nth-child(-n+10)) button{touch-action:pan-y}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-snow-phone-motion=off]) .desktop-view>:is(.clock,.desktop-stack,.desktop-cards,.desktop-application-space,.desktop-video-slot,.desktop-music-slot){translate:var(--swipe-offset,none)}
+}
 .desktop-pagination button{
   display:grid;place-items:center;flex:0 0 15px;height:100%;padding:0;background:none;
   border-radius:999px;outline-offset:-2px;touch-action:manipulation
@@ -21,6 +30,49 @@
 :root:not([data-appearance=dark]) .desktop-pagination button[aria-current=page]::before{outline:.5px solid #14162224}
 .desktop-pagination button.app-drop{background:#ffffff45;outline:2px solid var(--accent);outline-offset:-2px}
 .desktop-video-slot{width:min(100%,calc(75% + var(--desktop-icon-size)));align-self:center}
+.desktop-stack{
+  position:relative;align-self:center;flex:none;width:min(100%,calc(75% + var(--desktop-icon-size)));
+  aspect-ratio:960/440;isolation:isolate;container-type:inline-size;touch-action:none
+}
+.desktop-stack::before{content:"";position:absolute;inset:0;border-radius:22px;box-shadow:0 5px 16px #1822351c}
+.desktop-grid-card .desktop-stack{width:100%}
+.desktop-stack .stack-panel{
+  position:absolute;inset:0;padding:0;display:block;border-radius:22px;overflow:hidden;
+  touch-action:none;clip-path:inset(0 round 22px)
+}
+.desktop-stack :is(button,.card-heading){touch-action:none}
+.desktop-stack .desktop-video-slot,.desktop-stack .stack-panel .card[data-card=ourDays]{
+  width:100%;height:100%;min-height:0;border-radius:22px;box-shadow:none
+}
+.desktop-stack .stack-panel .card[data-card=ourDays]{padding:clamp(4px,2cqi,9px) 4cqi 4cqi}
+.desktop-stack .card-resize{display:none}
+.desktop-stack .our-days .avatar{width:min(16cqi,54px);height:auto;aspect-ratio:1}
+.desktop-stack .our-days-person b{font-size:min(.8rem,4.5cqi)}
+.desktop-stack .our-days-count strong{font-size:min(9cqi,2rem)}
+.desktop-stack .stack-panel[inert]{opacity:0;pointer-events:none;transform:translateY(16%)}
+.desktop-stack .stack-panel[data-panel="0"][inert]{transform:translateY(-16%)}
+@media(prefers-reduced-motion:no-preference){
+  body:not([data-snow-phone-motion=off]) .desktop-stack .stack-panel{transition:opacity .18s ease,transform .25s ease-out}
+}
+.stack-dots{position:absolute;top:50%;left:calc(100% - 3px);transform:translateY(-50%);display:grid;width:20px}
+.desktop-stack .stack-dots button{display:grid;place-items:center;width:100%;height:13px;padding:0;background:none}
+.stack-dots button::before{content:"";width:6px;height:6px;border-radius:50%;background:#92929880}
+.stack-dots button[aria-pressed=true]::before{background:white;outline:1px solid #17182230}
+[data-appearance=dark] .stack-dots button[aria-pressed=false]::before{background:#ffffff54}
+/* Share spare height with the clock only after cards and rings have their space. */
+.desktop-view:has(.desktop-stack) .clock{
+  flex:.68 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:space-evenly;
+  padding-block:clamp(18px,4dvh,42px) 8px;container-type:inline-size
+}
+@media(min-height:716px){
+  @container (min-width:310px){
+    :root:is([data-english-font=roboto],:not([data-english-font])) .desktop-view:has(.desktop-stack) .clock strong{zoom:1.25}
+  }
+}
+@media(max-height:715px){
+  .phone>#view.desktop-view:has(.desktop-stack){gap:10px}
+  .desktop-view:has(.desktop-stack) .clock{padding-block:12px 4px}
+}
 .desktop-view.desktop-locked .card-heading{cursor:default;touch-action:pan-y}
 .desktop-view.desktop-locked :is(.card-resize,.desktop-icon-edit),.desktop-grid-board .card-resize{display:none}
 .desktop-view.desktop-no-labels .desktop-app-label{

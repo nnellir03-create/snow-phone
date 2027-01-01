@@ -7,13 +7,18 @@ let browser;
 before(async()=>{browser=await chromium.launch()});
 after(async()=>{await browser?.close()});
 
-async function open(t,settings={}){
-  const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true});
+async function open(t,settings={},{android=false,standalone=false}={}){
+  const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,
+    ...(android?{userAgent:'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/145.0.0.0 Mobile Safari/537.36'}:{})});
   page.setDefaultTimeout(4000);
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   t.after(async()=>{await page.close();assert.deepEqual(errors,[])});
   await page.route(/^https?:/,route=>route.abort());
+  if(standalone)await page.addInitScript(()=>{
+    const media=globalThis.matchMedia.bind(globalThis);
+    globalThis.matchMedia=query=>media(query==='(display-mode: standalone)'?'all':query);
+  });
   await page.addInitScript(({seed,settings})=>{
     globalThis.snowPhoneTestPreview=true;
     Object.assign(seed.settings,{systemLanguage:'zh-CN'},settings);
@@ -27,6 +32,69 @@ async function open(t,settings={}){
   await page.locator('#dock [data-go=messages]').waitFor();
   return page;
 }
+
+test('Chat glass edges extend behind controls without obscuring the first or last message',async t=>{
+  const p=await open(t);
+  await p.locator('#dock [data-go=messages]').tap();
+  await p.locator('[data-role=synthetic-char]').first().tap();
+  const thread=p.locator('#thread');
+  await thread.evaluate(el=>{
+    el.closest('.phone').classList.add('chat-photo','chat-wallpaper');
+    const bubble=el.querySelector('.bubble.mine:not(.chat-photo)');
+    el.replaceChildren(...Array.from({length:32},()=>bubble.cloneNode(true)));
+  });
+  for(const [width,height] of [[390,844],[320,500]]){
+    await p.setViewportSize({width,height});
+    const metrics=await thread.evaluate(el=>{
+      const box=selector=>el.ownerDocument.querySelector(selector).getBoundingClientRect();
+      const header=box('.chat-header'),composer=box('#chatForm'),area=el.getBoundingClientRect();
+      el.scrollTop=0;
+      const first=el.firstElementChild.getBoundingClientRect().top;
+      el.scrollTop=el.scrollHeight;
+      const last=el.lastElementChild.getBoundingClientRect().bottom;
+      const layer=globalThis.getComputedStyle(el.parentElement,'::after');
+      return {top:header.bottom-area.top,bottom:area.bottom-composer.top,
+        first:first-header.bottom,last:composer.top-last,
+        mask:globalThis.getComputedStyle(el.parentElement).maskImage,hit:layer.pointerEvents};
+    });
+    assert.ok(metrics.top>0&&metrics.bottom>0,JSON.stringify(metrics));
+    assert.ok(metrics.first>=8&&metrics.last>=8,JSON.stringify(metrics));
+    assert.match(metrics.mask,/rgba\(0, 0, 0, 0\.5\)/);
+    assert.equal(metrics.hit,'none');
+    await p.locator('#chatForm [name=message]').tap();
+    assert.equal(await p.locator('#chatForm [name=message]:focus').count(),1);
+  }
+  await p.locator('[data-action=extras]').tap();
+  await p.locator('#extras').waitFor();
+  assert.ok(await thread.evaluate(el=>el.getBoundingClientRect().bottom<=el.ownerDocument.querySelector('#extras').getBoundingClientRect().top));
+});
+
+test('Sent text shadow fades at the right edge without masking the bubble or photos',async t=>{
+  const p=await open(t);
+  await p.locator('#dock [data-go=messages]').tap();
+  await p.locator('[data-role=synthetic-char]').first().tap();
+  const paint=await p.locator('#thread .bubble.mine:not(.chat-photo)').first().evaluate(el=>{
+    const shadow=globalThis.getComputedStyle(el,'::before');
+    return {mask:shadow.maskImage,shadow:shadow.boxShadow,hit:shadow.pointerEvents,
+      bubble:globalThis.getComputedStyle(el).maskImage,overflow:el.closest('#thread').scrollWidth-el.closest('#thread').clientWidth};
+  });
+  assert.match(paint.mask,/linear-gradient\(to right|linear-gradient\(90deg/);
+  assert.notEqual(paint.shadow,'none');
+  assert.equal(paint.hit,'none');
+  assert.equal(paint.bubble,'none');
+  assert.equal(paint.overflow,0);
+  const archived=await p.locator('#thread').evaluate(thread=>{
+    const article=thread.ownerDocument.createElement('article');
+    article.className='bubble mine bubble-text';
+    article.dataset.archivedId='synthetic-archive';
+    article.textContent='Archived text';
+    thread.append(article);
+    const shadow=globalThis.getComputedStyle(article,'::before');
+    return {mask:shadow.maskImage,shadow:shadow.boxShadow};
+  });
+  assert.deepEqual(archived,{mask:paint.mask,shadow:paint.shadow});
+  assert.equal(await p.locator('#thread .bubble.chat-photo').first().evaluate(el=>globalThis.getComputedStyle(el,'::before').content),'none');
+});
 
 async function plainControl(button){
   assert.deepEqual(await button.evaluate(el=>{
@@ -149,6 +217,51 @@ test('One explanation at a time, with outside dismissal',async t=>{
   await p.locator('.page-heading h1').click();
   assert.equal(await p.locator('.ui-help[open]').count(),0);
 });
+
+test('Standalone close requests unwind one screen per request without traversing history',async t=>{
+  const p=await open(t,{},{android:true,standalone:true});
+  // Escape triggers Chromium's native close request without simulating a history traversal.
+  assert.equal(await p.evaluate(()=>typeof globalThis.CloseWatcher),'function');
+  const length=await p.evaluate(()=>globalThis.history.length);
+  await p.locator('#dock [data-go=messages]').tap();
+  await p.locator('[data-role=synthetic-char]').first().tap();
+  await p.locator('#thread').waitFor();
+  await p.locator('[data-go=profileFromChat]').click();
+  await p.locator('[data-menu=roleMenu]').click();
+  await p.keyboard.press('Escape');
+  assert.equal(await p.locator('#roleMenu[hidden]').count(),1);
+  await p.keyboard.press('Escape');
+  await p.locator('#thread').waitFor();
+  await p.keyboard.press('Escape');
+  assert.equal(await p.locator('#dock [data-go=messages].selected').count(),1);
+  await p.keyboard.press('Escape');
+  assert.equal(await p.locator('.desktop-view').count(),1);
+  await p.evaluate(()=>globalThis.go('备忘录'));
+  await p.locator('[data-action=newNote]').click();
+  const editor=p.locator('dialog.notes-editor[open]');
+  await p.keyboard.press('Escape');
+  await editor.waitFor({state:'detached'});
+  await p.locator('[data-action=newNote]').click();
+  await editor.locator('textarea').fill('unsaved note');
+  await p.keyboard.press('Escape');
+  await p.locator('dialog[data-phone-question][open] [value=accept]').click();
+  await editor.waitFor({state:'detached'});
+  assert.equal(await p.locator('[data-action=newNote]').count(),1);
+  await p.keyboard.press('Escape');
+  assert.equal(await p.locator('.desktop-view').count(),1);
+  assert.equal(await p.evaluate(()=>globalThis.history.length),length);
+});
+
+for(const mode of [{android:true},{standalone:true}]){
+  test('Escape leaves the screen unchanged in '+(mode.android?'Android browser tabs':'desktop standalone windows'),async t=>{
+    const p=await open(t,{},mode);
+    await p.locator('#dock [data-go=messages]').tap();
+    await p.keyboard.press('Escape');
+    assert.equal(await p.locator('#dock [data-go=messages].selected').count(),1);
+    await p.goBack();
+    await p.locator('.desktop-view').waitFor();
+  });
+}
 
 test('System Back returns one step, dismisses overlays and stays on the desktop',async t=>{
   const p=await open(t);
