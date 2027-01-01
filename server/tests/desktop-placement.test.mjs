@@ -109,6 +109,132 @@ test('Theme controls render a square board, compact app grid and one dot per pag
   assert.ok(Math.abs((c.y-a.y)/a.width-1.46)<.03,JSON.stringify([a,c]));
 });
 
+test('Short horizontal touch swipes work on icons, player, pagination and card titles',async t=>{
+  const page=await desktop(t);
+  const touch=await page.context().newCDPSession(page);
+  for(const [selector,index] of [['[data-habit="habit-water"]',1],['.desktop-music-open',0],
+    ['#desktopPagination',1],['[data-desktop-app]',0],['[data-card=recent] .card-heading button',1]]){
+    const target=page.locator(selector).first();
+    await target.scrollIntoViewIfNeeded();
+    const box=await target.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
+    const dx=index?-32:32;
+    for(const [type,touchPoints] of [['touchStart',[{x,y}]],['touchMove',[{x:x+dx,y:y+10}]],['touchEnd',[]]]){
+      await touch.send('Input.dispatchTouchEvent',{type,touchPoints});
+    }
+    assert.equal(await page.locator('[data-desktop-page][aria-current]').getAttribute('data-desktop-page'),String(index),selector);
+  }
+});
+
+test('A local clip and Our Days share a stable, swipeable slot without hiding the rings',async t=>{
+  const page=await desktop(t);
+  const clockStyle=()=>page.locator('#clock').evaluate(el=>{
+    const s=globalThis.getComputedStyle(el);
+    return [s.fontFamily,s.fontWeight,s.fontSize,s.letterSpacing,s.transform];
+  });
+  const originalClock=await clockStyle();
+  assert.equal(originalClock[1],'300');
+  assert.equal(await page.locator('.desktop-stack').count(),0);
+  await page.evaluate(async()=>{
+    const canvas=globalThis.document.createElement('canvas');
+    canvas.width=960;canvas.height=440;
+    const ctx=canvas.getContext('2d'),stream=canvas.captureStream(24);
+    const rec=new globalThis.MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8'});
+    const ready=new Promise(resolve=>{rec.ondataavailable=e=>resolve(e.data);});
+    rec.start();
+    for(let frame=0;frame<24;frame++){
+      const sky=ctx.createLinearGradient(0,0,0,440);
+      sky.addColorStop(0,'#202841');sky.addColorStop(.5,'#996878');sky.addColorStop(.76,'#ffb687');sky.addColorStop(1,'#513647');
+      ctx.fillStyle=sky;ctx.fillRect(0,0,960,440);
+      ctx.fillStyle='#ffe7bd';ctx.beginPath();ctx.arc(615,208,63,0,Math.PI*2);ctx.fill();
+      for(let i=0;i<4;i++){
+        ctx.fillStyle=['#865364','#5b4059','#372c47','#1b2034'][i];
+        ctx.beginPath();ctx.moveTo(0,440);
+        for(let x=0;x<=960;x++)ctx.lineTo(x,244+i*50+44*Math.sin(x/127+i)+22*Math.sin(x/53+i)+5*Math.sin(x/9));
+        ctx.lineTo(960,440);ctx.fill();
+      }
+      ctx.fillStyle='#fff8dd';
+      for(let i=1;i<=58;i++)ctx.fillRect(i*389%956,14+i*173%146,1.6+Math.cos(frame*Math.PI/12+i),2);
+      await new Promise(resolve=>setTimeout(resolve,42));
+    }
+    rec.stop();stream.getTracks().forEach(track=>track.stop());
+    const blob=await ready;
+    await new Promise((resolve,reject)=>{
+      const request=globalThis.indexedDB.open('snow-phone-desktop-video',1);
+      request.onupgradeneeded=()=>request.result.createObjectStore('clips');
+      request.onerror=reject;
+      request.onsuccess=()=>{
+        const tx=request.result.transaction('clips','readwrite');
+        tx.objectStore('clips').put(blob,'standalone');
+        tx.oncomplete=()=>{request.result.close();resolve();};
+      };
+    });
+  });
+  await page.addInitScript(()=>{
+    const key='xiaoshouji-demo-v1',seed=JSON.parse(globalThis.localStorage.getItem(key));
+    const id=seed.roles[0].id;
+    seed.settings.desktopCardPages.board=1;
+    seed.settings.desktopCardHeights={ourDays:400};
+    seed.togetherRoleId=id;
+    seed.couples={[id]:{acceptedAt:1,anniversary:new Date(Date.now()-799*86400000).toISOString().slice(0,10)}};
+    seed.roles[0].name='River';seed.user={name:'Snow'};
+    seed.messages=[{id:'sample',role:id,author:'char',text:'等天色再暗一点，就能看见山那边的星星了。',createdAt:Date.now()}];
+    globalThis.localStorage.setItem(key,JSON.stringify(seed));
+  });
+  await page.reload();
+  const stack=page.locator('.desktop-stack'),video=stack.locator('video');
+  await stack.waitFor();
+  assert.deepEqual(await clockStyle(),originalClock);
+  const playing=paused=>page.waitForFunction(value=>globalThis.document.querySelector('.desktop-stack video')?.paused===value,paused);
+  const touch=await page.context().newCDPSession(page);
+  const swipe=async(dx,dy)=>{
+    const box=await stack.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
+    for(const [type,points] of [['touchStart',[{x,y}]],['touchMove',[{x:x+dx,y:y+dy}]],['touchEnd',[]]]){
+      await touch.send('Input.dispatchTouchEvent',{type,touchPoints:points});
+    }
+  };
+  for(const [width,height] of [[390,800],[390,858],[320,640]]){
+    await page.setViewportSize({width,height});
+    await playing(false);
+    const before=await page.locator('[data-card=recent]').boundingBox();
+    const box=await stack.boundingBox();
+    assert.ok(Math.abs(box.width/box.height-960/440)<.01);
+    assert.equal(await stack.locator('[data-slide-to]').count(),2);
+    if(process.env.SNOW_DESKTOP_SCREENSHOTS)await page.screenshot({path:'/tmp/video-'+width+'.png'});
+    await swipe(5,-20);
+    await playing(true);
+    assert.equal(await stack.getAttribute('data-slide'),'1');
+    assert.equal(await stack.locator('[data-card=ourDays]').evaluate(el=>el.offsetHeight),Math.round(box.height));
+    assert.deepEqual(await page.locator('[data-card=recent]').boundingBox(),before);
+    assert.equal(await page.locator('dialog[open]').count(),0);
+    const rings=page.locator('.habit-ring');
+    assert.equal(await rings.count(),3);
+    const ring=await rings.last().boundingBox(),bar=await page.locator('#desktopPagination').boundingBox();
+    assert.ok(ring.y+ring.height<=bar.y,JSON.stringify({ring,bar}));
+    assert.ok(bar.y-ring.y-ring.height<height*.10,JSON.stringify({width,height,ring,bar}));
+    if(process.env.SNOW_DESKTOP_SCREENSHOTS)await page.screenshot({path:'/tmp/days-'+width+'.png'});
+    await swipe(5,20);
+    await playing(false);
+  }
+  await stack.locator('[data-slide-to="1"]').tap();
+  await playing(true);
+  await stack.locator('[data-slide-to="0"]').tap();
+  await playing(false);
+  assert.equal(await video.count(),1);
+  await stack.locator('.desktop-video-open').press('Shift+F10');
+  await page.locator('[data-place-swap]').click();
+  await page.locator('[data-habit="habit-water"]').click();
+  assert.ok((await stack.boundingBox()).y>(await page.locator('[data-habit="habit-water"]').boundingBox()).y);
+  assert.ok((await stack.boundingBox()).y>(await page.locator('[data-card=recent]').boundingBox()).y);
+  await swipe(-80,0);
+  await page.locator('[data-desktop-page="1"][aria-current]').waitFor();
+  await page.evaluate(()=>globalThis.go('accent'));
+  await page.locator('[data-setting=desktopCardStack]').click();
+  await page.evaluate(()=>globalThis.go('home'));
+  await page.locator('[data-desktop-page="0"]').click();
+  assert.equal(await stack.count(),0);
+  assert.equal(await page.locator('.desktop-video-slot,[data-card=ourDays]').count(),2);
+});
+
 test('Touch and keyboard placement change pages and hide a card without opening its app',async t=>{
   const page=await desktop(t);
   const menu=page.locator('.desktop-placement[open]');

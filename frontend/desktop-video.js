@@ -53,7 +53,7 @@ function createDesktopVideo({view,phoneDialogs,systemLocale,render,onFirstSave})
   function sync(){
     const v=player;
     if(!v)return;
-    if(!visible||away||document.hidden||editor||!current()){v.pause();return;}
+    if(!visible||away||document.hidden||editor||v.closest('[inert]')||!current()){v.pause();return;}
     v.play().catch(error=>{
       if(v===player&&error.name!=='AbortError')v.parentNode.dataset.retry=t('轻触播放','Tap to play');
     });
@@ -95,6 +95,7 @@ function createDesktopVideo({view,phoneDialogs,systemLocale,render,onFirstSave})
   if(meta)window.addEventListener('snow-account-restored',restore);
   else window.addEventListener('pageshow',e=>{if(e.persisted)void restore();});
   document.addEventListener('visibilitychange',sync);
+  view.addEventListener('desktop-stack-change',sync);
   const ready=restore();
 
   const clamp=(v,min,max)=>Math.max(min,Math.min(v,max));

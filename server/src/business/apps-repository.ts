@@ -35,6 +35,7 @@ const desktopSlot=z.int().min(0).max(3+(maxPages-1)*28-1);
 const desktopFields={
   desktopHideLabels:z.boolean(),
   desktopCompact:z.boolean(),
+  desktopCardStack:z.boolean(),
   desktopLayoutLocked:z.boolean(),
   desktopCardPages:z.partialRecord(desktopCards,z.int().min(-1).max(maxPages-1)),
   desktopTileOrder:z.array(z.array(z.union([desktopCards,desktopSlot])).max(3+(maxPages-1)*28+5)).max(maxPages)

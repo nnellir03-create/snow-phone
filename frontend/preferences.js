@@ -46,6 +46,7 @@ function desktopLayoutSettings(){
     '<div class="glass settings-list">'+settingToggle(tr('隐藏应用名称','Hide app names'),'desktopHideLabels')+
     row(tr('图标间距','Icon spacing'),'data-setting="desktopCompact"',
       [[true,tr('跟随手机','Phone')],[false,tr('原有间距','Original')]],desktopCompact(s))+
+    settingToggle(tr('堆叠视频与纪念日','Stack video and Our Days'),'desktopCardStack',s.desktopCardStack!==false)+
     settingToggle(tr('锁定布局','Lock layout'),'desktopLayoutLocked')+
     '<details data-card-positions><summary>'+tr('卡片位置','Card positions')+'</summary>'+
     cards.map(([id,title])=>{

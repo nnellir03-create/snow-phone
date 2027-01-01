@@ -20,7 +20,7 @@
 // Compose one page after storage is ready. Forward callbacks break cycles without loading a second instance.
 function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   // The first render and navigation occur only after all features have been composed.
-  function render(){return display.render();}
+  function render(){display.render();syncPhoneBack();}
   let navigationId=0;
   function go(target,id,source){
     const attempt=++navigationId;
@@ -645,7 +645,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     changePreference,importCharacter});
   const {desktopCardHeight}=createDesktopGestures({state:fields('settings','cards'),route,view,save,changeDesktopPage,desktopCardOrder,
     openHabitSteps,linkedSteps,desktopUi,swapDesktopItem:desktopUi.swapDesktopItem,phoneDialogs,systemLocale,render});
-  createHistory({phoneDialogs,route,view,navigateBack,controlsApi,
+  const syncPhoneBack=createHistory({phoneDialogs,route,view,navigateBack,controlsApi,
     closeFloatingSelect,closeMenus});
   const {checkAccountContact}=createAccountContact({acceptHeart,replyContext,applyChatQuotes,completeCharMedia,charMediaEnabled,uuid,state:fields('couples messages roles settings user'),pageWrites,accountMode,barPending,
     habitsApi,pendingHabitWakeup,senseContact,flushHabitWakeup,parseCharacterSchedule,
