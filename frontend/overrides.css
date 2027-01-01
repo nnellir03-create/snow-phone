@@ -831,10 +831,10 @@ body .chat-screen .thread .bubble.mine:not(.chat-transfer-message,.chat-photo,.v
 /* The scrollport has 6px of space on the right. Fade only the outer shadow,
    keeping the message, reaction badges and swipe timestamps unmasked. */
 @supports (mask-clip:no-clip){
-  body .chat-screen .thread .bubble.mine:has(>.bubble-text):not(.chat-transfer-message,.chat-photo,.virtual-location-card,.recorded-voice,.music-card-bundle *){
+  body .chat-screen .thread .bubble.mine:is(.bubble-text,:has(>.bubble-text)):not(.chat-transfer-message,.chat-photo,.virtual-location-card,.recorded-voice,.music-card-bundle *){
     box-shadow:inset 0 -8px 18px rgb(0 0 0 / .04);
   }
-  body .chat-screen .thread .bubble.mine:has(>.bubble-text):not(.chat-transfer-message,.chat-photo,.virtual-location-card,.recorded-voice,.music-card-bundle *)::before{
+  body .chat-screen .thread .bubble.mine:is(.bubble-text,:has(>.bubble-text)):not(.chat-transfer-message,.chat-photo,.virtual-location-card,.recorded-voice,.music-card-bundle *)::before{
     content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
     box-shadow:0 4px 16px color-mix(in srgb,var(--accent) 18%,transparent);
     mask-image:linear-gradient(to right,#000 calc(100% - 8px),#0009 calc(100% - 5px),transparent 100%);

@@ -83,6 +83,16 @@ test('Sent text shadow fades at the right edge without masking the bubble or pho
   assert.equal(paint.hit,'none');
   assert.equal(paint.bubble,'none');
   assert.equal(paint.overflow,0);
+  const archived=await p.locator('#thread').evaluate(thread=>{
+    const article=thread.ownerDocument.createElement('article');
+    article.className='bubble mine bubble-text';
+    article.dataset.archivedId='synthetic-archive';
+    article.textContent='Archived text';
+    thread.append(article);
+    const shadow=globalThis.getComputedStyle(article,'::before');
+    return {mask:shadow.maskImage,shadow:shadow.boxShadow};
+  });
+  assert.deepEqual(archived,{mask:paint.mask,shadow:paint.shadow});
   assert.equal(await p.locator('#thread .bubble.chat-photo').first().evaluate(el=>globalThis.getComputedStyle(el,'::before').content),'none');
 });
 
