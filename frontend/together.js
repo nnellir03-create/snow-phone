@@ -1,6 +1,6 @@
 function createTogether({phoneDialogs,legacyStore,state,systemLocale,systemText,localizeUI,route,messageAudio,
     speechPlayer,view,esc,pic,name,avatar,heading,headingAction,messages,save,activePartner,
-    relationshipDate,saveRelationshipDate,daysTogether,field,messageSavedByUser,voiceBlob,
+    relationshipDate,saveRelationshipDate,daysTogether,field,favoriteKey,messageSavedByUser,voiceBlob,
     stopSpeech,playMessageVoice,uiIcon,voiceAddressText,voiceUpload,gardenText,gardenScreen,
     dream,togetherInvitationHTML,finishTogetherInvitation,render,uuid,imageDataUrl}){
 let coupleRoleId=state.coupleDesktopRoleId||'';
@@ -304,19 +304,22 @@ async function saveMessageVoice(message,blob){
   }
   await legacyStore.rememberMedia?.(message,null,blob);
 }
-async function toggleCoupleMessage(message){
-  const id=message.id||(message.id=uuid());
+async function toggleCoupleMessage(message,part){
+  const sourceId=message.id||(message.id=uuid());
+  const id=favoriteKey(message,part);
+  const selectedPhoto=()=>message.attachments?.[part]?.photo??message.photo;
+  const sourcePhoto=selectedPhoto();
   const records=coupleData(message.role).keepsakes;
   const record=records[id];
   const previous=record&&{...record};
-  const saved=!messageSavedByUser(message);
+  const saved=!messageSavedByUser(message,part);
   let picture,voice;
   if(saved){
-    const {role,text,attemptId,recording,generatedVoice,savedVoice,photo:sourcePhoto}=message;
+    const {role,text,attemptId,recording,generatedVoice,savedVoice}=message;
     const clip=recording||generatedVoice||savedVoice?.audio;
     const bytes=clip?.base64,mime=clip?.mime,cached=messageAudio.get(message);
-    const current=()=>state.messages.includes(message)&&!message.revoked&&message.id===id&&message.role===role&&
-      message.text===text&&message.attemptId===attemptId&&message.photo===sourcePhoto&&
+    const current=()=>state.messages.includes(message)&&!message.revoked&&message.id===sourceId&&message.role===role&&
+      message.text===text&&message.attemptId===attemptId&&selectedPhoto()===sourcePhoto&&favoriteKey(message,part)===id&&
       message.recording===recording&&message.generatedVoice===generatedVoice&&message.savedVoice===savedVoice&&
       (recording||generatedVoice||savedVoice?.audio)===clip&&clip?.base64===bytes&&clip?.mime===mime&&
       cached===messageAudio.get(message)&&records[id]===record&&coupleData(role).keepsakes===records;
@@ -339,8 +342,11 @@ async function toggleCoupleMessage(message){
       if(!current())return;
     }catch{return;}
     if(record){record.by='both';record.savedByUserAt=Date.now();}
-    else records[id]={id,text:message.text||'',by:'user',savedByUserAt:Date.now()};
-    if(photo)records[id].photo=photo;
+    else records[id]={id,text:(message.attachments?.[part]?.photo?message.bubbleParts?.[part]:undefined)??message.text??'',by:'user',savedByUserAt:Date.now()};
+    if(photo){
+      records[id].photo=photo;
+      if(id!==sourceId)records[id].photoSourceId=sourceId;
+    }
     if(snapshot){
       records[id].audio=snapshot;
       if(message.attemptId)records[id].sourceAttempt=message.attemptId;
@@ -355,11 +361,11 @@ async function toggleCoupleMessage(message){
     return;
   }
   if(saved&&legacyStore.rememberMedia){
-    if(!picture&&pic(message.photo)&&message.photo.startsWith('data:')){
-      const [data,body]=message.photo.split(',');
+    if(!picture&&pic(sourcePhoto)&&sourcePhoto.startsWith('data:')){
+      const [data,body]=sourcePhoto.split(',');
       picture=new Blob([Uint8Array.from(atob(body),c=>c.charCodeAt(0))],{type:data.slice(5,data.indexOf(';'))});
     }
-    await legacyStore.rememberMedia(message,picture,voice,true);
+    await legacyStore.rememberMedia({id,role:message.role},picture,voice,true);
   }
   return saved;
 }

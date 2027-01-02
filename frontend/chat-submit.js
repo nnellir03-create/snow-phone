@@ -10,8 +10,8 @@ async function submitChat(f,data){
       const dictation=data.get('dictation').trim();
       const msg=[caption,dictation].filter(Boolean).join('\n');
       const recording=chatRecordingDrafts.get(f);
-      if(pending.has(id)||sendingChat.has(id)||f.dataset.saving)return;
-      if(staged.reduce((sum,item)=>sum+(item.stickers?.length||0),0)>6)return;
+      if(pending.has(id)||sendingChat.has(id)||f.dataset.saving||f.dataset.reading)return;
+      if(staged.reduce((sum,item)=>sum+(item.stickers?.length||0)+Number(!!item.attachment?.photo),0)>6)return;
       if(!msg){
         if(!recording)await retryChat(id);
         return;
@@ -19,6 +19,10 @@ async function submitChat(f,data){
       if(chatPlaybackApi.chatPlayback?.id===id)chatPlaybackApi.chatPlayback.controller.abort();
       f.dataset.saving='true';
       const message={role:id,text:msg,author:'user',createdAt:Date.now(),turnId:uuid()};
+      if(staged.some(item=>item.attachment)){
+        message.attachments=staged.map(item=>item.attachment||null);
+        if(message.attachments.some(item=>item?.photo))message.visual=true;
+      }
       const drafts=staged.flatMap((item,part)=>item.drafts
         .filter(d=>d.ref.archived||liveQuoteSource(id,d.ref)).map(d=>({...d,part})));
       for(const draft of draftQuotes(id))drafts.push({...draft,part:Math.max(0,parts.length-1)});

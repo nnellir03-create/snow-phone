@@ -75,4 +75,5 @@ export default [
       },
     },
   },
+  {files:['frontend/chat-document.js'],languageOptions:{sourceType:'module'}},
 ];

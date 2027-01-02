@@ -633,7 +633,10 @@
         }
       }
     },{capture:true,signal});
-    return {sync,pictures,close,remember,discard:value=>discard(marker(value)),blob:async value=>(await get(marker(value))).blob};
+    function discardKind(kind){
+      for(const [id,entry] of entries)if(entry.blob?.type.startsWith(kind+'/'))discard(id);
+    }
+    return {sync,pictures,close,remember,discardKind,discard:value=>discard(marker(value)),blob:async value=>(await get(marker(value))).blob};
   }
 
   async function readPage(generation){
@@ -820,6 +823,7 @@
     }
     if(accountPage())bindMediaSources(undefined,view.data);
     if(accountPage())client.releaseRoleMedia=role=>media.sync(view.data,{clearRole:role});
+    if(accountPage())client.discardMediaCache=media.discardKind;
     const shelf=new Map();
     // Only after a verified page receipt. Refresh actual committed rows, never the draft.
     async function readChanges(changes){

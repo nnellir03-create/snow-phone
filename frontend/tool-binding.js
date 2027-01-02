@@ -152,11 +152,21 @@ function appToolPermissionRows(r){
     '<option value="common">'+t('开启自己的日程和共同花园','Enable own schedule and shared garden')+'</option>'+
     '<option value="clear">'+t('关闭当前角色全部 App 权限','Revoke all app access for this character')+'</option>'+
     '<option value="default">'+t('将当前日程、花园选择用于新角色','Use current schedule and garden choices for new characters')+'</option></select>':'';
-  return budget+master+help+batch+roleAppScopes().map(([permission,zh,en])=>{
+  const scopes=roleAppScopes();
+  function control([permission,zh,en]){
     const checked=appToolBinding?.roleRef===r.id&&appToolGranted.get(permission)>Date.now();
     return '<label class="check"><input type="checkbox" data-app-permission="'+permission+'" '+
       (checked?'checked ':'')+(state.settings.behavior4===true?'':'disabled')+'><span class="check-label">'+esc(systemLocale()==='en'?en:zh)+'</span></label>';
-  }).join('')+'<small data-app-permission-status role="status"></small>';
+  }
+  const group=(label,items)=>items.length?'<h4 class="permission-group">'+label+'</h4>'+items.map(control).join(''):'';
+  const daily=new Set(['character.schedule.read','calendar.read','habits.read','garden.read']);
+  const gifts=new Set(['shopping.order','takeout.order','wallet.gift']);
+  const list=accountMode?
+    group(t('日程、日记与日常记录','Schedule, diary and daily records'),scopes.filter(([id])=>daily.has(id)))+
+    group(t('购物与模拟赠送','Shopping and simulated gifts'),scopes.filter(([id])=>gifts.has(id)))+
+    group(t('互动与其他应用','Interactions and other apps'),scopes.filter(([id])=>!daily.has(id)&&!gifts.has(id))):
+    scopes.map(control).join('');
+  return budget+master+help+batch+list+'<small data-app-permission-status role="status"></small>';
 }
 async function changeAppBatch(select){
   const action=select.value,id=route.roleId,epoch=appToolEpoch;

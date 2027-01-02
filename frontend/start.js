@@ -176,7 +176,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     habitWidgets,habitIds,desktopPageStart,desktopPageFor,desktopLayout,habitRing,
     changeDesktopPage,saveDesktopOrder,editDesktopIcon,desktopCardOrder,desktopChar,home,
     desktopBoard,clickHome}=desktopUi;
-  const modelRequestsApi=createModelRequests({state:fields('settings desktopNotePlan couples user'),reportSaveFailure,systemLocale,esc,
+  const modelRequestsApi=createModelRequests({legacyStore,state:fields('settings desktopNotePlan couples user'),reportSaveFailure,systemLocale,esc,
     pic,localDay,accountMode,dailyZone:(...args)=>dailyZone(...args),chatReplyLanguages,
     voiceAddressText,
     useBookStore:(...args)=>useBookStore(...args),uuid},{
@@ -218,7 +218,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     saveState,field,quoteText:(...args)=>quoteText(...args),ownerRoleTools,hasForegroundTools,
     cardMemory:globalThis.SnowPhoneModelClient?.memoryEnabled?
       async(id,operation)=>modelClient().memoryRequest('action',{ref:await memoryPreview.binding(id,true,'card'),operation}):undefined,
-    appToolPermissionRows,accountMode,budgetText:(...args)=>budgetText(...args),
+    appToolPermissionRows,accountMode,adaptiveSetting:()=>adaptiveSetting(),budgetText:(...args)=>budgetText(...args),
     activeVoice:(...args)=>activeVoice(...args),uiIcon,voiceAPI,
     testRoleVoice:(...args)=>testRoleVoice(...args),
     musicChatPreview:(...args)=>musicChatPreview(...args),forumText,go,
@@ -311,7 +311,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     relationshipDate:(...args)=>relationshipDate(...args),
     saveRelationshipDate:(...args)=>saveRelationshipDate(...args),
     daysTogether:(...args)=>daysTogether(...args),field,
-    messageSavedByUser:(...args)=>messageSavedByUser(...args),voiceBlob,stopSpeech,
+    favoriteKey:(...args)=>favoriteKey(...args),messageSavedByUser:(...args)=>messageSavedByUser(...args),voiceBlob,stopSpeech,
     playMessageVoice,uiIcon,voiceAddressText,
     voiceUpload:(...args)=>voiceUpload(...args),gardenText,gardenScreen,dream,
     togetherInvitationHTML:(...args)=>togetherInvitationHTML(...args),
@@ -488,7 +488,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     field,profileImagePicker,uiIcon,forumText,render,uuid,
     imageDataUrl,readImage});
   const activeVoiceReceipts=new WeakSet();
-  const {savingFavorites,messageSavedByUser,savedHeart,musicQuoteHTML,musicInvitePresentation,musicShareCardHTML,
+  const {savingFavorites,favoriteKey,messageSavedByUser,savedHeart,musicQuoteHTML,musicInvitePresentation,musicShareCardHTML,
     renderBubble,savedReactions,reactionButtons}=createBubbles({state:fields('couples messages settings roles'),systemLocale,systemText,esc,pic,name,
     walletMoney,amber,withdrawnLabel,messageQuotes,chatDeliveryStatus,displayChatMessage,activeVoiceReceipts,
     uiIcon,voiceAddressText,sttMicIcon,deliveryOrder,giftLid,deliveryChatCard,player,
@@ -522,7 +522,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {openChatBubble,messageMenu,messageForBubble}=createMessageActions({phoneDialogs,legacyStore,state:fields('settings','messages'),systemLocale,systemText,
     showTemporaryDialog,route,view,esc,pic,messages,save,walletMoney,newCalendarEvent,
     chatQuoteDrafts,quoteUnavailable,quoteText,draftQuotes,addChatQuote,readOnlyQuoteMenu,
-    memoryPreview,savingFavorites,messageSavedByUser,savedHeart,savedReactions,reactionButtons,chatJobs,
+    memoryPreview,savingFavorites,favoriteKey,messageSavedByUser,savedHeart,savedReactions,reactionButtons,chatJobs,
     chatResults,chatStaged,modelClient,textRequestFailure,stopChatJob,rememberChatFailure,
     clearWithdrawnMedia,withdrawalNotice,replyToPrivateMessage:(...args)=>replyToPrivateMessage(...args),saveChatPhoto,clearMessageAudio,
     voiceBlob,downloadBlob,imagesApi,sceneRowIds,generateMessageImage,generateChatScene,
@@ -541,7 +541,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
   const {senseSteps,senseDashboard,senseSetting,refreshSense,mountSense,manageSense}=senseApi;
   const {settingToggle,applySystemFont,fontFamilySettings,settings,applyTheme,appearance,
     personalPreference,stickerImportHint,stickerManagement,general,behavior,clickWallpaper,
-    clickAppearance,changeWallpaper,changePreference,adaptiveEnabled}=createPreferences({phoneDialogs,state:fields('settings'),colors,optionGroups,systemLanguages,systemLocale,
+    clickAppearance,changeWallpaper,changePreference,adaptiveEnabled,adaptiveSetting}=createPreferences({phoneDialogs,state:fields('settings'),colors,optionGroups,systemLanguages,systemLocale,
     standardFontSize,systemFontSize,systemText,route,view,esc,pic,role,cachedPictures,button,
     heading,headingAction,infoBubble,save,accountMode,hasForegroundTools,restoreAppToolBinding,
     invalidateAppToolBinding,cancelAvatarChanges,modelClient,uiIcon,
@@ -636,7 +636,7 @@ function startSnowPhone({legacyStore,phoneDialogs,takeInstallPrompt}){
     systemText,route,view,pic,role,name,cachedPictures,infoBubble,save,settleWalletRecord,
     walletMoney,walletRollback,runWalletTask,walletDebit,amber,uiIcon,stickerImportHint,chatStaged,chatStagedBubbles,
     rolePosting,player,musicApp,commitAppToolFields,shop,toysApi,
-    render,go,uuid,readImage,setChatExtras,
+    render,go,uuid,readImage,stageChatText,setChatExtras,
     showChatGifts,openVoiceCall,pending,replyToPrivateMessage});
   createInputEvents({route,view,esc,messages,changeRolePermission,changeAppBatch,changeAppToolPermission,
     editCoreParameter,filterDelivery,importMusic,inputForum,previewAppearance,

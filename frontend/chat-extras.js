@@ -1,7 +1,8 @@
 function createChatExtras({legacyStore,sendingChat,state,pageWrites,systemLocale,systemText,route,view,pic,role,name,
     cachedPictures,infoBubble,save,settleWalletRecord,walletMoney,walletRollback,runWalletTask,
     walletDebit,amber,uiIcon,stickerImportHint,chatStaged,chatStagedBubbles,rolePosting,player,musicApp,commitAppToolFields,
-    shop,toysApi,render,go,uuid,readImage,setChatExtras,showChatGifts,openVoiceCall,pending,replyToPrivateMessage}){
+    shop,toysApi,render,go,uuid,readImage,stageChatText,setChatExtras,showChatGifts,openVoiceCall,pending,replyToPrivateMessage}){
+const imageCount=items=>(items||[]).reduce((sum,item)=>sum+(item.stickers?.length||0)+Number(!!item.attachment?.photo),0);
 function openChatExtra(label){
   const status=document.querySelector('#extraStatus'), id=route.roleId;
   setChatExtras(view.querySelector('#extras'),false);
@@ -76,8 +77,8 @@ function openChatExtra(label){
           return;
         }
         // Keep the sticker with its preceding staged bubble until the turn is submitted.
-        if(chatStaged.get(id).reduce((sum,item)=>sum+(item.stickers?.length||0),0)>=6){
-          status.textContent=systemLocale()==='en'?'Up to 6 stickers per message.':'每次最多发送 6 张表情包。';
+        if(imageCount(chatStaged.get(id))>=6){
+          status.textContent=systemLocale()==='en'?'Up to 6 photos and stickers per turn.':'图片和表情包合计最多 6 张。';
           return;
         }
         (staged.stickers??=[]).push(index);
@@ -92,17 +93,57 @@ function openChatExtra(label){
     return;
   }
   if(['图片','拍摄','文件'].includes(label)){
+    if(view.querySelector('#chatForm[data-reading],#chatForm[data-saving]'))return;
+    const originForm=view.querySelector('#chatForm');
     const picker=document.createElement('input');
     picker.type='file';
+    picker.multiple=label!=='拍摄';
     picker.hidden=true;
     picker.setAttribute('aria-label',label);
-    if(label!=='文件')picker.accept='image/png,image/jpeg,image/webp,image/gif';
+    picker.accept=label==='文件'?'.txt,.md,.pdf,.docx':'image/png,image/jpeg,image/webp,image/gif';
     if(label==='拍摄')picker.setAttribute('capture','environment');
     picker.addEventListener('change',async()=>{
-      const file=picker.files[0];
-      if(!file)return;
-      try{if(label==='文件')add('文件 · '+file.name);else await add('',await readImage(file));}
-      catch(error){status.textContent=error.message;}
+      const files=Array.from(picker.files),form=view.querySelector('#chatForm'),session=globalThis.snowAccount?.signal;
+      if(!files.length||!form||form!==originForm||form.dataset.reading||form.dataset.saving||sendingChat.has(id))return;
+      const send=form.querySelector('[type=submit]'),en=systemLocale()==='en';
+      const current=()=>form.isConnected&&route.page==='chat'&&route.roleId===id&&!session?.aborted;
+      form.dataset.reading='true';
+      const input=form.elements.message,wasReadOnly=input.readOnly;
+      input.readOnly=true;
+      if(send)send.disabled=true;
+      status.textContent=en?'Reading attachment…':'正在读取附件…';
+      try{
+        const attachments=[];
+        if(label==='文件'){
+          if((chatStaged.get(id)||[]).filter(item=>item.attachment?.content).length+files.length>4)
+            throw Error(en?'Up to 4 documents per turn.':'每次最多发送 4 份文档。');
+          const {readDocument}=await import('./chat-document.js');
+          for(const file of files){
+            if(!current())return;
+            attachments.push(await readDocument(file,en));
+          }
+        }else{
+          const checkLimit=()=>{
+            if(imageCount(chatStaged.get(id))+files.length>6)throw Error(en?'Up to 6 photos and stickers per turn.':'图片和表情包合计最多 6 张。');
+          };
+          checkLimit();
+          for(const file of files){
+            if(!current())return;
+            const photo=await readImage(file);
+            const image=new Image();
+            image.src=photo;
+            try{await image.decode();}catch{throw Error(en?'Unreadable image.':'图片为空或无法读取。');}
+            attachments.push({photo});
+          }
+          checkLimit();
+        }
+        if(!current())return;
+        delete form.dataset.reading;
+        stageChatText(input);
+        for(const attachment of attachments)stageChatText(input,attachment);
+        status.replaceChildren();
+      }catch(error){if(current())status.textContent=error.message;}
+      finally{delete form.dataset.reading;input.readOnly=wasReadOnly;if(send)send.disabled=false;}
     });
     view.querySelector('[data-chat-file-picker]')?.remove();
     picker.dataset.chatFilePicker='';

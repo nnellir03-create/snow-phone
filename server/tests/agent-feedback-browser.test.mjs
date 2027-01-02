@@ -81,7 +81,7 @@ test('Agent feedback preserves partial writes, separates uncertain delivery and 
   const browser=await chromium.launch();
   t.after(()=>browser.close());
   const page=await browser.newPage();
-  for(const file of ['ai/core-client','frontend/turn-actions','frontend/preferences','frontend/input-events']){
+  for(const file of ['ai/core-client','frontend/turn-actions','frontend/preferences','frontend/input-events','frontend/characters','frontend/tool-binding']){
     await page.addScriptTag({path:fileURLToPath(new URL('../../'+file+'.js',import.meta.url))});
   }
   const output=await page.evaluate(()=>{
@@ -150,14 +150,45 @@ test('Agent feedback preserves partial writes, separates uncertain delivery and 
     globalThis.snowAccount=new AbortController();
     globalThis.createPhoneFonts=()=>({});
     const view=globalThis.document.body;
-    const prefs=globalThis.createPreferences({accountMode:true,state:{settings:{}},optionGroups:{replies:[]},
+    const prefs=globalThis.createPreferences({accountMode:true,state:{settings:{}},optionGroups:{replies:[],behavior:[['behavior4','App']]},
+      button:(label,target)=>'<button data-go="'+target+'">'+label+'</button>',
       heading:String,systemLocale:()=>'zh',esc:String,infoBubble:()=>'',systemText:String});
     view.innerHTML=prefs.behavior('replies');
     globalThis.createInputEvents({view,changePreference:prefs.changePreference});
     globalThis.enabled=prefs.adaptiveEnabled;
+    globalThis.behaviorMenu=()=>prefs.behavior('behavior');
+    globalThis.showPermissions=()=>{
+      const zh=text=>text,role=()=>({id:'fixture',permissions:{14:true,12:false}});
+      const common={accountMode:true,view,role,systemLocale:()=>'zh',esc:String,button:zh,
+        state:{settings:{behavior4:false},posts:[]},permissionNames:[['sense.read',14,'现实感知'],['diary.generate',12,'后台写日记']]};
+      const tools=globalThis.createToolBinding({...common,voiceAddressText:zh,settingToggle:()=>'<input data-setting="behavior4" type="checkbox">'},{});
+      const editor=globalThis.createCharacters({...common,...tools,adaptiveSetting:prefs.adaptiveSetting,
+        budgetText:zh,headingAction:zh,menuKey:()=>'',roleMenu:()=>'',avatar:()=>'',field:()=>'',systemText:zh});
+      view.innerHTML=editor.profile();
+    };
   });
   assert.equal(await page.evaluate(()=>globalThis.enabled()),false);
+  assert.match(await page.evaluate(()=>globalThis.behaviorMenu()),/data-go="contacts"/);
+  assert.doesNotMatch(await page.evaluate(()=>globalThis.behaviorMenu()),/data-setting="behavior4"/);
   await page.locator('[data-adaptive]').check({timeout:3000});
   assert.equal(await page.evaluate(()=>globalThis.enabled()),true);
+  await page.evaluate(()=>globalThis.showPermissions());
+  await page.getByText('角色权限',{exact:true}).click({timeout:3000});
+  for(const file of ['base','communication','layout'])
+    await page.addStyleTag({path:fileURLToPath(new URL('../../frontend/'+file+'.css',import.meta.url))});
+  for(const width of [320,390]){
+    await page.setViewportSize({width,height:780});
+    assert.ok(await page.locator('details[open]').evaluate(panel=>panel.scrollWidth<=panel.clientWidth&&
+      panel.getBoundingClientRect().right<=globalThis.innerWidth));
+  }
+  assert.ok(await page.locator('[data-adaptive]').isChecked());
+  assert.ok(await page.locator('[data-permission="14"]').isChecked());
+  assert.ok(!await page.locator('[data-permission="12"]').isChecked());
+  assert.ok(await page.locator('[data-app-permission="character.schedule.read"]').isDisabled());
+  const scopes=await page.locator('[data-app-permission]').evaluateAll(items=>items.map(item=>item.dataset.appPermission));
+  assert.equal(new Set(scopes).size,scopes.length);
+  await page.locator('[data-adaptive]').uncheck({timeout:3000});
+  assert.equal(await page.evaluate(()=>globalThis.enabled()),false);
+  await page.locator('[data-adaptive]').check({timeout:3000});
   assert.equal(await page.evaluate(()=>{globalThis.snowAccount.abort();globalThis.snowAccount=new AbortController();return globalThis.enabled();}),false);
 });

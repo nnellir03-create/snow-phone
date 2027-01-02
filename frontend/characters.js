@@ -1,7 +1,7 @@
 /* global memoryBindingOptions */
 function createCharacters({phoneDialogs,state,permissionNames,systemText,route,view,esc,pic,role,name,avatar,button,
     heading,headingAction,menuKey,roleMenu,visibleInChat,save,saveState,field,quoteText,
-    ownerRoleTools,hasForegroundTools,appToolPermissionRows,accountMode,cardMemory,budgetText,activeVoice,uiIcon,voiceAPI,
+    ownerRoleTools,hasForegroundTools,appToolPermissionRows,accountMode,adaptiveSetting,cardMemory,budgetText,activeVoice,uiIcon,voiceAPI,
     testRoleVoice,musicChatPreview,forumText,go,uuid,readImage,closeMenus}){
 let roleDraft=null, roleStep=0;
 function roleList(target){
@@ -153,6 +153,22 @@ function roleVoice(){
     '<div class="row"><button type="button" class="soft" data-action="testRoleVoice">测试语音</button><button class="primary">保存</button></div>'+
     '<p id="modelStatus" role="status"></p><div id="audioResult"></div></form>';
 }
+function rolePermissions(r){
+  const rows=permissionNames.filter(([feature,i])=>i!==3&&i!==7&&
+    !(hasForegroundTools()&&([2,8,9].includes(i)||ownerRoleTools.has(feature))));
+  const controls=items=>items.map(([feature,i,label])=>
+    '<label class="check"><input type="checkbox" data-feature-id="'+feature+'" data-permission="'+i+'" '+
+    (r.permissions?.[i]===true?'checked':'')+'><span class="check-label">'+esc(label)+'</span></label>').join('');
+  if(!accountMode)return controls(rows)+appToolPermissionRows(r);
+  const title=(zh,en)=>'<h3 class="permission-heading">'+budgetText(zh,en)+'</h3>';
+  return adaptiveSetting()+
+    title('现实感知 · 当前角色','Observations · this character')+
+    controls(rows.filter(([id])=>id==='sense.read'))+
+    title('App 工具','App tools')+appToolPermissionRows(r)+
+    title('主动联系与后台任务 · 当前角色','Contact and background tasks · this character')+
+    controls(rows.filter(([id])=>id!=='sense.read'))+
+    button(budgetText('自主唤醒与记录 ›','Autonomous wake & history ›'),'wakeRole','settings-item');
+}
 function profile(){
   const r=role();
   const images=[];
@@ -169,8 +185,7 @@ function profile(){
   '<div class="profile-row">'+button('发消息','chat','profile-action')+'</div>'+
   '<button class="profile-row row" data-mem="memory"><strong>'+systemText('记忆')+'</strong><span>›</span></button>'+
   '<details class="profile-row"><summary>查找聊天内容</summary>'+field('关键词','search')+'<div id="results"></div></details>'+
-  '<details class="profile-row"><summary>角色权限</summary>'+permissionNames.map(([feature,i,label])=>i===3||i===7||(hasForegroundTools()&&(i===2||i===8||i===9||ownerRoleTools.has(feature)))?'':'<label class="check"><input type="checkbox" data-feature-id="'+feature+'" data-permission="'+i+'" '+(r.permissions?.[i]===true?'checked':'')+'><span class="check-label">'+esc(label)+'</span></label>').join('')+appToolPermissionRows(r)+
-    (accountMode?button(budgetText('自主唤醒与记录 ›','Autonomous wake & history ›'),'wakeRole','settings-item'):'')+'</details></section>';
+  '<details class="profile-row"><summary>角色权限</summary>'+rolePermissions(r)+'</details></section>';
 }
 function clickRole(b){
   if(b.dataset.roleStep!=null){selectRoleStep(Number(b.dataset.roleStep));return;}

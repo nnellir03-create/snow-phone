@@ -4,9 +4,13 @@ function createBubbles({state,systemLocale,systemText,esc,pic,name,walletMoney,a
     shopData,shopChatCard,toysInviteCard,trailCard,chatGiftMedia,formatCallDuration}){
 // During a save, redraws must keep the last confirmed state, including an unsaved removal.
 const savingFavorites=new WeakMap();
-function messageSavedByUser(message){
-  if(savingFavorites.has(message))return savingFavorites.get(message);
-  const record=message.id&&state.couples?.[message.role]?.keepsakes?.[message.id];
+function favoriteKey(message,part){
+  return message.attachments?.[part]?.photo&&message.bubbleIds?.[part]||message.id;
+}
+function messageSavedByUser(message,part){
+  const id=favoriteKey(message,part),pending=savingFavorites.get(message);
+  if(pending&&pending.id===id)return pending.saved;
+  const record=id&&state.couples?.[message.role]?.keepsakes?.[id];
   return record?.by==='user'||record?.by==='both';
 }
 function savedHeart(fresh=false){
@@ -131,7 +135,8 @@ function renderBubble(m,index=state.messages.indexOf(m)){
   const reaction=(emoji,label)=>emoji?'<span class="reaction-badge" role="img" aria-label="'+esc(label+' '+emoji)+'">'+esc(emoji)+'</span>':'';
   const en=systemLocale()==='en';
   const reactions=reaction(m.reaction,en?'You reacted':'你的表情回应')+reaction(m.aiReaction,en?'Char reacted':'Char 的表情回应');
-  const badges=(messageSavedByUser(m)?savedHeart():'')+(reactions?'<span class="bubble-reactions" data-keep-language>'+reactions+'</span>':'');
+  const reactionBadges=reactions?'<span class="bubble-reactions" data-keep-language>'+reactions+'</span>':'';
+  const badges=(messageSavedByUser(m)?savedHeart():'')+reactionBadges;
   const textParts=Array.isArray(m.bubbleParts)&&m.bubbleParts.length?m.bubbleParts:[m.text];
   const stickersAt=part=>{
     const items=isChar?[m.stickerIndex]:m.stickerParts?.[part];
@@ -141,8 +146,15 @@ function renderBubble(m,index=state.messages.indexOf(m)){
       '" src="'+pic(state.settings.stickers[i])+'">').join('');
   };
   const partControls=i=>controls+' data-part="'+i+'"';
-  const userParts=parts=>parts.map((text,i)=>'<div class="bubble mine"'+partControls(i)+'>'+messageQuotes(m,i)+
-    '<span class="bubble-text" data-keep-language>'+esc(text)+'</span></div>'+stickersAt(i)).join('');
+  const textFavoritePart=m.attachments?textParts.findLastIndex((_,i)=>!m.attachments[i]?.photo):-1;
+  const userParts=(parts,delivery=false)=>parts.map((text,i)=>{
+    const photo=m.attachments?.[i]?.photo,last=delivery&&i===parts.length-1;
+    const content=photo?'<img class="photo" alt="'+voiceAddressText('聊天图片','Chat image')+'" src="'+pic(photo)+'">':
+      '<span class="bubble-text" data-keep-language>'+esc(text)+'</span>';
+    const heart=m.attachments&&(photo?messageSavedByUser(m,i):i===textFavoritePart&&messageSavedByUser(m))?savedHeart():'';
+    const bubble='<div class="bubble mine'+(photo?' chat-photo':'')+'"'+partControls(i)+'>'+messageQuotes(m,i)+content+heart+(last?(m.attachments?reactionBadges:badges):'')+'</div>';
+    return (last?'<div class="chat-status-item">'+bubble+chatDeliveryStatus(true)+'</div>':bubble)+stickersAt(i);
+  }).join('');
   const src=m.photo&&pic(m.photo);
   const photo=src?'<img loading="lazy" class="photo'+(m.kind==='sticker'?' chat-sticker':'')+'" alt="'+voiceAddressText('聊天图片','Chat image')+'" src="'+src+'">':'';
   if(m.kind==='voiceCall'&&Number.isFinite(m.durationSeconds)){
@@ -193,6 +205,7 @@ function renderBubble(m,index=state.messages.indexOf(m)){
   const imageBubble=photo?'<div class="bubble chat-photo '+(isChar?'char-bubble':'mine')+'" data-bubble="'+index+
     '" data-message-id="'+esc(m.id||'')+'" tabindex="0" role="button" aria-haspopup="dialog" aria-label="'+(en?'Preview image':'预览图片')+'">'+photo+(!m.text||textParts.length>1?badges:'')+'</div>':'';
   if(imageBubble&&(!m.text||m.visual))return imageBubble;
+  if(!isChar&&!m.kind&&m.attachments?.length)return userParts(textParts,true);
   if(!isChar&&!m.kind&&textParts.length>1){
     if(imageBubble)return userParts(textParts)+imageBubble;
     return userParts(textParts.slice(0,-1))+'<div class="chat-status-item"><div class="bubble mine"'+partControls(textParts.length-1)+'>'+messageQuotes(m,textParts.length-1)+'<span class="bubble-text" data-keep-language>'+esc(textParts.at(-1))+'</span>'+badges+'</div>'+chatDeliveryStatus(true)+'</div>'+stickersAt(textParts.length-1);
@@ -219,6 +232,6 @@ function reactionButtons(m){
   return savedReactions().map((emoji,i)=>'<button data-reaction="'+i+'" aria-pressed="'+(m.reaction===emoji)+'">'+esc(emoji)+'</button>').join('');
 }
 
-  return {savingFavorites,messageSavedByUser,savedHeart,musicQuoteHTML,musicInvitePresentation,musicShareCardHTML,
+  return {savingFavorites,favoriteKey,messageSavedByUser,savedHeart,musicQuoteHTML,musicInvitePresentation,musicShareCardHTML,
     renderBubble,savedReactions,reactionButtons};
 }

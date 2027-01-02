@@ -12,27 +12,30 @@ function chatDeliveryStatus(read){
   const labels=read?['已读','Read']:['已发送','Sent'];
   return '<small class="chat-delivery-status">'+labels[systemLocale()==='en'?1:0]+'</small>';
 }
-function stagedBubble(id,{key,text,drafts,stickers=[]}){
+function stagedBubble(id,{key,text,drafts,stickers=[],attachment}){
   const images=stickers.map(i=>'<img class="chat-sticker" alt="'+esc(state.settings.stickerNames?.[i]||systemText('表情包'))+
     '" src="'+pic(state.settings.stickers[i])+'">').join('');
-  return '<div class="chat-status-item"><div class="bubble mine" data-staged="'+key+'" tabindex="0" role="button" aria-haspopup="dialog">'+
+  const photo=attachment?.photo;
+  return '<div class="chat-status-item"><div class="bubble mine'+(photo?' chat-photo':'')+'" data-staged="'+key+'" tabindex="0" role="button" aria-haspopup="dialog">'+
     messageQuotes({role:id,quotes:drafts.map(d=>d.ref),quotePreviews:drafts.map(d=>d.preview)})+
-    '<span class="bubble-text" data-keep-language>'+esc(text)+
-    '</span></div>'+chatDeliveryStatus(false)+images+'</div>';
+    (photo?'<img class="photo" alt="'+voiceAddressText('待发图片','Queued photo')+'" src="'+pic(photo)+'">':
+      '<span class="bubble-text" data-keep-language>'+esc(text)+'</span>')+
+    '</div>'+(attachment?'<small class="chat-delivery-status">'+voiceAddressText('待发送','Queued')+'</small>':chatDeliveryStatus(false))+images+'</div>';
 }
 function chatStagedBubbles(id){
   return (chatStaged.get(id)||[]).map(item=>stagedBubble(id,item)).join('');
 }
-function stageChatText(input){
-  const text=input.value.trim();
+function stageChatText(input,attachment){
+  if(input.form?.dataset.reading)return;
+  const text=attachment?.photo?'[Image]':attachment?'📄 '+attachment.name:input.value.trim();
   if(!text)return;
   const drafts=draftQuotes(route.roleId);
-  const item={key:uuid(),text,drafts};
+  const item={key:uuid(),text,drafts,...attachment&&{attachment}};
   const staged=chatStaged.get(route.roleId);
   if(staged)staged.push(item);
   else chatStaged.set(route.roleId,[item]);
   if(drafts.length)updateQuotes([]);
-  input.value='';
+  if(!attachment)input.value='';
   view.querySelector('.chat-staged').insertAdjacentHTML('beforeend',stagedBubble(route.roleId,item));
   const thread=view.querySelector('#thread');
   thread.scrollTop=thread.scrollHeight;

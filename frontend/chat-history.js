@@ -58,6 +58,7 @@ function draftQuotesHTML(id){
       '<button type="button" data-quote-remove="'+i+'" aria-label="'+voiceAddressText('移除引用','Remove quote')+'">×</button></div>').join('');
 }
 function updateQuotes(drafts){
+  if(view.querySelector('#chatForm[data-reading]'))return;
   if(drafts.length)chatQuoteDrafts.set(route.roleId,drafts);
   else chatQuoteDrafts.delete(route.roleId);
   const tray=view.querySelector('[data-quote-drafts]');

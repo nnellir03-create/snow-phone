@@ -620,6 +620,10 @@ body>dialog.sp-dialog{width:min(350px,92vw);padding:20px;border-radius:22px;back
 .sp-data button svg:last-child{width:15px;color:var(--sp-sub)}
 .sp-data button:is([data-transfer=clear],[data-transfer=reset]){color:var(--sp-red)}
 .sp-data button:disabled{opacity:.5}
+.sp-cache label{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:50px}
+.sp-cache label+label,.sp-cache [data-cache-clear]{border-top:1px solid var(--sp-rule)}
+#view .sp-cache input[type=checkbox]{width:20px;height:20px;min-height:0;margin:0;appearance:auto;accent-color:var(--sp-ink)}
+.sp-data .sp-cache button{justify-content:center;font-weight:500}
 #view .sp-data select{transition:none;min-width:0;background:var(--sp-paper)!important;color:var(--sp-ink);
   border:0!important;border-radius:0;padding:0;text-overflow:ellipsis}
 #view .sp-data select:focus-visible{outline:2px solid var(--sp-sub);outline-offset:1px}

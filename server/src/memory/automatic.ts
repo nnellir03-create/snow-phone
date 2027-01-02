@@ -8,7 +8,7 @@ import {catalog,materialRows,materials,tagged} from './catalog.ts';
 import {detailsFor,retired,staleReceipts} from './facts.ts';
 import {fallbackTopicKeys,recalledPhrase} from './midterm-match.ts';
 import {parse} from './lexicon.ts';
-import {rankSpace,spaceQuery,spaceSemantic,spaceThreshold,type SemanticHit} from './space-search.ts';
+import {automaticHits,rankSpace,spaceQuery,spaceSemantic,spaceThreshold,type SemanticHit} from './space-search.ts';
 import {qualifierMatch} from './vault-index.ts';
 import type {Bucket} from './ob.ts';
 import type {MemoryWriter} from './jobs.ts';
@@ -336,6 +336,19 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
     text.normalize('NFKC').toLowerCase().includes(title);
   const strong=top&&margin>0&&(exact||best>=2&&best/keys.length>=.5);
   const negative=limits.limited||denied.test(text);
+  // Preserve independently supported topics through disambiguation. A lone
+  // overlapping word, or a request for a specific fact, is not enough.
+  const supported=new Set<string>();
+  if(!negative&&!needsQualifier&&best&&!strong){
+    const topics=new Map<string,boolean>();
+    for(const {id,parts} of localRank.diagnostics){
+      if(episodes){supported.add(id);continue}
+      if(!(parts.lexical||parts.reverse)||!(parts.tags||best>=2||parts.reverse))continue;
+      const terms=matched.get(id)??[],key=terms.join(',');
+      if(!topics.has(key))topics.set(key,contextualTie(lookup,terms.map(i=>topicTerms[i])));
+      if(topics.get(key))supported.add(id);
+    }
+  }
   // A graph neighbor that repeats a compound but omits its distinguishing
   // qualifier competes with the answer. Keep unrelated supporting edges.
   const expand=negative?[]:episodes?local:pool.filter(row=>{
@@ -346,10 +359,12 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   const ids=new Set((episodes?local:expand).map(r=>r.id));
   const useLinks=value.structure!==false&&weights.enabled&&weights.links&&!negative;
   const relevantLinks=()=>spaceLinks(w,space).filter(e=>ids.has(e.source)||ids.has(e.target));
-  const relations=episodes||useLinks?relevantLinks():[];
-  const conflicts=new Set(episodes?relations.filter(e=>e.type==='conflict').flatMap(e=>[e.source,e.target]):[]);
+  const checkConflicts=episodes||supported.size>0;
+  const relations=checkConflicts||useLinks?relevantLinks():[];
+  const conflicts=new Set(checkConflicts?relations.filter(e=>e.type==='conflict'&&
+    (episodes||supported.has(e.source)||supported.has(e.target))).flatMap(e=>[e.source,e.target]):[]);
   const edges=!useLinks?[]:relations.filter(e=>e.weight>0&&ids.has(e.source)&&ids.has(e.target)&&
-      (!episodes||e.type==='related'&&!conflicts.has(e.source)&&!conflicts.has(e.target))&&
+      !conflicts.has(e.source)&&!conflicts.has(e.target)&&(!episodes||e.type==='related')&&
       !['conflict','duplicate','corrects'].includes(e.type));
   const verify=()=>{
     if(space!==spaceId(w,role)||schedule!==spacePolicy(w,space).revision||revision!==service.revision(role)||
@@ -357,6 +372,7 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   };
   let verifyVector:(()=>void)|undefined;
   let semantic:SemanticHit[]=[];
+  let boosts:SemanticHit[]=[];
   if(options?.localOnly)trace.reason='local_only';
   else if(policy==='off'||!weights.enabled||!weights.semantic){
     trace.semantic='disabled';trace.reason=policy==='off'?'off':'disabled';
@@ -391,15 +407,18 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
         previous=now;
       };
       const current=()=>{guard();verifySnapshot()};
-      const result=await spaceSemantic(index,role,expand,text,weights,signal,current,undefined,{ready:trace.vectorReady,episodes});
+      const result=await spaceSemantic(index,role,expand,text,weights,signal,current,undefined,{ready:trace.vectorReady});
       guard();verify();
       if(stop.aborted||!result){
         trace.semantic=stop.aborted?'timeout':'unavailable';
         trace.reason=stop.aborted?'timeout':'failed';
       }else{
         trace.semantic=trace.vectorReady<expand.length?'partial':'ready';
-        semantic=result;
-        if(result.length)verifyVector=verifySnapshot;
+        semantic=automaticHits(result,text,expand,episodes);
+        // A close or low cosine score can rank existing evidence without
+        // admitting unrelated neighbors from the full vector index.
+        if(!semantic.length)boosts=result.filter(hit=>hit.score>0&&supported.has(hit.id)&&!conflicts.has(hit.id));
+        if(semantic.length||boosts.length)verifyVector=verifySnapshot;
       }
     }
   }
@@ -410,7 +429,7 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   const tied=local.length>1;
   const weak=best===1&&!named&&!exact&&(keys.length>1||tied);
   const ambiguous=!episodes&&tied&&(local.length>3||best<keys.length||best<2);
-  if(episodes){
+  if(checkConflicts){
     // Each supported episode can contribute. Similarity cannot resolve an
     // explicit contradiction, missing owner or unspecified factual qualifier.
     semantic=semantic.filter(hit=>!conflicts.has(hit.id));
@@ -420,9 +439,10 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   const narrow=episodes?semantic.length>0&&trace.semantic==='ready':
     ambiguous||weak&&!!(semantic.length||trace.semantic==='ready'||trace.semantic==='partial')||
     !strong&&semantic.length>0;
-  if(narrow)for(const id of eligible)if(!confirmed.has(id))eligible.delete(id);
-  const ranked=episodes||semantic.length||edges.length||narrow?
-    rankSpace(pool,literal,weights,semantic,edges,best?[]:local.filter(r=>eligible.has(r.id)),threshold,branches):localRank;
+  if(narrow)for(const id of eligible)if(!confirmed.has(id)&&(episodes||!supported.has(id)))eligible.delete(id);
+  const evidence=semantic.length?semantic:boosts;
+  const ranked=conflicts.size||evidence.length||edges.length||narrow?
+    rankSpace(pool,literal,weights,evidence,edges,best?[]:local.filter(r=>eligible.has(r.id)),threshold,branches):localRank;
   if(needsQualifier){
     trace.filtered=localRank.rows.length;
     trace.hits.semantic=semantic.length;
@@ -441,8 +461,8 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   }
   trace.verify=()=>{
     verify();verifyVector?.();
-    if(episodes&&!isDeepStrictEqual(relations,relevantLinks()))fail(403,'memory_stale');
-    if(!episodes&&trace.hits.links){
+    if(checkConflicts&&!isDeepStrictEqual(relations,relevantLinks()))fail(403,'memory_stale');
+    if(!checkConflicts&&trace.hits.links){
       const live=spaceLinks(w,space);
       if(edges.some(edge=>!live.some(e=>isDeepStrictEqual(edge,e))))fail(403,'memory_stale');
     }

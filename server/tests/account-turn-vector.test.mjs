@@ -188,6 +188,47 @@ for(const partial of [false,true])test('Compatible lexical evidence survives wea
   assert.deepEqual(rows.sort(),notes.sort());
 });
 
+for(const mode of ['orthogonal','near tie','off','conflict','late conflict'])test('Corroborated topic survives an inconclusive vector comparison • '+mode,async t=>{
+  const f=await fixture(t,{index:false,policy:mode==='off'?'off':'smart',hybrid:{...weights,tags:5},
+    embedding:text=>text.startsWith('query: ')?[1,0,0]:mode!=='near tie'?[0,1,0]:
+      text.includes('雪松')?[.83,Math.sqrt(1-.83**2),0]:[.82,Math.sqrt(1-.82**2),0]});
+  const first='滑雪时看见了雪松。',second='滑雪时我们带了热茶。';
+  const source=await f.add(first,'雪山',['滑雪']),target=await f.add(second,'热茶',['滑雪']);
+  await f.add('杂志刊登了滑雪广告。');
+  const conflict=()=>f.action({action:'spaceLink',space:'private:A',source,target,remove:false,type:'conflict',weight:1});
+  if(mode==='conflict')await conflict();
+  await f.action({action:'indexBatch'});
+  f.calls.length=0;
+  const {rows,trace}=await f.search('聊聊滑雪吧。');
+  assert.equal(trace.hits.lexical,3);
+  assert.equal(trace.hits.tags,2);
+  assert.equal(f.calls.length,mode==='off'?0:1);
+  assert.deepEqual(rows.slice().sort(),mode==='conflict'?[]:[first,second].sort());
+  assert.equal(trace.filtered,mode==='conflict'?3:1);
+  if(mode==='near tie'){
+    assert.equal(rows[0],first);
+    assert.equal(trace.hits.semantic,2);
+    f.revoke();
+    assert.throws(trace.verify);
+  }
+  if(mode==='late conflict'){
+    await conflict();
+    assert.throws(trace.verify);
+  }
+});
+
+test('A low semantic score ranks compatible episodes without dropping the other local match',async t=>{
+  const f=await fixture(t,{index:false,embedding:text=>text.startsWith('query: ')?[1,0,0]:
+    text.includes('river')?[.6,.8,0]:[0,1,0]});
+  const notes=['Summer camp by the river.','Summer camp at the shore.'];
+  for(const note of notes)await f.add(note);
+  await f.action({action:'indexBatch'});
+  const {rows,trace}=await f.search('I miss summer camp.');
+  assert.deepEqual(rows,notes);
+  assert.equal(trace.hits.semantic,1);
+  assert.equal(trace.filtered,0);
+});
+
 test('A near tie triggers an extra check and the winner is not padded with weak lexical rows',async t=>{
   const f=await fixture(t);
   await f.add('A duplicate color orange scarf rests on the table.');
