@@ -45,6 +45,22 @@ async function fixture(t,{index=true,policy,hybrid=weights,embedding}={}){
   return Object.assign(f,{id,second,add,calls,search,revoke:()=>{approved=false;revision++}});
 }
 
+test('Eleven cross-year matches survive a factual question without a semantic winner',async t=>{
+  const f=await fixture(t,{index:false,embedding:text=>text.startsWith('query: ')?[1,0,0]:[0,1,0]});
+  const notes=Array.from({length:11},(_,i)=>String(2010+i)+' 年的海边旅行，我们在海边看日落。');
+  for(const note of notes)await f.add(note);
+  await f.action({action:'indexBatch'});
+  f.calls.length=0;
+  const query='回忆一下，海边旅行是哪一年？';
+  const {rows,trace}=await f.search(query);
+  assert.equal(trace.hits.lexical,11);
+  assert.equal(trace.semantic,'ready');
+  assert.equal(trace.hits.semantic,0);
+  assert.deepEqual(rows.sort(),notes.sort());
+  assert.equal(trace.filtered,0);
+  assert.deepEqual(f.calls,[['query: '+query]]);
+});
+
 test('Smart automatic search sends one whole query only for informative weak or empty local results',async t=>{
   const f=await fixture(t);
   assert.deepEqual((await f.search(literal)).rows,[main]);
@@ -135,7 +151,7 @@ for(const policy of ['smart','always','off'])test('A shared tag keeps both compa
   assert.equal(trace.filtered,0);
 });
 
-test('Chinese reminiscence can refer to shared time without requesting a date',async t=>{
+test('Chinese recollections and questions both retain tied memories',async t=>{
   const f=await fixture(t,{index:false});
   const notes=['2022 年的海边旅行，我们一起看了日落。','2023 年的海边旅行，我们一起看了月亮。'];
   for(const note of notes)await f.add(note);
@@ -148,7 +164,7 @@ test('Chinese reminiscence can refer to shared time without requesting a date',a
     assert.deepEqual(rows.sort(),notes.sort(),query);
   }
   for(const query of ['好怀念海边旅行的日子，准确日期是什么？','突然好怀念我们以前一起去海边的日子。告诉我当时的费用','海边旅行的具体日子']){
-    assert.deepEqual((await f.search(query)).rows,[],query);
+    assert.deepEqual((await f.search(query)).rows.sort(),notes.slice().sort(),query);
   }
 });
 
@@ -325,13 +341,13 @@ test('A graph neighbor is excluded for a different speaker and trace rechecks it
   assert.throws(result.trace.verify);
 });
 
-test('Do not fill an underspecified request with unrelated owners or weekly slots',async t=>{
+test('Rank both owners or days unless the question specifies one',async t=>{
   const f=await fixture(t,{policy:'off'});
   const records=['妈妈的读书会地点是西厅。','爸爸的读书会地点是东厅。','周二小提琴排练在南门。','周三小提琴排练在北门。'];
   for(const r of records)await f.add(r);
-  for(const [question,expected] of [['读书会地点在哪儿？',[]],['妈妈的读书会地点在哪儿？',[records[0]]],
-    ['小提琴排练在哪儿？',[]],['星期三小提琴排练在哪儿？',[records[3]]],['星期四小提琴排练在哪儿？',[]]]){
-    assert.deepEqual((await f.search(question)).rows,expected,question);
+  for(const [question,expected] of [['读书会地点在哪儿？',records.slice(0,2)],['妈妈的读书会地点在哪儿？',[records[0]]],
+    ['小提琴排练在哪儿？',records.slice(2)],['星期三小提琴排练在哪儿？',[records[3]]],['星期四小提琴排练在哪儿？',[]]]){
+    assert.deepEqual((await f.search(question)).rows.sort(),expected.sort(),question);
   }
 });
 
@@ -358,17 +374,17 @@ for(const [name,first,second,query,qualified] of [
   ['Chinese compound','蓝色的瑜伽训练背包放在卧室。','白色的瑜伽训练背包放在客厅的 lantern 旁。',
     '瑜伽训练背包放在哪儿？','蓝色的瑜伽训练背包放在哪儿？']
 ]){
-  test('Unspecified competing records need a qualifier even when only one vector wins • '+name,async t=>{
+  test('Rank competing records by vector evidence and respect explicit qualifiers • '+name,async t=>{
     const f=await fixture(t,{index:false});
     await f.add(first,'A');await f.add(second,'B');
     await f.action({action:'indexBatch'});
     f.calls.length=0;
     const result=await f.search(query);
-    assert.deepEqual(result.rows,[]);
-    assert.equal(result.trace.reason,'unresolved');
+    assert.deepEqual(result.rows,[first]);
+    assert.equal(result.trace.reason,'ambiguous');
     assert.deepEqual(f.calls,[['query: '+query]]);
     assert.equal(result.trace.hits.lexical,2);
-    assert.equal(result.trace.filtered,2);
+    assert.equal(result.trace.filtered,1);
     assert.deepEqual((await f.search(qualified)).rows,[first]);
   });
 }
@@ -419,7 +435,7 @@ for(const mode of ['related','conflict','tie','off','missing','failure','revoked
     if(mode==='revoked'){await assert.rejects(f.search(query));return}
     const {rows,trace}=await f.search(query);
     assert.equal(f.calls.length,['off','missing'].includes(mode)?0:1);
-    const expected=['related','tie','off','missing','failure'].includes(mode)?[first,second]:[];
+    const expected=['related','tie','off','missing','failure'].includes(mode)?[first,second]:mode==='specific'?[first]:[];
     assert.deepEqual(rows.sort(),expected.sort());
     if(mode==='tie')assert.equal(trace.hits.semantic,2);
     if(mode==='related'){
@@ -430,7 +446,7 @@ for(const mode of ['related','conflict','tie','off','missing','failure','revoked
   });
 }
 
-for(const policy of ['smart','always'])test('A reminiscence never resolves a separate factual question • '+policy,async t=>{
+for(const policy of ['smart','always'])test('Factual follow-ups retain the highest ranked original evidence • '+policy,async t=>{
   const f=await fixture(t,{index:false,policy});
   for(const line of ['The summer camp took place in Boston in 2021.','The summer camp took place near a lantern in 2022.',
     '2022 年的海边旅行，目的地是厦门。','2023 年的海边旅行，目的地是青岛，带着 lantern。'])await f.add(line);
@@ -441,8 +457,9 @@ for(const policy of ['smart','always'])test('A reminiscence never resolves a sep
     '回忆一下海边旅行的确切年份','回忆一下海边旅行的准确目的地','Talk about the exact date of summer camp.',
     '讲讲海边旅行的日期','说说海边旅行的地址','Talk about the venue of summer camp.']){
     const result=await f.search(query);
-    assert.deepEqual(result.rows,[],query);
-    assert.equal(result.trace.reason,'unresolved',query);
+    assert.deepEqual(result.rows,[query.includes('海边')?'2022 年的海边旅行，目的地是厦门。':
+      'The summer camp took place in Boston in 2021.'],query);
+    assert.equal(result.trace.reason,policy==='always'?'always':'ambiguous',query);
     assert.deepEqual(f.calls.splice(0),[['query: '+query]]);
   }
 });
@@ -520,7 +537,7 @@ test('Independent strong matches can support the same topic without padding the 
   assert.equal(trace.hits.semantic,2);
 });
 
-test('A bare topic or request for one fact does not select an arbitrary episode',async t=>{
+test('A topic and a factual question use the same ranked evidence when candidates exist',async t=>{
   const f=await fixture(t,{index:false});
   for(const topic of ['summer camp','海边旅行']){
     await f.add('2021 '+topic+' — sunset.');
@@ -535,9 +552,10 @@ test('A bare topic or request for one fact does not select an arbitrary episode'
   for(const query of ['Do you remember the date of summer camp?',
     '你还记得海边旅行的日期吗？','Those summer camp evenings, which city was it?','说起海边旅行，地点在哪儿？']){
     const {rows,trace}=await f.search(query);
-    assert.deepEqual(rows,[],query);
     const noCandidate=query==='你还记得海边旅行的日期吗？';
-    assert.equal(trace.reason,noCandidate?'empty':'unresolved');
+    const topic=query.includes('海边')?'海边旅行':'summer camp';
+    assert.deepEqual(rows,noCandidate?[]:['2021 '+topic+' — sunset.'],query);
+    assert.equal(trace.reason,noCandidate?'empty':'ambiguous');
     assert.deepEqual(f.calls.splice(0),noCandidate?[]:[['query: '+query]]);
   }
 });
@@ -549,7 +567,7 @@ for(const query of ['I need the summer camp date please.','I need the summer cam
   'Do you remember the cost of summer camp?','Do you remember the month of summer camp?',
   'I forgot the date of summer camp.','我想查海边旅行的日期。','Do you remember our summer camp fee?',
   '你还记得海边旅行花了多少钱吗？','I miss summer camp, give me the fee.','我记不清海边旅行的费用了。']){
-  test('A missing factual qualifier is never supplied by vector rank • '+query,async t=>{
+  test('Rank original evidence without inventing a missing factual qualifier • '+query,async t=>{
     const f=await fixture(t,{index:false});
     const topic=query.includes('海边')?'海边旅行':'summer camp';
     await f.add('2021 '+topic+' — sunset.');
@@ -557,7 +575,7 @@ for(const query of ['I need the summer camp date please.','I need the summer cam
     await f.action({action:'indexBatch'});
     f.calls.length=0;
     const {rows}=await f.search(query);
-    assert.deepEqual(rows,[]);
+    assert.deepEqual(rows,['2021 '+topic+' — sunset.']);
     assert.deepEqual(f.calls,[['query: '+query]]);
   });
 }

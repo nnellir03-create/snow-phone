@@ -31,7 +31,7 @@ import {z} from 'zod';
 import {callModel, DirectFailure, displayEndpoint, target, toolEndpoint, redact} from '../b1/client.ts';
 import {catalogName,chatProjection,conversationalForum,declinesTrail,gardenTask,
   trailInvitation,type ForumPilot,type PhonePilot} from './app-tool-policy.ts';
-import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,declinesCall,declinesLookup,declinesSpending,scopedObject,
+import {allowsSharedReading,asksForCapabilities,canOfferTakeout,canReadAppSnapshot,canRecallTurn,declinesCall,declinesLookup,declinesSpending,
   boardPrivacyBoundary,directAppPackages,discoveryReads,domain,firstReads,gardenLook,gardenNoteBlocked,libraryReadOnly,memoryPrivacyBoundary,notePrivacyBoundary,phoneRefused,privateGiftTools,profilePrivacyBoundary,
   priorLookup,privateNoteIntent,privateSocialTools,recentOrderPriceIntent,requestedUserDraft,orderMandate,paymentTarget,selectPrivateTools,spendsFunds} from './tool-selection.ts';
 import {dreamSpecies,seedNames} from './couple-reading-tools.ts';
@@ -893,7 +893,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       if(response.ok){
         if(firstProviderReply&&accountRepo&&contextEligible&&origin&&memoryRole&&reference&&!accountRecall)
           memory?.recordSkippedRecall?.(memoryRole,body.turnId,body.attemptId,origin.id,
-            skipRecall||memoryPrivacyBoundary(policyInput.current.text)?'privacy':'disabled');
+            !canSearchMemory||memoryPrivacyBoundary(policyInput.current.text)?'privacy':'skipped');
         firstProviderReply=false;
         memoryTools?.sent();
       }
@@ -972,9 +972,8 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       (!mcp&&game?starTrailV1:'')+(bar?amberGuidance(bar,!mcp&&canOfferAmber):'')+(barText?' '+noToolsV1:'')+
       (!mcp&&options?.question?coupleActionsV1.question:'');
     // Only verified account turns may use the separate per-role opt-in.
-    const accountRecall=accountRepo&&origin&&chatContext&&contextEligible&&!describeCapabilities&&!priceOnly&&
-      !skipRecall&&memoryTools?.automatic&&canReadAppSnapshot({...policyInput,current:{
-        text:scopedObject(policyInput.current.text)??policyInput.current.text.replace(/不要包含/gu,'排除')}},['memory']);
+    const canSearchMemory=contextEligible&&!skipRecall&&canRecallTurn(policyInput);
+    const accountRecall=accountRepo&&origin&&chatContext&&contextEligible&&memoryTools?.automatic&&canSearchMemory;
     const automaticRecall=!accountRepo&&!skipRecall&&!amberEvent&&!recall&&isChat;
     let memoryReserve=sceneRead?.budget??((automaticRecall||accountRecall)&&memoryRole&&reference?memory?.recallBudget?.(memoryRole):0);
     const extra=plainAIS?estimateText(plainChatInstructionV1):0;

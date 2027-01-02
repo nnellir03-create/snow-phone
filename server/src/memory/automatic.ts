@@ -125,51 +125,11 @@ function weekday(text:string){
 // A shared topic is evidence for retrieval, not an answer to an unspecified
 // factual question. Use the matched terms, not a list of conversational openings.
 const reminiscing=/(?:怀念|想念|想起|记起|回想|回忆|追忆|难忘|还记得|记得那|忘不了)/u;
-function contextualTie(text:string,topic:string[]){
-  if(!topic.length)return false;
-  const line=text.normalize('NFKC').trim().toLowerCase();
-  // Retain the existing fact and follow-up safeguards even without a question mark.
-  if(/哪|谁|何时|如何|怎么|什么|啥|几[年月日点号时]|多少|是否|是不是|到底|告诉|查找|确认|准确|确切/u.test(line)||
-    /\b(?:who|whose|where|when|which|how|what|why|whether|tell|find|check|confirm|exact|look up)\b/u.test(line))return false;
-  const question=line.includes('?')||auxiliary.test(line);
-  const unsupported=(word:string)=>!topic.includes(word)&&
-    !(word.endsWith('s')&&!fallbackTopicKeys(word.slice(0,-1)).length);
-  if(/\p{Script=Han}/u.test(line)){
-    // In recollections, a span of shared time can frame the topic. Keep
-    // checking the other nouns and clauses for specific dates or facts.
-    const frame=reminiscing.test(line)&&!/(?:具体|确切|准确|几号|哪天|日期)/u.test(line);
-    const tokens=parse(line);
-    if(tokens.some(({word,tag})=>(tag.startsWith('n')||tag==='t')&&
-      !(frame&&/^(?:日子|时光|岁月|往事|往昔|回忆|记忆)$/u.test(word))&&
-      !topic.some(key=>key.includes(word))&&fallbackTopicKeys(word).length))return false;
-  }
-  const clauses=line.split(/[,.!?;。！\n]/u).filter(s=>s.trim());
-  for(const [i,part] of clauses.entries()){
-    const keys=fallbackTopicKeys(part).filter(k=>/\p{Script=Latin}/u.test(k));
-    if(question&&keys.some(unsupported))return false;
-    // Check the whole noun group, independent of punctuation and trailing
-    // politeness. Function words break a group and adverbs modify the verb.
-    let inTopic=false;
-    for(const word of part.trim().split(/\s+/u)){
-      if(topic.includes(word)){inTopic=true;continue}
-      if(!keys.includes(word)||!unsupported(word)||word.endsWith('ly')){inTopic=false;continue}
-      if(inTopic)return false;
-    }
-    if(i&&keys.length&&!keys.some(k=>topic.includes(k))&&generic.has(keys[0]))return false;
-    const of=part.indexOf(' of ');
-    if(of>=0&&topic.some(k=>part.slice(of).includes(k))){
-      const prefix=part.slice(0,of).trim(),fields=fallbackTopicKeys(prefix).filter(unsupported);
-      if(fields.length>1||fields.length===1&&prefix===fields[0])return false;
-    }
-  }
-  return true;
-}
-
 type Parts=Partial<Record<'lexical'|'tags'|'semantic'|'links',number>>;
 export type SearchTrace={
   policy:'off'|'smart'|'always';
   semantic:'ready'|'partial'|'timeout'|'unavailable'|'disabled'|'skipped';
-  reason:'off'|'disabled'|'privacy'|'no_topic'|'empty'|'strong'|'unconfigured'|'unindexed'|'timeout'|'failed'|'always'|'weak'|'ambiguous'|'unresolved'|'no_match'|'local_only';
+  reason:'off'|'disabled'|'privacy'|'no_topic'|'empty'|'strong'|'unconfigured'|'unindexed'|'timeout'|'failed'|'always'|'weak'|'ambiguous'|'no_match'|'local_only';
   eligible:number;vectorReady:number;filtered:number;
   hits:Required<Parts>;contributions:Map<string,Parts>;
   verify?:()=>void;
@@ -301,7 +261,7 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
     if(parts.lexical||parts.reverse)trace.hits.lexical++;
     if(parts.tags)trace.hits.tags++;
   }
-  let episodes=false,needsQualifier=false;
+  let episodes=false;
   if(local.length>1){
     const people=new Set(local.map(r=>subject(r.content)??subject(r.title)).filter(Boolean));
     const days=new Set(local.map(r=>weekday(r.title+' '+r.content)).filter(d=>d!==undefined));
@@ -323,12 +283,7 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
       return local.every(r=>(weights.enabled&&weights.tags>0&&r.tags.some(t=>t.normalize('NFKC').toLowerCase().includes(phrase)))||
         ((!weights.enabled||weights.lexical>0)&&[r.title,r.content].some(t=>t.normalize('NFKC').toLowerCase().includes(phrase))));
     });
-    if(people.size>1||days.size>1||years.size>1||compound||taggedTopic||sharedRecollection){
-      // A conversational reminiscence can span dates. A request for a
-      // specific fact still needs its qualifier, even with a perfect vector.
-      episodes=true;
-      needsQualifier=people.size>1||!sameTopic||!contextualTie(lookup,shared);
-    }
+    episodes=people.size>1||days.size>1||years.size>1||compound||taggedTopic||sharedRecollection;
   }
   const top=localRank.rows[0];
   const title=top?.title.normalize('NFKC').trim().toLowerCase();
@@ -336,17 +291,12 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
     text.normalize('NFKC').toLowerCase().includes(title);
   const strong=top&&margin>0&&(exact||best>=2&&best/keys.length>=.5);
   const negative=limits.limited||denied.test(text);
-  // Preserve independently supported topics through disambiguation. A lone
-  // overlapping word, or a request for a specific fact, is not enough.
+  // Rank tied evidence even when the question does not identify one fact.
+  // Explicit constraints were applied to the pool before scoring.
   const supported=new Set<string>();
-  if(!negative&&!needsQualifier&&best&&!strong){
-    const topics=new Map<string,boolean>();
+  if(!negative&&best&&!strong){
     for(const {id,parts} of localRank.diagnostics){
-      if(episodes){supported.add(id);continue}
-      if(!(parts.lexical||parts.reverse)||!(parts.tags||best>=2||parts.reverse))continue;
-      const terms=matched.get(id)??[],key=terms.join(',');
-      if(!topics.has(key))topics.set(key,contextualTie(lookup,terms.map(i=>topicTerms[i])));
-      if(topics.get(key))supported.add(id);
+      if(episodes||((parts.lexical||parts.reverse)&&(parts.tags||best>=2||parts.reverse)))supported.add(id);
     }
   }
   // A graph neighbor that repeats a compound but omits its distinguishing
@@ -443,11 +393,6 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   const evidence=semantic.length?semantic:boosts;
   const ranked=conflicts.size||evidence.length||edges.length||narrow?
     rankSpace(pool,literal,weights,evidence,edges,best?[]:local.filter(r=>eligible.has(r.id)),threshold,branches):localRank;
-  if(needsQualifier){
-    trace.filtered=localRank.rows.length;
-    trace.hits.semantic=semantic.length;
-    return empty(trace.semantic==='ready'||trace.semantic==='partial'?'unresolved':trace.reason);
-  }
   const selected=new Set(ranked.rows.map(row=>row.id));
   trace.filtered=localRank.rows.filter(row=>!selected.has(row.id)).length;
   for(const hit of ranked.diagnostics){

@@ -255,16 +255,19 @@ export function applySpace(w:MemoryWriter,role:string,op:z.infer<typeof spaceAct
 }
 
 export function appendProfile(w:MemoryWriter,role:string,prior:ReturnType<typeof spaceProfile>,facts:string[]){
-  if(!prior.automatic||prior.locked||spaceId(w,role)!==prior.space)return;
+  if(!prior.automatic||prior.locked||spaceId(w,role)!==prior.space)return 'stale' as const;
   let text=prior.markdown;
+  let full=false;
   for(const fact of new Set(facts)){
     const line='- '+fact.trim().replace(/[\r\n]+/g,' ');
     if(!fact.trim()||text.split('\n').includes(line))continue;
     const next=text?text+'\n'+line:line;
     if(next.length<=12000)text=next;
+    else full=true;
   }
-  if(text!==prior.markdown)w.db.prepare('UPDATE memory_spaces SET markdown=?,revision=revision+1 WHERE id=? AND revision=? AND automatic=1 AND locked=0')
-    .run(text,prior.space,prior.revision);
+  if(text===prior.markdown)return full?'full' as const:'unchanged' as const;
+  return w.db.prepare('UPDATE memory_spaces SET markdown=?,revision=revision+1 WHERE id=? AND revision=? AND automatic=1 AND locked=0')
+    .run(text,prior.space,prior.revision).changes?'appended' as const:'stale' as const;
 }
 
 export function vectorStore(w:MemoryWriter){

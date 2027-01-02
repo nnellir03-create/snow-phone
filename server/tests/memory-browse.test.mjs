@@ -290,6 +290,31 @@ async function accountScreen(t,expose=false){
   return {f,page,ops,click,accept};
 }
 
+test('Space agent profile review shows both versions and requires confirmation on a narrow phone',async t=>{
+  const {f,page,click,accept,ops}=await accountScreen(t);
+  const {extractClaim}=await import('./memory-15-fixture.mjs');
+  f.configure({organizerAgent:true,review:true});
+  await f.action({action:'spaceProfile',space:'private:A',revision:0,automatic:true,locked:false,markdown:'# Original'});
+  const next='# Original\n\nTea <b>notes</b> & more';
+  f.writer.extractor.extract=async()=>({main:null,new:[],update:[],merge:[],links:[],profile_markdown:next});
+  f.add('I enjoy tea.');
+  await extractClaim(f);
+  await click('library');
+  await click('dock:organizer');
+  await page.getByText('Proposed full profile',{exact:true}).waitFor();
+  await page.locator('[data-mem^="approve:"]').waitFor();
+  assert.match(await page.locator('.memory-ui').innerText(),/Tea <b>notes<\/b> & more/);
+  await page.locator('[data-mem^="approve:"]').click();
+  assert.equal(ops.filter(o=>o.action==='approve').length,0);
+  await accept();
+  await page.locator('[data-mem^="approve:"]').waitFor({state:'detached'});
+  assert.equal(ops.find(o=>o.action==='approve').profileRevision,1);
+  await click('dock:catalog');
+  await click('profileView');
+  assert.equal(await page.locator('[data-fact=markdown]').inputValue(),next);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=globalThis.innerWidth));
+});
+
 test('Account panel pages within one session, confirms, reviews and persists a real move',async t=>{
   const {f,page,ops,click,accept}=await accountScreen(t);
   for(const title of ['Elm','Cedar'])await f.action({action:'writeNote',request:crypto.randomUUID(),

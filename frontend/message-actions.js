@@ -290,7 +290,7 @@ function recallDetails(data){
   const t=voiceAddressText;
   const lookup={
     ok:t('完成','Complete'),timeout:t('超时','Timed out'),warming:t('未就绪','Warming up'),
-    disabled:t('未开启','Off'),privacy:t('按隐私要求跳过','Skipped for privacy'),
+    disabled:t('未执行','Not run'),skipped:t('已跳过','Skipped'),privacy:t('按隐私要求跳过','Skipped for privacy'),
     unavailable:t('不可用','Unavailable')
   }[data.lookup];
   const semantic={
@@ -321,7 +321,8 @@ function recallDetails(data){
     const reason={
       local_only:t('按本轮要求仅限本地','Local only by request'),
       budget:t('剩余容量不足','Insufficient space'),count:t('本轮条数已满','Item limit reached'),
-      off:t('已关闭向量检索','Vector retrieval off'),disabled:t('本轮未启用','Not enabled'),
+      off:t('已关闭向量检索','Vector retrieval off'),disabled:t(data.lookup==='disabled'?'本轮未执行检索':'向量检索未启用',data.lookup==='disabled'?'Retrieval did not run':'Vector retrieval disabled'),
+      skipped:t('本轮未满足自动检索条件','Turn not eligible for automatic retrieval'),
       privacy:t('按隐私要求跳过','Skipped for privacy'),no_topic:t('缺少适合的检索主题','No suitable topic'),
       empty:t('无可检索记忆','No eligible memories'),strong:t('本地匹配充分，跳过向量','Strong local match'),
       unconfigured:t('未配置可用向量服务','Provider unavailable'),unindexed:t('暂无就绪向量','No ready vectors'),
@@ -408,7 +409,8 @@ async function showTurnMemory(m){
     const lookup=data.diagnostics?.lookup;
     const cause=lookup&&lookup!=='ok'&&['no_match','unavailable'].includes(data.reason)?lookup:data.reason;
     const reason={
-      disabled:['记忆读取未开启。','Memory reading is off.'],
+      disabled:['本轮未执行记忆检索。','Memory retrieval did not run on this turn.'],
+      skipped:['本轮未满足自动检索条件。','This turn was not eligible for automatic retrieval.'],
       no_match:['本轮没有匹配的记忆。','No memories matched this turn.'],
       present:['匹配内容已在对话中，本轮未重复调用。','The match was already in the conversation.'],
       budget:['匹配内容超出本轮剩余空间。','The match did not fit in this turn.'],

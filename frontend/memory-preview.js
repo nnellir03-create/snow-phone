@@ -525,19 +525,41 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
     }
     function organizer(s,actions,select,queued){
       const pending=s.logs.filter(x=>x.type==='review').length,n=queued||0;
-      const batches=s.logs.filter(log=>log.batch).map(({batch:b,time})=>
+      const profileResult=(code,type)=>({
+        off:tr('自动追加未开启','Automatic updates off'),locked:tr('已锁定','Locked'),
+        budget:tr('超出读取预算','Over budget'),unavailable:tr('本批未查阅','Not consulted'),
+        unchanged:tr('没有新内容','No change'),appended:tr('已追加','Appended'),updated:tr('已更新','Updated'),
+        review:type==='rejected'?tr('已忽略','Dismissed'):tr('待审核','Pending review'),
+        stale:tr('版本或权限已变化','Version or access changed'),full:tr('档案已满','Profile full')
+      })[code];
+      const batches=s.logs.filter(log=>log.batch).map(({batch:b,time,type,profileDraft})=>
         '<div class="row" data-memory-batch><div class="grow"><strong>'+esc(time)+'</strong>'+
+        (Number.isInteger(b.candidates)&&Number.isInteger(b.background)?sub(tr('本批候选 '+b.candidates+' · 背景消息 '+b.background,
+          'Candidates '+b.candidates+' · Background messages '+b.background)):'')+
+        (b.profileStatus?sub('user.md · '+esc(profileResult(b.profileStatus,type)||'—')):'')+
+        (Number.isInteger(b.related)?sub(tr('参考旧记忆 '+b.related+' 条','Related entries supplied '+b.related)):'')+
+        (!b.proposed&&!b.links&&!profileDraft?sub(tr('本批未生成记忆或关系提案。','No memory or relationship changes proposed.')):'')+
         sub(tr('记忆提案 '+b.proposed+' · 关系提案 '+b.links+' · 写入 '+b.written+' · 复用 '+b.reused,
           'Proposed '+b.proposed+' · Links proposed '+b.links+' · Written '+b.written+' · Reused '+b.reused))+
         sub(tr('检查旧记忆 '+b.examined+' · 追加查询 '+b.lookups,'Existing entries checked '+b.examined+' · Follow-up searches '+b.lookups))+'</div></div>');
-      const ready=n>=5&&s.effective.auto&&s.organizerSpace;
+      const run=s.spaceSchedule;
+      const ready=n>=5&&s.effective.auto&&s.organizerSpace&&!['permission','model'].includes(run?.status);
+      const nextRun={
+        paused:tr('自动整理或角色写入授权已关闭。','Check auto organization and character write access.'),
+        permission:tr('当前设备或角色没有整理权限。','The device or character lacks organizer access.'),
+        model:tr('整理模型暂不可用，请检查模型配置。','The organizer model is unavailable. Check model settings.'),
+        pending:tr('等待服务端首次排期。','Waiting for the first scheduled scan.'),
+        due:tr('已到检查时间，等待在线设备领取。','Due for an online device to claim.'),
+        scheduled:tr('预计下次检查 ','Next scheduled check ')+new Date(run?.due||0).toLocaleString()
+      }[run?.status];
       return cap(tr('待审核 · ','Pending review · ')+(pending+(s.toolCount||0)))+
         box(next('toolReviews',tr('待审工具写入','Pending tool writes'),String(s.toolCount||0),tr('角色提交的写入请求会在这里等你批准。','Review writes requested by this character.')))+
         (pending?'':box('<div class="summaryRow"><div class="grow"><strong>'+tr('没有待审核的提案','No proposals to review')+'</strong>'+sub(tr('新提案会在这里出现。','New proposals will appear here.'))+'</div></div>',true))+
         actions+(batches.length?cap(tr('整理批次','Organization batches'))+box(batches.join('')):'')+cap(tr('空间候选','Candidates'),space(s))+
         box('<div class="flow"><span class="countup">'+n+' <small>/ 5 '+tr('条','entries')+'</small></span><span class="badge">'+
-          (ready?tr('可整理','Ready'):!s.effective.auto?tr('已暂停','Paused'):tr('待满 5 条','Waiting for five'))+'</span></div>'+
+          (ready?tr('可整理','Ready'):!s.effective.auto||['permission','model'].includes(run?.status)?tr('已暂停','Paused'):run?.retrying?tr('等待自动重试','Retry scheduled'):tr('待满 5 条','Waiting for five'))+'</span></div>'+
           '<div class="track">'+Array.from({length:5},(_,i)=>'<i class="'+(i<n?'lit':'')+'"></i>').join('')+'</div>'+
+          (nextRun?sub(esc(nextRun)):'')+
           sub(tr('满 5 条后可检查。每个会话最多取 20 条，手选内容会先送审。','Check at five messages, up to 20 per chat. Manual selections require review.'))+
           '<div class="pair">'+btn('glassQueue',tr('选择消息','Select messages'),'soft',select?'':'disabled')+
           btn('spaceCheck',tr('立即检查空间','Check space now'),'primary',ready&&!s.busy?'':'disabled')+'</div>'+
@@ -1246,6 +1268,11 @@ function createMemoryPreview({route,memoryHistory,view,phoneDialogs,legacyStore,
       if(['approve','reject','retry','splitFailed'].includes(action)){
         const job=s.logs[Number(value)]?.job;
         if(!job||p.key==='proposal'&&job!==p.job)return;
+        const entry=s.logs[Number(value)];
+        if(action==='approve'&&entry.profileDraft){
+          if(!await phoneDialogs.confirm(tr('用审核中的完整草稿替换当前空间的 user.md？','Replace user.md in this space with the full draft?'))||s.screen!==p||s.logs[Number(value)]!==entry)return;
+          return sync(s,{action,job,profileRevision:entry.profileRevision},p.key==='proposal');
+        }
         return sync(s,{action,job},p.key==='proposal');
       }
       if(action==='delete'){

@@ -692,6 +692,17 @@ function declinesMemory(input:Context){
   return false;
 }
 
+// An ordinary negative preference is not an instruction to stop searching.
+// Keep the original text for every privacy check and for the search itself.
+export function canRecallTurn(input:Context){
+  if(declinesMemory(input))return false;
+  const text=input.current.text;
+  const consentText=scopedObject(text)??text.replace(/不要包含/gu,'排除')
+    .replace(/不(?:想|要)(?=吃|喝|穿|睡|去上班|出门|出門|旅行|运动|運動)/gu,'…')
+    .replace(/\bI (?:don['’]t|do not) (?=like\b|enjoy\b|eat\b|drink\b|want to (?:eat|drink|wear|sleep)\b)/giu,'… ');
+  return canReadAppSnapshot({...input,current:{...input.current,text:consentText}},['memory']);
+}
+
 export function canReadAppSnapshot(input:Context,routes:readonly string[]){
   const original=speech(input.current.text.trim());
   const text=routes.length===1&&routes[0]==='memory'?memorySpeech(original):original;

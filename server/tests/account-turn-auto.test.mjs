@@ -62,6 +62,53 @@ async function setup(t,mode=''){
   return {...f,send,packets,embeddings,inspect:message=>f.action({action:'turn',message})};
 }
 
+test('Everyday preferences are not app lookup refusals, but a separate veto still wins',async t=>{
+  for(const text of ['今天特别开心。','今天不想吃米饭。',"I don't like coffee."]){
+    const f=await setup(t);
+    const search=t.mock.method(f.service,'searchSpace');
+    const first=await f.send(text);
+    assert.equal((await f.inspect(first.bubble())).diagnostics.lookup,'ok',text);
+    assert.equal(search.mock.callCount(),1);
+    assert.equal(search.mock.calls[0].arguments[1],text);
+    const refused=await f.send(text+' 别查我的记忆。');
+    assert.equal((await f.inspect(refused.bubble())).reason,'privacy');
+    assert.equal(search.mock.callCount(),1);
+  }
+});
+
+test('Every authorized chat turn searches once, including a capability question, without bypassing privacy',async t=>{
+  const f=await setup(t);
+  const search=t.mock.method(f.service,'searchSpace');
+  for(const text of [input,'你有哪些功能？','Hello there!',input]){
+    const before=search.mock.callCount();
+    const {response,bubble}=await f.send(text);
+    assert.equal(response.statusCode,200,response.body);
+    const receipt=await f.inspect(bubble());
+    assert.equal(receipt.diagnostics.lookup,'ok',text);
+    assert.equal(search.mock.callCount(),before+1,text);
+    assert.equal(receipt.reason,text===input?undefined:'no_match');
+  }
+  const privateTurn=await f.send('Keep this private. '+input);
+  assert.equal((await f.inspect(privateTurn.bubble())).reason,'privacy');
+  assert.equal(search.mock.callCount(),4);
+});
+
+test('Cross-year evidence reaches the first chat request and its receipt within the item limit',async t=>{
+  const f=await setup(t);
+  const notes=Array.from({length:11},(_,i)=>String(2010+i)+' 年的海边旅行，我们在海边看日落。');
+  for(const content of notes)await f.action({action:'writeNote',request:randomUUID(),title:'Trip',content,category:3,folder:'',tags:[]});
+  const {response,bubble}=await f.send('回忆一下，海边旅行是哪一年？');
+  assert.equal(response.statusCode,200,response.body);
+  const receipt=await f.inspect(bubble());
+  const sent=JSON.stringify(f.packets[0].messages);
+  assert.equal(receipt.diagnostics.hits.lexical,11);
+  assert.equal(receipt.diagnostics.adopted.lexical,8);
+  assert.equal(receipt.diagnostics.count,3);
+  assert.equal(receipt.items.length,8);
+  assert.deepEqual(receipt.items.map(item=>item.text).sort(),notes.filter(note=>sent.includes(note)).sort());
+  assert.doesNotMatch(sent,/foreign secret|Cedar station|Maple bridge/);
+});
+
 for(const mode of ['ordinary','unrelated','refusal','privacy','disabled','budget','revoked','merge','limit','timeout']){
   test('Opted-in account recall • '+mode,async t=>{
     const f=await setup(t,mode);
