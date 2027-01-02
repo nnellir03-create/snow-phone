@@ -129,6 +129,8 @@
 
 对照 [Operit MemoryRepository](https://github.com/AAswordman/Operit/blob/5311d673a40ab013bec183b727b4ce69e79427b3/app/src/main/java/com/ai/assistance/operit/data/repository/MemoryRepository.kt)。上游 ObjectBox 是 Android 的对象数据库，与独立版 Python Vault 无关。
 
+账号[自动召回](../server/src/memory/automatic.ts)复用现有 TypeScript [混合评分](../server/src/memory/space-search.ts)。向量未分出明确胜者时，保留有独立证据的候选及其分数，只有这些候选可以获得正相似度加分。继续核验冲突关系、角色授权和事实限定，最终按原综合阈值、去重和上下文预算选入。详见[每轮向量检索](MEMORY_AGENT.md#每轮向量检索)。
+
 | 上游职责 | 本地实现和取舍 |
 | --- | --- |
 | 55–607，VectorIndexManager、CloudEmbeddingService | [空间向量存储](../server/src/memory/spaces.ts)按空间、模型、维度及内容版本复用。只走当前空间已授权的服务。管理页可重建或分批补齐，缺密钥或服务异常时保留非语义检索。使用 SQLite 及本地相似度计算，未引入 Android HNSW。 |

@@ -44,7 +44,7 @@ function matches(value:string,token:string){
 // A tool may intentionally browse a complete ranking. An unsolicited
 // suggestion needs an independently credible winner. Keep lower English
 // cosine scores only when they separate from both runner-up and background.
-function automaticHits(hits:SemanticHit[],text:string,rows:Bucket[],episodes=false){
+export function automaticHits(hits:SemanticHit[],text:string,rows:Bucket[],episodes=false){
   const first=hits[0];
   if(!first)return [];
   const latin=/\p{Script=Latin}/u.test(text)&&!/[\p{Script=Han}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text);
@@ -70,7 +70,7 @@ function automaticHits(hits:SemanticHit[],text:string,rows:Bucket[],episodes=fal
 }
 
 export async function spaceSemantic(index:LocalIndex|undefined,role:string,rows:Bucket[],text:string,
-    weights:Weights,signal:AbortSignal,verify:()=>void,branches?:SearchBranch[],wholeTurn?:{ready:number;episodes?:boolean}){
+    weights:Weights,signal:AbortSignal,verify:()=>void,branches?:SearchBranch[],wholeTurn?:{ready:number}){
   if(!weights.enabled||!weights.semantic)return [];
   // A conversation is one query. Preserve its word order, negation and
   // qualifiers instead of treating whitespace or pipes as alternatives.
@@ -97,7 +97,7 @@ export async function spaceSemantic(index:LocalIndex|undefined,role:string,rows:
     return queries.flatMap((q,i)=>{
       const {scope,term}=targets[i];
       const hits=index.readySearch(role,scope,q,verify,true);
-      return (wholeTurn?automaticHits(hits,text,scope,wholeTurn.episodes):hits).map(hit=>({...hit,term}));
+      return hits.map(hit=>({...hit,term}));
     });
   }catch{verify()}
 }

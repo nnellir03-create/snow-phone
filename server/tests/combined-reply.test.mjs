@@ -58,7 +58,9 @@ async function turn(t,protocol,args,options={}){
     ...(options.chat&&{chatSource:{role:'test-role',id:'msg'}}),
     ...(options.memory&&{memory:{channel:randomUUID(),binding:randomUUID(),message:'msg'}}),
     stream:true,turnId,attemptId:randomUUID(),personal:options.local?undefined:{mcp:true,nativeMedia:true},
-    input:{current:{...(options.chat&&{id:turnId}),text:options.text??'晚上见'},history:[],app:options.app??{reactions:'❤️ 👍',media:'voice,image'}},
+    input:{current:{...(options.chat&&{id:turnId}),text:options.text??'晚上见'},history:[],app:options.app??{reactions:'❤️ 👍',media:'voice,image'},
+      ...(options.documents&&{worldbook:'w'.repeat(9000),history:Array.from({length:16},(_,i)=>({role:i%2?'assistant':'user',text:'h'.repeat(900)}))})},
+    ...(options.documents&&{chatDocuments:options.documents}),
     context:{maxReplies:2}
   }});
   if(options.denied){
@@ -73,6 +75,11 @@ async function turn(t,protocol,args,options={}){
   else assert.match(JSON.stringify(packets[0]),/use_package|finish_private_reply|Use the offered tools/);
   return {packets,end,frames};
 }
+test('current documents take priority over optional history and worldbook',async t=>{
+  const documents=[{part:1,name:'brief.txt',content:'Current document '+'a'.repeat(9000)}];
+  const {packets}=await turn(t,'openai-compatible',prompt,{documents});
+  assert.equal(JSON.stringify(packets[0]).split('Current document ').length,2);
+});
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
   for(const media of [undefined,{kind:'voice'},{kind:'image',description:'Two birds on a branch at sunset.'}]){
     test(protocol+' finishes the reply, insights, reaction and '+(media?.kind??'text')+' in one model request',async t=>{
@@ -431,6 +438,18 @@ test('Ordinary replies keep explicit sources and filter unrequested history',asy
 });
 
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
+  test(protocol+' maps distinct queued sources and reuses the same source on a follow-up',async t=>{
+    const chat=privateThread(),read=chat.chatContext;
+    chat.chatContext=(...args)=>({...read(...args),currentParts:['One','Two'],currentIds:['first','second']});
+    const {end,packets}=await turn(t,protocol,{reply:['Second point','Both points'],quotes:[
+      {index:1,refs:['m1','m2']},{index:0,refs:['m2']}]},{text:'One\nTwo',chat,app:{splitBubbles:'enabled'}});
+    assert.equal(packets.length,1);
+    assert.equal(end.code,undefined);
+    assert.deepEqual(end.reply.bubbles,['Second point','Both points']);
+    const first={id:'msg',bubbleId:'first',preview:'One'},second={id:'msg',bubbleId:'second',preview:'Two'};
+    assert.deepEqual(end.reply.chatActions.quotes,[{index:0,refs:[second]},{index:1,refs:[first,second]}]);
+    assert.ok(end.reply.chatActions.receipt);
+  });
   test(protocol+' can quote an earlier user line while retaining the current source and ignoring self quotes',async t=>{
     const {end,packets}=await turn(t,protocol,{reply:['说的就是这句','今晚见'],reaction:'🙂',
       quotes:[{index:0,refs:['m4','m2']},{index:1,refs:['m1']}]},

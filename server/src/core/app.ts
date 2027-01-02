@@ -193,7 +193,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     authority.repo.conversations.hasImportedHistory()))throw Error('Foreground access unavailable');
   const qwen=process.env.SP_QWEN_LINK;
   if(qwen!==undefined&&(qwen!=='tailnet-v1'||!chat||!proxy||process.env.SP_SCOPE!=='prod'))throw Error('Invalid transcription link');
-  const {handleLegacyRequest,accountMemorySource,phoneAssets,phoneScripts,readPhoneScript,httpPhonePage}=require(fileURLToPath(legacyFile)) as {
+  const {handleLegacyRequest,accountMemorySource,phoneAssets:baseAssets,phoneScripts,readPhoneScript,httpPhonePage}=require(fileURLToPath(legacyFile)) as {
       phoneAssets:ReadonlyMap<string,string>;
       phoneScripts:ReadonlyMap<string,readonly string[]>;
       accountMemorySource(source:string):string;
@@ -201,6 +201,11 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       httpPhonePage(source:string):string;
       handleLegacyRequest(req:IncomingMessage,res:ServerResponse):Promise<void>
     };
+  const phoneAssets=new Map(baseAssets);
+  phoneAssets.set('/frontend/chat-document.js','frontend/chat-document.js');
+  phoneAssets.set('/frontend/pdf.mjs','server/node_modules/pdfjs-dist/build/pdf.min.mjs');
+  phoneAssets.set('/frontend/pdf.worker.mjs','server/node_modules/pdfjs-dist/build/pdf.worker.min.mjs');
+  phoneAssets.set('/frontend/zip.mjs','server/node_modules/fflate/esm/browser.js');
   let embeddingMemory:MemoryService|undefined;
   return createB2({...options,...chat,core:{checkEmbedding(owner,scope){
     if(!embeddingMemory)return fail(403,'memory_forbidden');
@@ -320,6 +325,8 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       syntheticToolSecurity&&{...syntheticToolSecurity,audit:syntheticToolSecurity.audit??(row=>app.log.info(row,'tool audit'))},serverCalendar,localWrite);
     const sense=senseHub&&hasAccount?
       new SenseAccess(senseHub,accountId,authority.repo,accountActive):undefined;
+    const staticMedia=(url:string,mime:string,load:()=>Buffer)=>app.get(url,(_req,reply)=>
+      reply.header('Cache-Control','private, no-store').type(mime).send(load()));
     const amber=accountTools?registerAmber(app,access,authority.repo):undefined;
     if(amber){
       const assets=new Map([
@@ -327,7 +334,11 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
         ['amber/bar-scene-view.jpg','image/jpeg']
       ]);
       for(let i=0;i<14;i++)assets.set('amber/spirit-'+i+'.jpg','image/jpeg');
-      for(const [file,mime] of assets)app.get('/ai/'+file,(_req,reply)=>reply.type(mime).send(readFileSync(new URL(file,clientFile))));
+      for(const [file,mime] of assets){
+        const load=()=>readFileSync(new URL(file,clientFile));
+        if(mime==='image/jpeg')staticMedia('/ai/'+file,mime,load);
+        else app.get('/ai/'+file,(_req,reply)=>reply.type(mime).send(load()));
+      }
     }
     if(accountTools){
       options.repository.enableBill(id=>{
@@ -405,12 +416,17 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
     app.post('/api/v1/b2/settings-session',(req,reply)=>access.openFromSettings(req,reply));
     for(const url of phoneScripts.keys())app.get(url,(_req,reply)=>
       reply.type('text/javascript; charset=utf-8').send(readPhoneScript(url,!!accountId)));
-    for(const [url,file] of phoneAssets)if(!accountId||file!=='frontend/memory-letters.js')app.get(url,(_req,reply)=>
-      reply.type(file.endsWith('.webp')?'image/webp':file.endsWith('.mp3')?'audio/mpeg':
-        file.endsWith('.woff2')?'font/woff2':
+    for(const [url,file] of phoneAssets){
+      if(accountId&&file==='frontend/memory-letters.js')continue;
+      if(file.endsWith('.webp')||file.endsWith('.mp3')){
+        staticMedia(url,file.endsWith('.webp')?'image/webp':'audio/mpeg',()=>readFileSync(new URL(file,phoneFile)));
+        continue;
+      }
+      app.get(url,(_req,reply)=>reply.type(file.endsWith('.woff2')?'font/woff2':
         file.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8')
         .send(accountId&&file.startsWith('frontend/memory-')&&file.endsWith('.js')?
           accountMemorySource(readFileSync(new URL(file,phoneFile),'utf8')):readFileSync(new URL(file,phoneFile))));
+    }
     app.get('/ai/core-client.js',(_req,reply)=>reply.type('text/javascript; charset=utf-8')
       .send((proxy?readFileSync(clientFile,'utf8').replace('/*private-origin*/false','location.origin==='+JSON.stringify(proxy.origin)):readFileSync(clientFile,'utf8'))+(syntheticCharacterLife
         ?'\nSnowPhoneModelClient.isolatedCharacterLife=SnowPhoneModelClient.characterLifeStore({source:"sqlite"});\n':'')
@@ -435,7 +451,7 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       }
       return reply.send(await decodeFont(bytes));
     });
-    for(const [url,icon] of phoneIcons)app.get(url,(_req,reply)=>reply.type('image/png').send(icon));
+    for(const [url,icon] of phoneIcons)staticMedia(url,'image/png',()=>icon);
     for(const path of authority?['/snow-phone','/nellie','/']:['/snow-phone','/nellie']){
       app.get(path,async(_req,reply)=>{
         const page=admit&&!proxy?.isHealth(_req.raw)?await admit():undefined;

@@ -1,4 +1,4 @@
-function createModelRequests({state,reportSaveFailure,systemLocale,esc,pic,localDay,accountMode,dailyZone,
+function createModelRequests({legacyStore,state,reportSaveFailure,systemLocale,esc,pic,localDay,accountMode,dailyZone,
     chatReplyLanguages,voiceAddressText,useBookStore,uuid},linked){
 async function archiveModelOutput(feature,kind,output,requestId,owner,attemptId){
   const now=new Date(),day=localDay(now);
@@ -92,16 +92,21 @@ let avatarModelCache;
 async function chatImages(message){
   const inputs=[];
   if(message.visual&&message.photo)inputs.push([message.photo,message.kind==='sticker'?'sticker':'photo']);
-  for(const part of message.stickerParts||[])for(const index of part)inputs.push([state.settings.stickers?.[index],'sticker']);
+  for(let i=0;i<Math.max(message.attachments?.length||0,message.stickerParts?.length||0);i++){
+    const photo=message.attachments?.[i]?.photo;
+    if(photo)inputs.push([photo,'photo']);
+    for(const index of message.stickerParts?.[i]||[])inputs.push([state.settings.stickers?.[index],'sticker']);
+  }
   if(!inputs.length)return;
   if(inputs.length>6)throw Error('too_many_chat_images');
   const images=[];
   for(const [source,kind] of inputs){
-    const url=pic(source);
+    const local=/^(?:snow-phone|nellie)-media:[a-f0-9]{64}$/.test(source);
+    const url=local?URL.createObjectURL(await legacyStore.media.blob(source)):pic(source);
     if(!url||!/^data:image\/(?:jpeg|png|webp|gif);base64,|^blob:/i.test(url))throw Error('invalid_chat_image');
     const img=new Image();
-    img.src=url;
-    await img.decode();
+    try{img.src=url;await img.decode();}
+    finally{if(local)URL.revokeObjectURL(url);}
     const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
     let scale=Math.min(1,(kind==='photo'?1280:512)/Math.max(img.naturalWidth,img.naturalHeight));
     for(;;){

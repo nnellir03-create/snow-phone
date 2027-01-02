@@ -10,6 +10,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {chromium} from 'playwright';
 import snapshot from '../../storage/snapshot.js';
 import {createCore} from '../dist/core/app.js';
+import {notificationWorker} from '../dist/core/notification-worker.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {ProfileRepository} from '../dist/business/profile-repository.js';
 import {backupLibrary,restoreLibraryBackup,verifyLibraryBackup} from '../dist/business/library-backup.js';
@@ -50,6 +51,8 @@ async function fixture(t,options={}){
   const app=createCore({port,bootstrap,repository:new ConfigRepository(':memory:'),businessProfiles:repo,
     transport:()=>assert.fail('Unexpected model request')});
   t.after(async()=>{await app.close();if(!options.root)await rm(root,{recursive:true,force:true});});
+  if(options.worker)app.get('/api/v1/business/test-worker.js',(_req,reply)=>
+    reply.header('Service-Worker-Allowed','/').type('application/javascript').send(notificationWorker));
   const headers={origin,host:new URL(origin).host};
   const open=await app.inject({method:'POST',url:'/api/v1/b2/session',headers:{...headers,authorization:'Bearer '+bootstrap}});
   assert.equal(open.statusCode,200);
@@ -87,6 +90,7 @@ test('E2.5 imports IDB originals, UTF-16 anchors and media across all four busin
   const body=await api('GET','/book-body?id=book&version='+details.version);
   assert.equal(body.statusCode,200,body.body);
   assert.deepEqual(body.rawPayload,Buffer.from(original,'utf16le'));
+  assert.match(body.headers['cache-control'],/no-store/);
   assert.equal(details.version,sha(Buffer.from(original,'utf16le')));
   const profiles=(await api('GET','/profiles')).json();
   assert.equal(profiles.user.revision,stale+1);
@@ -97,11 +101,29 @@ test('E2.5 imports IDB originals, UTF-16 anchors and media across all four busin
   const image=(await api('GET','/message?role=a&id=pic')).json().profile.photo;
   assert.notEqual(oldAvatar,ref(image));
   assert.deepEqual((await api('GET','/media?id='+ref(image))).rawPayload,png);
+  const cached=await api('GET','/media?id='+ref(image),undefined,{'if-none-match':'"old", W/"'+sha(png)+'"'});
+  assert.equal(cached.statusCode,304);
+  assert.equal(cached.rawPayload.length,0);
+  assert.equal(cached.headers['cache-control'],'private, no-store');
+  assert.equal((await api('GET','/media?id='+ref(image))).headers['cache-control'],'private, no-store');
+  assert.equal(cached.headers.vary,'Cookie, X-SP-Account');
+  assert.equal(cached.headers['x-sp-media-key'],undefined);
+  const secure=await api('GET','/media?id='+ref(image),undefined,{'x-sp-cache':'1','x-sp-account':'synthetic'});
+  assert.equal(secure.headers['cache-control'],'private, no-store');
+  assert.equal(Buffer.from(secure.headers['x-sp-media-key'],'base64').length,32);
+  const validated=await api('GET','/media?id='+ref(image),undefined,{'x-sp-cache':'1','x-sp-account':'synthetic','if-none-match':secure.headers.etag});
+  assert.equal(validated.statusCode,304);
+  assert.equal(validated.headers['x-sp-media-key'],secure.headers['x-sp-media-key']);
+  assert.equal((await api('GET','/media?id='+ref(image),undefined,{cookie:'','if-none-match':'*'})).statusCode,401);
   assert.equal((await api('GET','/media?id='+oldAvatar,undefined,{cookie:''})).statusCode,401);
   assert.equal((await api('GET','/media?id=..%2F..%2Fsecret')).statusCode,400);
   const audio=(await api('GET','/message?role=a&id=audio')).json().profile.generatedVoice;
   assert.equal(audio.metadata,voice.metadata);
   const partial=await api('GET','/media?id='+ref(audio.base64),undefined,{range:'bytes=2-6'});
+  assert.match(partial.headers['cache-control'],/no-store/);
+  const replaced=await api('GET','/media?id='+ref(audio.base64),undefined,{range:'bytes=2-6','if-range':'"old"'});
+  assert.equal(replaced.statusCode,200);
+  assert.deepEqual(replaced.rawPayload,wav);
   assert.equal(partial.statusCode,206);
   assert.deepEqual(partial.rawPayload,wav.subarray(2,7));
   assert.equal((await api('GET','/media?id='+ref(audio.base64),undefined,{range:'bytes=999-'})).statusCode,416);
@@ -158,11 +180,13 @@ test('E2.5 validates revision, replaces avatars independently, keeps legacy inli
   }finally{history.close();}
   const profiles=(await api('GET','/profiles')).json();
   assert.deepEqual((await api('GET','/media?id='+ref(profiles.user.profile.avatar))).rawPayload,updated);
+  assert.deepEqual((await api('GET','/media?id='+ref(profiles.user.profile.avatar),undefined,{'if-none-match':'"'+sha(png)+'"'})).rawPayload,updated);
   const message=(await api('GET','/message?role=a&id=pic')).json();
   assert.deepEqual((await api('GET','/media?id='+ref(message.profile.photo))).rawPayload,png);
   assert.equal((await api('DELETE','/book',{id:'book',expectedRevision:2,operationId:randomUUID()})).statusCode,200);
   assert.equal((await api('GET','/book?id=book')).statusCode,404);
   assert.equal((await api('GET','/media?id='+ref(contents.book.cover))).statusCode,404);
+  assert.equal((await api('GET','/media?id='+ref(contents.book.cover),undefined,{'if-none-match':'*'})).statusCode,404);
   assert.equal((await api('GET','/media?id='+ref(message.profile.photo))).statusCode,200);
   assert.equal((await repo.library.inventory()).unfinished.length,0);
 });
@@ -204,6 +228,52 @@ test('E2.5 retains failed publications for recovery and validates independent ba
   assert.equal((await restored.api('GET','/media?id='+ref(book.book.cover))).statusCode,410);
   await assert.rejects(verifyLibraryBackup(restore));
   await restored.app.close();
+});
+
+test('Chromium revalidates private images and voice after navigation without downloading them twice',async t=>{
+  const reservation=createServer();
+  await new Promise(resolve=>reservation.listen(0,'127.0.0.1',resolve));
+  const {port}=reservation.address();
+  await new Promise(resolve=>reservation.close(resolve));
+  const {app,origin,api}=await fixture(t,{port,worker:true});
+  const archive=await backup();
+  for(const path of ['/import','/library-import'])assert.equal((await api('POST',path,archive)).statusCode,200);
+  const image=(await api('GET','/message?role=a&id=pic')).json().profile.photo;
+  const audio=(await api('GET','/message?role=a&id=audio')).json().profile.generatedVoice.base64;
+  const urls=[image,audio].map(value=>'/api/v1/business/media?id='+ref(value));
+  const transfers=[];
+  app.server.on('request',(req,res)=>{
+    if(urls.includes(req.url))res.on('finish',()=>transfers.push(res.statusCode));
+  });
+  await app.listen({host:'127.0.0.1',port});
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const session=await page.request.post(origin+'/api/v1/b2/session',{headers:{origin,authorization:'Bearer '+bootstrap}});
+  assert.equal(session.status(),200);
+  await page.goto(origin+'/ai/core-client.js');
+  await page.evaluate(async()=>{
+    await globalThis.caches.open('snow.cache.v1.synthetic.image');
+    await globalThis.caches.open('snow.cache.v1.synthetic.audio');
+    await navigator.serviceWorker.register('/api/v1/business/test-worker.js',{scope:'/'});
+    await navigator.serviceWorker.ready;
+  });
+  await page.reload();
+  const read=()=>page.evaluate(paths=>Promise.all(paths.map(async path=>{
+    const response=await fetch(path,{headers:{'X-SP-Account':'synthetic'}});
+    return response.ok?Array.from(new Uint8Array(await response.arrayBuffer())):response.status;
+  })),urls);
+  assert.deepEqual(await read(),[[...png],[...wav]]);
+  await page.reload();
+  assert.deepEqual(await read(),[[...png],[...wav]]);
+  assert.deepEqual(transfers,[200,200,304,304]);
+  for(const path of ['/frontend/garden/pool.webp','/snow-phone-icon-192.png']){
+    const asset=await app.inject({url:path,headers:{host:new URL(origin).host}});
+    assert.equal(asset.statusCode,200);
+    assert.equal(asset.headers['cache-control'],'private, no-store');
+  }
+  await page.context().clearCookies();
+  assert.deepEqual(await read(),[401,401]);
 });
 
 test('E2.5 Chromium adapter uploads and lazily reads a large book without changing source text', {timeout:30000},async t=>{

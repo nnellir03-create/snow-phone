@@ -181,7 +181,7 @@ async function chat(t,sample){
     });
     sample.memory?.service.register(host,access);
     registerPrivateChat(host,access,repository,transport,headers,undefined,bridge,
-      sample.memory?.service,...Array(17).fill(undefined),()=>true,undefined,sample.chat,undefined,!sample.legacy);
+      sample.memory?.service,...Array(14).fill(undefined),sample.sense,undefined,undefined,()=>true,undefined,sample.chat,sample.account,!sample.legacy);
   }}});
   t.after(()=>app.close());
   const host='127.0.0.1:'+port,origin='http://'+host;
@@ -203,6 +203,7 @@ async function chat(t,sample){
     memory={...bound.json(),message:turnId};
   }
   const response=await post('/private-chat',{
+    ...(sample.adaptive&&{adaptive:true}),
     ...(sample.chat&&{chatSource:{role:roleRef,id:'msg'}}),
     stream:true,toolConnectionId:sample.noBridge?undefined:connectionId,turnId,attemptId:randomUUID(),memory,
     input:{history:sample.history??[],current:{id:turnId,text:sample.text},app:sample.app},context:{history:52},personal:{mcp:true,appSnapshot:true,...sample.personal}
@@ -864,6 +865,34 @@ for(const mode of ['success','invalid second','missing receipt','read only','fol
     assert.deepEqual(reply.bubbles,[failed?plan.replyIfFailed:plan.replyAfterSuccess]);
   });
 }
+
+for(const diary of [true,false])test('Account enhanced reply reads '+(diary?'a saved diary':'recorded activity'),async t=>{
+  const account=memoryFixture(t,{account:true}).repo;
+  const name=diary?'read_character_diary':'get_user_status';
+  const args=diary?{day:'2030-04-30'}:{category:'activity',mode:'latest'};
+  const result=diary?{day:args.day,excerpt:'Synthetic hiking day'}:
+    {category:'activity',status:'recorded',records:[{data:{steps:3210}}]};
+  const sense=diary?undefined:{bind:()=>({role:'a',verify(){},async read(query){assert.deepEqual(query,args);return result;}})};
+  const {packets,diagnostics,reply}=await chat(t,{account,adaptive:true,sense,chat:accountThread(),
+    scope:'character.schedule.read',text:'How are things going?',legacyLoop:true,read:name,result,
+    simulate:(_,n)=>new Response(mock('openai-compatible',true,n===1,false,n===1?
+      {id:'check',name,args}:{text:JSON.stringify({reply:'All checked.'})}),{headers:{'content-type':'text/event-stream'}})});
+  assert.equal(packets.length,2,JSON.stringify(diagnostics));
+  assert.ok(packets[0].tools.some(tool=>tool.function.name===name));
+  assert.ok(!packets[1].tools?.length);
+  assert.match(JSON.stringify(packets[1].messages),diary?/Synthetic hiking day/:/3210/);
+  assert.deepEqual(reply.bubbles,['All checked.']);
+});
+
+for(const adaptive of [true,false])test('Direct diary and status reads require opt-in and grants · '+adaptive,async t=>{
+  const account=memoryFixture(t,{account:true}).repo;
+  const {packets}=await chat(t,{account,adaptive,chat:accountThread(),scope:adaptive?'calendar.read':'character.schedule.read',
+    sense:adaptive?undefined:{bind:()=>({role:'a',verify(){},read(){assert.fail('unexpected sensor read');}})},
+    text:'How are things going?',simulate:()=>new Response(mock('openai-compatible',true,false,false,
+      {text:JSON.stringify({reply:'Hello.'})}),{headers:{'content-type':'text/event-stream'}})});
+  assert.equal(packets.length,1);
+  assert.ok(!packets[0].tools?.some(tool=>['get_user_status','read_character_diary'].includes(tool.function.name)));
+});
 
 function accountThread(...lines){
   return {chatSourceCurrent:()=>true,chatContext(_source,_turn,text){

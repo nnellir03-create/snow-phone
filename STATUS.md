@@ -1,5 +1,9 @@
 # Snow Phone
 
+## 本地整合 · 私聊、记忆与媒体
+
+基于已上线的 #72（`16306ff`）。本批包含[角色权限和增强推理](docs/ACCOUNT_AGENT_TOOLS.md)、[自动记忆筛选](docs/MEMORY_AGENT.md)、[附件排队](docs/FRONTEND.md#私聊待发送队列)、[分段引用](docs/API.md)及[媒体分类缓存](docs/WEB_PERFORMANCE.md#浏览器媒体缓存)。独立复审通过。Docker 整合回归 951/951 通过，收紧默认缓存策略及调整收藏标记后定向复测 55/55 通过，构建与 lint 均退出 0。尚未验真机，待远端 CI 与发布。
+
 ## 发布候选 · 聊天边缘、安卓返回与首页卡片堆叠
 
 聊天上下边缘改为半透明，自己发送的文字气泡右侧投影平滑渐隐。Docker 定向回归 11/11 通过，四种尺寸完成阴影像素对比。[PR #72](https://github.com/nnellir03-create/snow-phone/pull/72) 首轮 CI 发现导入历史消息与新消息阴影不同，修复后两类消息与聊天面板定向复测 5/5 通过。未验真机，未发布。

@@ -195,6 +195,8 @@ async function replyToPrivateMessage(message, replaced, retry=false){
     if(!valid()||observed&&reference!==toolBindingApi.appToolBinding)throw Error('request_cancelled');
     if(observed?.changes.length)body.changedApps=observed.changes;
     if(message.visual||message.stickerParts?.length)body.chatImages=await chatImages(message);
+    const documents=message.attachments?.flatMap((item,i)=>item?.content?[{part:i+1,name:item.name,content:item.content}]:[]);
+    if(documents?.length)body.chatDocuments=documents;
     if(!valid())throw Error('request_cancelled');
     if(!restricted&&!replaced&&body.chatSource&&desktopNotesApi.canPost(id,turnId))body.board=true;
     const stickers=replyContext.stickerCatalog(restricted||message.kind==='amber');

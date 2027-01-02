@@ -41,6 +41,6 @@
 
 [推送队列](../server/src/core/notifications.ts)每 5 秒检查已订阅账号。[事件提取](../server/src/core/notification-events.ts)根据已提交的业务变更和当前日历计算提醒，重启后最多回看 15 分钟。进度与入队在同一事务中提交。临时失败最多重试 4 次，404 或 410 停用过期订阅。通常通知最长保留 1 小时，来电 30 秒，测试 2 分钟。
 
-[发送器](../server/src/core/notification-push.ts)使用 Web Push 加密并签名，只向支持的浏览器推送端点发送一次性随机票据。[后台脚本](../server/src/core/notification-worker.ts)通过同源 `POST /api/accounts/push/receive` 领取。服务端复核会话、订阅、时效、偏好与原记录。重复、撤回、已删除或过期的内容不再返回。后台脚本不拦截网页请求，不缓存账号数据。密钥与依赖见[部署说明](DEPLOYMENT.md)。
+[发送器](../server/src/core/notification-push.ts)使用 Web Push 加密并签名，只向支持的浏览器推送端点发送一次性随机票据。[后台脚本](../server/src/core/notification-worker.ts)通过同源 `POST /api/accounts/push/receive` 领取。服务端复核会话、订阅、时效、偏好与原记录。重复、撤回、已删除或过期的内容不再返回。用户主动启用本机缓存后也会注册此脚本以管理[媒体缓存](WEB_PERFORMANCE.md#浏览器媒体缓存)，注册本身不请求通知权限、不订阅推送。通知内容与页面 HTML 不进入媒体缓存。密钥与依赖见[部署说明](DEPLOYMENT.md)。
 
 回归覆盖[事件和时区](../server/tests/notification-events.test.mjs)、[发送与加密](../server/tests/notification-push.test.mjs)、[订阅与队列](../server/tests/notifications.test.mjs)、[关闭页面后的 Chromium](../server/tests/notification-worker.test.mjs)和[移动端设置](../server/tests/notification-ui.mjs)。测试使用合成账号和本地接收端。公网推送服务及各平台锁屏效果需在实际设备上另行验证。

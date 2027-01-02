@@ -368,6 +368,20 @@ node scripts/measure-page.mjs 20 --compare
 
 升级模拟包含旧数据结构、旧存储键、已有与缺失的媒体库、恢复回执、缺钱包及欠薪。未用真实账号做滚动升级。全新浏览器环境与现有浏览器用户目录隔离。合成测试中的恢复、清除和重置均仅作用于测试临时目录。
 
+## 浏览器媒体缓存
+
+[媒体接口](../server/src/business/library-routes.ts)对普通请求及手动校验均保留 private, no-store，禁止浏览器 HTTP 缓存明文。每次复用先验证会话、当前引用和文件可用性，再以内容摘要核对 ETag。相同内容返回 304，变更后返回新文件。Cookie 与账号请求头区分缓存版本。书籍正文和分段响应仍禁止缓存。浏览器可自行淘汰缓存，断网时无法完成权限校验。收藏副本和 IndexedDB 读写流程保持原样。
+
+首次打开不自动注册缓存或创建缓存桶。用户在数据管理里点「启用本机缓存」后，[账号页](../server/src/core/account-page.ts)通过现有的[后台脚本](../server/src/core/notification-worker.ts)把带账号头的完整媒体读取与[内置素材](../server/src/core/app.ts)保存到 Cache Storage，不设到期时间。命中内置图片和音效时直接复用，文件路径不变时可手动清理以获取新版。账号图片和音频按账号分开，复用前仍请求服务端校验。私密内容使用 AES-GCM 加密，密钥由服务端在校验后按账号、路径和摘要派生，不落入缓存。服务进程重启导致旧密钥不可用时重新下载。只保存媒体 URL、密文、类型及版本等必要信息，不保存会话请求头。退出账号会尝试释放该账号的图片和音频副本。浏览器空间不足或权限受限时可能无法保留缓存。
+
+[设置 → 数据管理 → 本机缓存](../frontend/account-data.js)支持多选图片与头像、语音与录音、内置图片与音效。内置素材为本机各账号共用。只按明确的缓存名删除，释放当前页面对应的媒体内存，不清理普通 HTTP 缓存、收藏数据库、聊天附件或存档。未受后台脚本控制的请求沿用原生网络路径。外站资源、页面 HTML、账号配置和聊天数据接口不进入分类缓存。
+
+[Chromium 回归](../server/tests/business-library.test.mjs)使用独立会话和本地合成图片、语音。修复前刷新仍传送两个完整响应，新增测试退出 1。修复后首次读取均为 200，刷新均为 304，文件字节一致，失去会话后均为 401。
+
+Docker 使用 Node 24.13.0、npm 11.20.0、Playwright 1.58.2、Chromium 1208。根目录与 server 分别执行 `npm ci --offline --no-audit --no-fund`，在 server 执行 `npm run build`。分类缓存用例初次运行退出 1，实际网络请求 6 次，预期 5 次。补齐完整 Chromium 后，`node --test --test-concurrency=1 tests/notification-worker.test.mjs tests/business-library.test.mjs tests/web-media-start.test.mjs tests/account-open-speed.test.mjs` 覆盖分类清理、校验、通知与启动。断网容器中原版和本分支的账号日记用例均退出 1，在 Docker 内部网络执行 `node --test tests/account-browser.test.mjs` 退出 0，10 项通过。
+
+最终构建、变更的 JS 与 MJS 文件 ESLint 及上述两组测试均退出 0，分别通过 40 项与 10 项，0 跳过。TypeScript 由项目构建检查。
+
 ## 手动应用核对
 
 [页面入口](../小手机.html) 保留 `file:`、HTTP 和账号注入位置。兼容模式走 [legacy-store](../storage/legacy-store.js)。账号版走 [SQLite 页面适配器](../ai/sqlite-page.js)，沿用角色授权、版本核验、业务命令和回执。原有 [统一客户端](../ai/core-client.js) 负责需要生成的操作。下表列出逐项查到的共享接口，未把角色决策、记忆预览或生命周期转移到手动路径。

@@ -7,7 +7,7 @@ function clearWithdrawnMedia(message){
   const dialog=document.querySelector('dialog.message-dialog[open][data-message-role]');
   if(dialog?.dataset.messageRole===message.role&&(dialog.dataset.messageId===message.id||
       message.author==='user'&&dialog.querySelector('[data-withdraw-item]')))dialog.close();
-  for(const value of [message.photo,message.recording?.base64,message.generatedVoice?.base64,message.savedVoice?.audio?.base64])
+  for(const value of [message.photo,...(message.attachments||[]).map(item=>item?.photo),message.recording?.base64,message.generatedVoice?.base64,message.savedVoice?.audio?.base64])
     legacyStore.media?.discard(value);
   imagesApi.messageImageScenes.delete(message);
   sceneRowIds.delete(message);

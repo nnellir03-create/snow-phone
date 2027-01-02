@@ -47,7 +47,7 @@ import {dailyKind,singleDailyTool} from './daily-tools.ts';
 import {canOffer,chatTasks,turnLocks,type PageAction} from './role-state.ts';
 import {acquireChatRole,waitForDaily} from './account-jobs.ts';
 import {privateWakeText,requestsWakeCancellation,wakeTurn,type WakeTurn} from './wake-service.ts';
-import {desktopChatNoteV1,chatPicturesV1} from '../prompts.ts';
+import {desktopChatNoteV1,chatPicturesV1,chatDocumentsV1} from '../prompts.ts';
 import {plainWakeReply,wakeGuidance,wakeSchema} from './wake-model.ts';
 import type {WakeCommand} from './wake-policy.ts';
 import {packageTool} from './account-package-tools.ts';
@@ -112,6 +112,8 @@ const chatSource=z.strictObject({role:z.string().min(1).max(256),id:z.string().m
 const timedProof=z.strictObject({role:chatSource.shape.role,day:z.iso.date(),zone:personal.shape.dailyZone.unwrap(),
   habitAt:z.int().positive().optional(),openedAt:z.int().positive().optional()});
 const submission=z.strictObject({...identity,adaptive:z.literal(true).optional(),board:z.literal(true).optional(),
+  chatDocuments:z.array(z.strictObject({part:z.number().int().min(1).max(8000),name:z.string().min(1).max(255),
+    content:z.string().trim().min(1).max(12000)})).min(1).max(4).optional(),
   standaloneSpark:z.string().max(1024).optional(),
   chatImages:z.array(z.strictObject({kind:z.enum(['photo','sticker']),base64:z.string().min(24).max(240000)})).min(1).max(6).optional(),timed:timedProof.optional(),daily:dailyProof.optional(),sceneRef:sceneReference.optional(),chatSource:chatSource.optional(),personal:personal.optional(),memory:memoryTurn.optional(),input:textInput,stream:z.boolean(),toolConnectionId:z.uuid().optional(),changedApps:z.array(z.enum(['calendar','garden','reading'])).max(3).optional(),context:z.strictObject({
   history:modelParams.shape.history,maxReplies:modelParams.shape.maxReplies,callHistory:modelParams.shape.callHistory,
@@ -217,7 +219,7 @@ function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,cha
   const quotes=(selection.quotes??[]).map(({index,refs:keys})=>({index,refs:keys.filter(key=>correcting||sources.has(refs.get(key)!)).map(key=>{
     const {id,archived,attemptId,preview,bubbleId}=refs.get(key)!;
     return {id,...(archived&&{archived}),...(attemptId&&{attemptId}),...(bubbleId&&{bubbleId}),preview};
-  })})).filter(q=>q.refs.length);
+  })})).filter(q=>q.refs.length).sort((a,b)=>a.index-b.index);
   const withdraw=(selection.withdraw??[]).map(key=>{
     const {id,revision}=refs.get(key)!;
     return {id,revision};
@@ -249,6 +251,13 @@ function replyTool(reactions:string|undefined,formats:readonly {name:string}[],l
   const control=wakeSchema(wake);
   if(!choices.length&&!formats.length&&!suggest&&!refs?.size&&!stickers.size&&!control&&!board)return;
   const available=Array.from(refs?.keys()??[]);
+  // The context builder registers current bubbles first, in sending order.
+  // Only publish short IDs already present in this turn's budgeted map.
+  const current=refs?.get('m1');
+  const currentKeys=available.filter(key=>{
+    const ref=refs!.get(key)!;
+    return ref.id===current?.id&&ref.author==='user'&&!ref.archived;
+  });
   const withdrawable=available.filter(key=>{
     const ref=refs!.get(key)!;
     return ref.author==='char'&&!ref.archived&&ref.withdrawable;
@@ -265,7 +274,7 @@ function replyTool(reactions:string|undefined,formats:readonly {name:string}[],l
     reply:z.array(bubble).min(withdrawable.length?0:1).max(limit),
     ...(available.length&&{
       quotes:z.array(z.strictObject({index,refs:z.array(z.enum(available)).min(1).refine(distinct)}))
-        .max(limit).describe(privateChatActionsV1.quotes).optional(),
+        .max(limit).describe(privateChatActionsV1.quotes+privateChatActionsV1.currentSources(currentKeys,limit)).optional(),
       retract:z.array(index).max(limit).refine(distinct).describe(privateChatActionsV1.retract).optional()
     }),
     ...(withdrawable.length&&{withdraw:z.array(z.enum(withdrawable)).refine(distinct).describe(privateChatActionsV1.withdraw).optional()}),
@@ -608,6 +617,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const entered=performance.now(),now=Date.now();
     const connection=body.toolConnectionId;
     const isChat=name==='private-chat';
+    if(body.chatDocuments&&!isChat)return fail(400,'invalid_request');
     const invitationPhoto=name==='together-invite'&&body.input.app?.invitationKind==='photo'&&
       body.chatImages?.length===1&&body.chatImages[0].kind==='photo';
     if(!isChat&&(body.board||body.chatImages&&!invitationPhoto))return fail(400,'invalid_request');
@@ -970,8 +980,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
     const extra=plainAIS?estimateText(plainChatInstructionV1):0;
     const barCost=bar?estimateText(amberData)+(eventLabel?estimateText(eventLabel):0):0;
     const ruleCost=extraRules?estimateText(extraRules):0;
+    const documentData=body.chatDocuments?JSON.stringify({attachedDocuments:body.chatDocuments}):'';
+    const documentSize=documentData?estimateText(documentData):0;
+    const documentRules=documentData?estimateText(chatDocumentsV1):0;
     const build=(input:typeof body.input)=>{
-      const value=builder.build(name,scene,input,{mcp,memoryReserve,chat:modelHistory,input:inputLimit-extra-barCost-ruleCost,settings:activity&&body.sceneRef?{...body.context,history:scene.history}:body.context});
+      const value=builder.build(name,scene,input,{mcp,memoryReserve,chat:modelHistory,input:inputLimit-extra-barCost-ruleCost-documentSize-documentRules,settings:activity&&body.sceneRef?{...body.context,history:scene.history}:body.context});
       if(bar){
         const current=value.messages.at(-1)!;
         if(eventLabel)current.content=eventLabel+current.content;
@@ -979,6 +992,13 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         value.tokens.app+=barCost;
       }
       const system=value.messages.find(m=>m.role==='system');
+      if(documentData){
+        if(!system)return fail(500,'missing_system_prompt');
+        system.content+=chatDocumentsV1;
+        value.tokens.system+=documentRules;
+        value.messages.splice(-value.currentCount,0,{role:'user',content:documentData});
+        value.tokens.app+=documentSize;
+      }
       if(system&&extraRules){system.content+=extraRules;value.tokens.system+=ruleCost;}
       if(plainAIS){
         if(!system)return fail(500,'missing_system_prompt');

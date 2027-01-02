@@ -71,7 +71,14 @@ export class SocialRepository{
     return this.db.prepare('SELECT * FROM app_records WHERE domain=? AND id=?').get(domain,id) as Row|undefined;
   }
 
-  private sourceMessage(role:string,key:string,imported:boolean){
+  private sourceMessage(role:string,key:string,imported:boolean,photoSourceId?:unknown){
+    if(!imported&&typeof photoSourceId==='string'){
+      const row=this.db.prepare("SELECT payload FROM messages WHERE role_id=? AND id=? AND author='user' AND deleted=0 AND replaced_by_attempt IS NULL").get(role,photoSourceId);
+      if(!row)return null;
+      const message=JSON.parse(String(row.payload));
+      const index=Array.isArray(message.bubbleIds)?message.bubbleIds.indexOf(key):-1;
+      return !message.revoked&&index>=0&&message.attachments?.[index]?.photo?photoSourceId:null;
+    }
     const rows=imported?this.db.prepare(`SELECT id FROM messages WHERE role_id=?
       AND (legacy_id=? OR (legacy_id IS NULL AND id=?)) LIMIT 2`).all(role,JSON.stringify(key),key):
       this.db.prepare('SELECT id FROM messages WHERE role_id=? AND id=? AND deleted=0').all(role,key);
@@ -79,7 +86,7 @@ export class SocialRepository{
   }
 
   private insertRecord(row:Omit<SocialRecord,'domain'>&{domain:SocialRecord['domain']|'forum-meta'},ordinal:number,imported=false){
-    const source=row.domain==='keepsake'&&row.role?this.sourceMessage(row.role,row.key,imported):null;
+    const source=row.domain==='keepsake'&&row.role?this.sourceMessage(row.role,row.key,imported,row.payload.photoSourceId):null;
     this.db.prepare(`INSERT INTO app_records(domain,id,role_id,ordinal,revision,legacy_id,payload,source_message_id)
       VALUES(?,?,?,?,1,?,?,?)`).run(row.domain,row.id,row.role,ordinal,JSON.stringify(row.key),JSON.stringify(row.payload),source);
   }
@@ -449,7 +456,7 @@ export class SocialRepository{
         for(const note of added)this.life.recordNote(role,'garden',note.text,note.at);
       }
       if(domain==='keepsake'&&!['user','char','both'].includes(String(next.by)))return fail(400,'business_keepsake_invalid');
-      if(domain==='keepsake'&&!row&&role&&!this.sourceMessage(role,id,false))return fail(404,'business_keepsake_source_missing');
+      if(domain==='keepsake'&&!row&&role&&!this.sourceMessage(role,id,false,next.photoSourceId))return fail(404,'business_keepsake_source_missing');
       if(domain==='social-settings'&&['togetherRoleId','coupleDesktopRoleId'].some(field=>
         Object.hasOwn(value,field)&&value[field]!==''&&!this.role(value[field])))return fail(400,'business_social_role_invalid');
       if(row)this.db.prepare('UPDATE app_records SET payload=?,revision=revision+1,deleted=0 WHERE domain=? AND id=?')

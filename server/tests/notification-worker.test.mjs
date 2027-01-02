@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
 import {createServer} from 'node:http';
+import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {setTimeout as wait} from 'node:timers/promises';
 import {chromium} from 'playwright';
@@ -21,6 +22,15 @@ function fixture(t){
   const quiet=ticket(),alert=ticket(),offline=ticket(),requests=[];
   const server=createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');
+    if(req.url==='/frontend/garden/pool.webp'||req.url.startsWith('/api/v1/business/media?id=')){
+      const audio=req.url.endsWith('b');
+      const etag='"'+(audio?'b':'a').repeat(64)+'"';
+      requests.push([req.url,req.headers['if-none-match']]);
+      if(req.headers['x-sp-account']==='denied'||req.headers['x-test-revoked']){res.writeHead(401).end();return;}
+      res.writeHead(req.headers['if-none-match']===etag?304:200,{
+        'Content-Type':audio?'audio/wav':'image/webp',ETag:etag,'X-SP-Media-Key':Buffer.alloc(32,7).toString('base64')}).end(audio?'voice':'image');
+      return;
+    }
     if(req.url==='/snow-phone-push.js'){
       res.writeHead(200,{'Content-Type':'application/javascript; charset=utf-8'}).end(notificationWorker);
       return;
@@ -91,6 +101,78 @@ async function simulatedPush(worker,data){
     await done;
   },data);
 }
+
+test('device cache reuses static assets and clears only selected media for this account',async t=>{
+  const {server,requests}=fixture(t);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const origin='http://127.0.0.1:'+server.address().port;
+  const browser=await chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.goto(origin);
+  await page.evaluate(async()=>{
+    await navigator.serviceWorker.register('/snow-phone-push.js');
+    await navigator.serviceWorker.ready;
+  });
+  await page.reload();
+  const read=()=>page.evaluate(async()=>{
+    const paths=['/frontend/garden/pool.webp',...['a','b'].map(c=>'/api/v1/business/media?id='+c.repeat(64))];
+    const result=[];
+    for(const url of paths)result.push(await (await fetch(url,{headers:{'X-SP-Account':'synthetic'}})).text());
+    return result;
+  });
+  assert.deepEqual(await read(),['image','image','voice']);
+  assert.deepEqual(await page.evaluate(()=>globalThis.caches.keys()),[]);
+  await page.evaluate(async()=>{
+    for(const kind of ['assets','synthetic.image','synthetic.audio'])await globalThis.caches.open('snow.cache.v1.'+kind);
+  });
+  requests.length=0;
+  assert.deepEqual(await read(),['image','image','voice']);
+  assert.equal(await page.evaluate(async()=>{
+    const storage=await globalThis.caches.open('snow.cache.v1.synthetic.image');
+    const cached=await storage.match('/api/v1/business/media?id='+'a'.repeat(64));
+    return !cached.headers.has('X-SP-Media-Key')&&(await cached.text())!=='image';
+  }),true);
+  await page.reload();
+  assert.deepEqual(await read(),['image','image','voice']);
+  assert.equal(requests.length,5);
+  assert.ok(requests[3][1]&&requests[4][1]);
+  await page.addScriptTag({path:fileURLToPath(new URL('../../frontend/account-data.js',import.meta.url))});
+  await page.evaluate(async()=>{
+    await (await globalThis.caches.open('snow.cache.v1.other.image')).put('/other',new Response('other'));
+    globalThis.document.head.insertAdjacentHTML('beforeend','<meta name="snow-account" content="synthetic">');
+    const view=globalThis.document.body;
+    const data=globalThis.createAccountData({view,tr:x=>x,icon:()=>'',heading:()=>'',title:()=>'',
+      roleOptions:()=>[],isActive:()=>true});
+    view.innerHTML=data.data();
+    view.onclick=e=>data.click(e.target.closest('button')||e.target);
+  });
+  const populated=()=>page.evaluate(async()=>{
+    const names=[];
+    for(const name of await globalThis.caches.keys())if((await (await globalThis.caches.open(name)).keys()).length)names.push(name);
+    return names.sort();
+  });
+  await page.locator('[data-cache-kind=image]').check();
+  await page.locator('[data-cache-clear]').click();
+  await page.locator('[data-cache-status]').filter({hasText:/已清/}).waitFor({timeout:3000});
+  assert.deepEqual(await populated(),
+    ['snow.cache.v1.assets','snow.cache.v1.other.image','snow.cache.v1.synthetic.audio']);
+  assert.deepEqual(await read(),['image','image','voice']);
+  assert.equal(requests[5][1],undefined);
+  assert.ok(requests[6][1]);
+  assert.equal(await page.evaluate(async()=> (await fetch('/api/v1/business/media?id='+'a'.repeat(64),
+    {headers:{'X-SP-Account':'synthetic','X-Test-Revoked':'1'}})).status),401);
+  await page.locator('[data-cache-kind=audio]').check();
+  await page.locator('[data-cache-kind=assets]').check();
+  await page.locator('[data-cache-clear]').click();
+  await page.waitForFunction(()=>!globalThis.document.querySelector('[data-cache-kind]:checked'));
+  assert.deepEqual(await populated(),
+    ['snow.cache.v1.other.image','snow.cache.v1.synthetic.image']);
+  assert.deepEqual(await read(),['image','image','voice']);
+  assert.equal(requests[8][0],'/frontend/garden/pool.webp');
+  assert.ok(requests[9][1]);
+  assert.equal(requests[10][1],undefined);
+});
 
 test('Chromium Web Push works without an open Snow Phone page',async t=>{
   const {server,quiet,alert,offline,requests}=fixture(t);

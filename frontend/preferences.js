@@ -173,6 +173,14 @@ let adaptiveSession;
 function adaptiveEnabled(){
   return Boolean(accountMode&&adaptiveSession&&!adaptiveSession.aborted&&adaptiveSession===globalThis.snowAccount?.signal);
 }
+function adaptiveSetting(){
+  if(!accountMode)return '';
+  const en=systemLocale()==='en';
+  return '<label class="check"><input type="checkbox" data-adaptive '+(adaptiveEnabled()?'checked':'')+'><span class="check-label">'+
+    (en?'Enhanced private replies · this session':'增强私聊推理 · 本次会话')+'</span></label><p>'+
+    (en?'Applies to all characters until reload. An authorized lookup may add one billed model request. Each character keeps its own access.':
+      '对所有角色生效，刷新后关闭。查询后可能多调用一次模型并额外计费。只使用各角色已获准的数据。')+'</p>';
+}
 function behavior(kind){
   const en=systemLocale()==='en';
   if(kind==='replies'){
@@ -180,17 +188,13 @@ function behavior(kind){
       ['Offer optional replies in RP private and group chats.','Tell Char the conversation is happening over text.','Send each paragraph of the model’s reply in a separate chat bubble.']:
       ['为 RP 私聊和群聊提供可选接话。','让 Char 知道当前是在发线上短信。','将模型回复按段落拆开，每段用一个气泡发回。'];
     return heading('回复表现')+'<div class="grouped-card">'+optionGroups.replies.map(([key,label],i)=>
-      explainedToggle(label,key,descriptions[i])).join('')+(accountMode?
-      '<label class="check"><input type="checkbox" data-adaptive '+(adaptiveEnabled()?'checked':'')+'><span class="check-label">'+
-      (en?'Enhanced private replies · this session':'增强私聊推理 · 本次会话')+'</span></label><p>'+
-      (en?'After an authorized lookup, a second model request may incur an extra charge. Resets on reload.':
-      '授权查询后，角色可再调用一次模型，可能额外计费。刷新后关闭。')+'</p>':'')+'</div>';
+      explainedToggle(label,key,descriptions[i])).join('')+adaptiveSetting()+'</div>';
   }
   const descriptions=en?[
     'Let Char draw on saved memories while replying in private chat.',
     'Allow Char to form long-term memories and update what it has learned from conversations.',
     accountMode?'Let the character check your local date and time in private chat, proactive messages and observation decisions.':'Let Char use the current date, time and message timestamps when replying.',
-    accountMode?'Manage app tools such as shared reading and shopping. Chat reactions, in-app calls and bar invitations are separate chat features.':'Allow Char to proactively use features across all Snow Phone apps.',
+    'Allow Char to proactively use features across all Snow Phone apps.',
     'Allow Char to use current weather information in conversation.',
     'Allow Char to change its own avatar.',
     'While listening together, Char may share popular song comments in private chat. The decision can use a model call even when nothing is shared.',
@@ -199,13 +203,14 @@ function behavior(kind){
     '允许 Char 在私聊回复时参考已保存的记忆。',
     '允许 Char 从对话中形成长期记忆，并更新已经记住的内容。',
     accountMode?'允许角色在私聊、主动联系和感知判断时查询你的本地日期和时间。':'让 Char 在聊天时参考当前日期、时间和消息发送时间。',
-    accountMode?'管理共读、购物等应用工具。私聊表情回应、应用内来电和酒局邀请由聊天功能单独处理。':'允许 Char 主动使用 Snow Phone 各个 App 的功能。',
+    '允许 Char 主动使用 Snow Phone 各个 App 的功能。',
     '允许 Char 在聊天中参考当前天气。',
     '允许 Char 自行更换自己的头像。',
     '一起听歌时，Char 偶尔会把歌曲热评和感想发到私聊。判断是否分享也可能调用模型。',
     '允许 Char 偶尔给你的消息贴表情。关闭后会保留已有回应，你也仍可手动贴表情。'
   ];
   return heading('角色行为')+'<div class="grouped-card">'+optionGroups.behavior.map(([key,label],i)=>
+    accountMode&&key==='behavior4'?button(en?'App tools · choose a character ›':'App 工具与权限 · 选择角色 ›','contacts','settings-item'):
     key==='behavior5'?(accountMode?'':weatherSetting()):explainedToggle(label,key,descriptions[i])).join('')+
     explainedToggle(en?'Proactive voice':'主动语音','charAutoVoice',en?'Let Char occasionally send audio in private chat.':'允许 Char 偶尔在私聊中使用角色音色发语音。')+
     explainedToggle(en?'Proactive images':'主动配图','charAutoImage',en?'Let Char occasionally attach an image to a private reply.':'允许 Char 偶尔为私聊回复生成配图。')+
@@ -337,7 +342,7 @@ async function changePreference(t){
 
   return {settingToggle,applySystemFont,fontFamilySettings,settings,applyTheme,appearance,
     personalPreference,stickerImportHint,stickerManagement,general,behavior,clickWallpaper,
-    clickAppearance,changeWallpaper,changePreference,adaptiveEnabled};
+    clickAppearance,changeWallpaper,changePreference,adaptiveEnabled,adaptiveSetting};
 }
 
 function createWakeSettings({heartSettings,phoneDialogs,state,systemLocale,route,view,esc,role,name,heading,budgetText,coreModelRequest}){

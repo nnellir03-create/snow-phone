@@ -126,6 +126,11 @@ export const accountClient=`(()=>{
   }
   const account=document.querySelector('meta[name="snow-account"]');
   const user=account.content;
+  window.addEventListener('snow-account-closed',()=>{
+    for(const kind of ['image','audio']){
+      try{window.caches?.delete('snow.cache.v1.'+user+'.'+kind).catch(()=>{});}catch{/* Storage disabled. */}
+    }
+  },{once:true});
   const prefix='snow.device.v1.'+user+'.';
   // Apply the latest server choices in this tab. A settings read never edits device keys.
   const matches=(item,row)=>!!item&&!!row&&item.id===row.id&&item.base===row.base&&item.protocol===row.protocol;

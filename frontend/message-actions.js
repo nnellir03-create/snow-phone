@@ -1,20 +1,21 @@
 function createMessageActions({phoneDialogs,legacyStore,state,systemLocale,systemText,showTemporaryDialog,route,view,esc,
     pic,messages,save,walletMoney,newCalendarEvent,chatQuoteDrafts,quoteUnavailable,quoteText,
-    draftQuotes,addChatQuote,readOnlyQuoteMenu,memoryPreview,savingFavorites,messageSavedByUser,savedHeart,
+    draftQuotes,addChatQuote,readOnlyQuoteMenu,memoryPreview,savingFavorites,favoriteKey,messageSavedByUser,savedHeart,
     savedReactions,reactionButtons,chatJobs,chatResults,chatStaged,modelClient,
     textRequestFailure,stopChatJob,rememberChatFailure,clearWithdrawnMedia,withdrawalNotice,
     replyToPrivateMessage,saveChatPhoto,clearMessageAudio,voiceBlob,downloadBlob,imagesApi,
     sceneRowIds,generateMessageImage,generateChatScene,generateAppImage,uiIcon,
     voiceAddressText,saveMessageVoice,toggleCoupleMessage,musicShareText,render,uuid}){
-async function changeFavorite(message){
-  savingFavorites.set(message,messageSavedByUser(message));
-  try{return await toggleCoupleMessage(message);}
+async function changeFavorite(message,part){
+  savingFavorites.set(message,{id:favoriteKey(message,part),saved:messageSavedByUser(message,part)});
+  try{return await toggleCoupleMessage(message,part);}
   catch{return undefined;}
   finally{savingFavorites.delete(message);}
 }
-function showFavorite(message,saved){
+function showFavorite(message,saved,part){
   const bubbles=view.querySelectorAll('[data-bubble="'+state.messages.indexOf(message)+'"]');
-  const target=message.bubbleParts?.length>1?bubbles[bubbles.length-1]:bubbles[0];
+  const target=message.attachments?.[part]?.photo?bubbles[part]:message.attachments?
+    Array.from(bubbles).findLast(b=>!b.classList.contains('chat-photo')):message.bubbleParts?.length>1?bubbles[bubbles.length-1]:bubbles[0];
   target?.querySelector('.message-saved-heart')?.remove();
   if(saved&&target)target.insertAdjacentHTML('beforeend',savedHeart(true));
 }
@@ -35,6 +36,24 @@ function messageActionButton(key,icon,label,saved){
   return '<button type="button" data-message="'+key+'"'+(key==='couple'?' aria-pressed="'+saved+'"':'')+'><span class="message-action-icon" aria-hidden="true">'+
     uiIcon(icon)+'</span><span class="message-action-label">'+label+'</span></button>';
 }
+function showAttachment(dialog,item){
+  if(!item)return;
+  const preview=document.createElement('div');
+  preview.className='chat-attachment-preview';
+  preview.dataset.keepLanguage='';
+  if(item.content){
+    const title=document.createElement('strong'),body=document.createElement('div');
+    title.textContent=item.name;
+    body.textContent=item.content;
+    preview.append(title,body);
+  }else if(item.photo){
+    const image=new Image();
+    image.alt=voiceAddressText('待发图片','Queued photo');
+    image.src=pic(item.photo);
+    preview.append(image);
+  }else return;
+  dialog.querySelector('.message-actions').before(preview);
+}
 function stagedMessageMenu(bubble){
   const id=route.roleId,parts=chatStaged.get(id),item=parts?.find(part=>part.key===bubble.dataset.staged);
   const current=()=>route.page==='chat'&&route.roleId===id&&view.contains(bubble)&&chatStaged.get(id)===parts&&
@@ -46,8 +65,9 @@ function stagedMessageMenu(bubble){
   dialog.setAttribute('aria-label',systemText('消息操作'));
   dialog.innerHTML='<div class="sheet-handle"></div><div class="sheet-header"><span></span><b>'+systemText('消息操作')+
     '</b><button class="sheet-close" data-message="close" aria-label="'+systemText('关闭')+'">×</button></div><div class="message-actions">'+
-    messageActionButton('copy','copy',t('复制','Copy'))+messageActionButton('edit','pencil',systemText('编辑'))+
+    (item.attachment?'':messageActionButton('copy','copy',t('复制','Copy'))+messageActionButton('edit','pencil',systemText('编辑')))+
     messageActionButton('delete','extraDelete',systemText('删除'))+'</div><div data-message-edit></div><p class="message-status" role="status"></p>';
+  showAttachment(dialog,item.attachment);
   const status=dialog.querySelector('.message-status');
   dialog.onclick=async e=>{
     e.stopPropagation();
@@ -70,7 +90,7 @@ function stagedMessageMenu(bubble){
       bubble.querySelector('span.bubble-text').textContent=text;
       dialog.close();
     }else if(action==='delete'){
-      if(!await phoneDialogs.confirm(t('删除这段文字？','Delete this part?'))||!dialog.open||!current())return;
+      if(!await phoneDialogs.confirm(item.attachment?t('移除这个附件？','Remove this attachment?'):t('删除这段文字？','Delete this part?'))||!dialog.open||!current())return;
       parts.splice(parts.indexOf(item),1);
       if(!parts.length)chatStaged.delete(id);
       bubble.closest('.chat-status-item').remove();
@@ -90,7 +110,9 @@ function openChatBubble(bubble){
   if(!message||route.page!=='chat'||message.role!==route.roleId)return;
   const thumbnail=bubble.querySelector(':scope > img.photo');
   if(!thumbnail||!bubble.classList.contains('chat-photo'))return messageMenu(message,Number(bubble.dataset.part));
-  if(thumbnail.getAttribute('src')!==pic(message.photo))return;
+  const part=Number(bubble.dataset.part);
+  const sourcePhoto=()=>message.attachments?.[part]?.photo??message.photo;
+  if(thumbnail.getAttribute('src')!==pic(sourcePhoto()))return;
   const dialog=document.createElement('dialog');
   const en=systemLocale()==='en';
   dialog.className='chat-photo-preview';
@@ -108,7 +130,7 @@ function openChatBubble(bubble){
   const regenerate=dialog.querySelector('[data-preview-regenerate]'),actions=dialog.querySelector('[data-preview-actions]');
   const controller=new AbortController();
   function updateFavorite(){
-    const saved=messageSavedByUser(message);
+    const saved=messageSavedByUser(message,part);
     favorite.setAttribute('aria-pressed',String(saved));
     favorite.setAttribute('aria-label',saved?systemText('取消收藏'):(en?'Favorite':'收藏'));
     favorite.innerHTML=uiIcon(saved?'extraHeart':'extraHeartOutline');
@@ -117,11 +139,11 @@ function openChatBubble(bubble){
   favorite.onclick=async()=>{
     if(!state.messages.includes(message)||savingFavorites.has(message))return;
     favorite.disabled=regenerate.disabled=actions.disabled=true;
-    const saved=await changeFavorite(message);
+    const saved=await changeFavorite(message,part);
     if(saved===undefined)status.textContent=en?'Could not save changes.':'收藏变更未保存。';
     else{
       status.textContent='';
-      showFavorite(message,saved);
+      showFavorite(message,saved,part);
     }
     updateFavorite();
     favorite.disabled=regenerate.disabled=actions.disabled=false;
@@ -140,14 +162,15 @@ function openChatBubble(bubble){
     link.removeAttribute('href');
   };
   // The thumbnail can be evicted while the preview stays open. Own its URL until close.
-  const original=message.photo;
+  const original=sourcePhoto();
+  if(message.attachments)regenerate.hidden=true;
   let previewUrl;
   if(legacyStore.media&&/^(?:snow-phone|nellie)-media:/.test(original)){
     void legacyStore.media.blob(original).then(blob=>{
-      if(!dialog.open||message.photo!==original||!state.messages.includes(message))return;
+      if(!dialog.open||sourcePhoto()!==original||!state.messages.includes(message))return;
       previewUrl=URL.createObjectURL(blob);
       image.src=link.href=previewUrl;
-    }).catch(()=>{if(dialog.open&&message.photo===original)image.onerror();});
+    }).catch(()=>{if(dialog.open&&sourcePhoto()===original)image.onerror();});
   }else image.src=link.href=thumbnail.src;
   link.download='SnowPhone-'+Date.now();
   regenerate.onclick=async()=>{
@@ -189,7 +212,7 @@ function openChatBubble(bubble){
   dialog.querySelector('[data-preview-close]').onclick=()=>dialog.close();
   dialog.querySelector('[data-preview-actions]').onclick=()=>{
     dialog.close();
-    if(state.messages.includes(message))messageMenu(message);
+    if(state.messages.includes(message))messageMenu(message,Number(bubble.dataset.part));
   };
   dialog.addEventListener('close',()=>{
     controller.abort(new DOMException('page_detached','AbortError'));
@@ -436,6 +459,7 @@ function messageMenu(m,part){
   const selected=Number.isInteger(part)&&typeof m.bubbleParts?.[part]==='string';
   const ids=selected?m.bubbleParts.map((_,i)=>m.bubbleIds?.[i]??'part-'+i):[];
   const selectedText=selected?m.bubbleParts[part]:m.text;
+  const attachment=m.attachments?.[selected?part:0];
   if(legacyStore.isHistoryOnly?.(m.role,m.id))return readOnlyQuoteMenu(m,undefined,()=>showTurnMemory(m));
   const isChar=m.author==='char';
   const canClearRemembered=()=>isChar&&m.remembered===true&&m.role===route.roleId&&state.messages.includes(m)&&
@@ -455,12 +479,13 @@ function messageMenu(m,part){
       ['edit','pencil','编辑'],['image','image','生图'],['mp3','extraDownload','保存语音'],['calendar','extraCalendar','加入日历'],['couple','extraHeart','收藏'],
       ...(canClearRemembered()?[['clearRemembered','notesFile',systemLocale()==='en'?'Remove memory flag':'取消记忆标记']]:[]),
       ['longTerm','layers',systemLocale()==='en'?'Save to long-term memory':'保存为长期记忆']
-    ].filter(([key])=>key==='copy'||key==='quote'||key==='withdraw'||(m.photo&&!m.text?['delete','couple'].includes(key):
+    ].filter(([key])=>!(attachment&&['edit','image'].includes(key))).filter(([key])=>key==='copy'||key==='quote'||key==='withdraw'||(m.photo&&!m.text?['delete','couple'].includes(key):
       isChar||key==='mp3'&&m.recording||['edit','delete','image','couple','longTerm'].includes(key))).map(([key,icon,label])=>{
-      const saved=key==='couple'&&messageSavedByUser(m);
+      const saved=key==='couple'&&messageSavedByUser(m,part);
       const text=saved?'取消收藏':label;
       return messageActionButton(key,key==='couple'&&!saved?'extraHeartOutline':icon,text,saved);
     }).join('')+'</div><div data-message-edit></div><p class="message-status" role="status"></p>';
+  if(attachment?.content)showAttachment(dialog,attachment);
   dialog.addEventListener('close',()=>dialog.remove());
   dialog.addEventListener('click',async e=>{
     e.stopPropagation();
@@ -493,6 +518,10 @@ function messageMenu(m,part){
         next.bubbleParts.splice(part,1);
         next.bubbleIds.splice(part,1);
         if(m.stickerParts)next.stickerParts=m.stickerParts.filter((_,i)=>i!==part);
+        if(m.attachments){
+          next.attachments=m.attachments.filter((_,i)=>i!==part);
+          next.visual=next.attachments.some(item=>item?.photo);
+        }
         if(m.quotes){
           const positions=m.quotes.map((_,i)=>m.quoteParts?.[i]??0);
           const keep=(_,i)=>positions[i]!==part;
@@ -538,7 +567,7 @@ function messageMenu(m,part){
       target.disabled=true;
       const closing=dismissFavoriteSheet(dialog);
       if(savingFavorites.has(m))return;
-      const saved=await changeFavorite(m);
+      const saved=await changeFavorite(m,part);
       await closing;
       if(route.roleId!==m.role||!state.messages.includes(m)||m.revoked)return;
       if(saved===undefined){
@@ -546,7 +575,7 @@ function messageMenu(m,part){
         void phoneDialogs.alert(voiceAddressText('收藏变更未保存，请重试。','Favorite change was not saved. Please try again.'));
         return;
       }
-      showFavorite(m,saved);
+      showFavorite(m,saved,part);
       return;
     }
     if(action==='calendar'){dialog.close();newCalendarEvent(m);return;}

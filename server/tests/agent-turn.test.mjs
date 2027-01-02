@@ -7,6 +7,43 @@ import {randomUUID} from 'node:crypto';
 import {pluginAgent} from '../dist/core/plugin-agent.js';
 import {runWorkflowTool} from '../dist/core/workflow-tool.js';
 
+for(const [name,args,value,marker] of [
+  ['read_character_diary',{day:'2030-04-30'},{day:'2030-04-30',excerpt:'Synthetic hike'},'Synthetic hike'],
+  ['read_character_diary',{day:'2030-04-30'},{day:'2030-04-30',excerpt:null},null],
+  ['get_user_status',{category:'activity',mode:'latest'},{category:'activity',status:'recorded',records:[{data:{steps:1234}}]},'1234'],
+  ['get_user_status',{category:'sleep',mode:'latest'},{category:'sleep',status:'unavailable',records:[]},null]
+])test('adaptive private evidence '+name+' '+marker,async t=>{
+  const controller=new AbortController();
+  const budget=AgentBudget.forChat(new AgentGate().limits,controller,{singlePass:true,adaptive:true,mcp:true});
+  t.after(()=>budget.close());
+  const turn=new AgentTurn(controller.signal,budget,true),packets=[];
+  const read={name,inputSchema:{type:'object',properties:{}},description:'Read a synthetic record.',validateArguments:()=>true};
+  let executed=0;
+  const answer=await runToolTurns({singlePass:true,agentBudget:budget,replyBudget:budget,
+    workflow:{reads:[read],cache:turn.cache,budget,locks:()=>[],turn,adaptive:true},
+    url:new URL('https://example.test/v1'),model:'fixture',key:'fake',stream:false,
+    messages:[{role:'system',content:'Use authorized tools only.'},{role:'user',content:'Check the record.'}],
+    signal:controller.signal,transport:async(_,init)=>{
+      const packet=JSON.parse(init.body);
+      packets.push(packet);
+      if(packets.length===1){
+        assert.ok(packet.tools.some(tool=>tool.function.name===name));
+        return Response.json({choices:[{finish_reason:'tool_calls',message:{tool_calls:[
+          {id:randomUUID(),type:'function',function:{name,arguments:JSON.stringify(args)}}]}}]});
+      }
+      assert.ok(!packet.tools?.length);
+      assert.ok(JSON.stringify(packet.messages).includes(marker));
+      return Response.json({choices:[{finish_reason:'stop',message:{content:'{"reply":"Checked."}'}}]});
+    }},[],async calls=>{
+      executed++;
+      budget.batch(calls);
+      return [{callId:calls[0].callId,value}];
+    },()=>{},{},()=>[name],new Set());
+  assert.equal(executed,1);
+  assert.equal(packets.length,marker?2:1);
+  if(marker)assert.equal(JSON.parse(answer).reply,'Checked.');
+});
+
 for(const revokeAt of [1,3])test('a second grant removed before dispatch never marks the first step denied · '+revokeAt,async()=>{
   const turn=new AgentTurn(new AbortController().signal,undefined,true);
   const names=['create_signed_note','create_calendar_event'];

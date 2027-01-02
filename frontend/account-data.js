@@ -6,6 +6,50 @@ function createAccountData({tr,esc,icon,heading,title,sheet,view,roleOptions,has
     clear:tr('清空角色交互历史','Clear character history'),reset:tr('重置账号数据','Reset account data')
   });
   let transferring=false;
+  const cacheKinds=['image','audio','assets'];
+  function cacheSection(){
+    const labels=[tr('图片与头像','Images and avatars'),tr('语音与录音','Voice and recordings'),tr('内置图片与音效','Built-in images and sounds')];
+    return '<section><h2>'+tr('本机缓存','Device cache')+'</h2><div class="sp-cache">'+
+      '<button type="button" data-cache-enable>'+tr('启用本机缓存','Enable device cache')+'</button>'+
+      cacheKinds.map((kind,i)=>'<label>'+labels[i]+'<input type="checkbox" data-cache-kind="'+kind+'"></label>').join('')+
+      '<button type="button" data-cache-clear>'+tr('清除所选缓存','Clear selected cache')+'</button></div>'+
+      '<p>'+tr('只删除本机副本，再次使用时会重新下载。聊天、收藏和存档不受影响。内置素材由本机各账号共用。',
+        'Only cached copies are removed. They download again when needed. Chats, favorites and archives stay intact. Built-in assets are shared on this device.')+
+      '</p><output role="status" data-cache-status></output></section>';
+  }
+  async function enableCache(button){
+    if(button.disabled||transferring||!isActive())return;
+    const status=view.querySelector('[data-cache-status]');
+    button.disabled=true;
+    try{
+      const account=document.querySelector('meta[name="snow-account"]')?.content;
+      if(!account||!navigator.serviceWorker||!globalThis.caches)throw Error('unavailable');
+      await navigator.serviceWorker.register('/snow-phone-push.js',{scope:'/'});
+      for(const kind of cacheKinds)await caches.open('snow.cache.v1.'+(kind==='assets'?kind:account+'.'+kind));
+      status.textContent=tr('已启用，使用时自动缓存。','Enabled. Media will be cached as you use it.');
+    }catch{status.textContent=tr('无法启用，请检查浏览器存储权限。','Could not enable cache. Check browser storage permissions.');}
+    finally{button.disabled=false;}
+  }
+  async function clearCache(button){
+    if(button.disabled||transferring||!isActive())return;
+    const status=view.querySelector('[data-cache-status]');
+    const selected=[...view.querySelectorAll('[data-cache-kind]:checked')].filter(el=>cacheKinds.includes(el.dataset.cacheKind));
+    if(!selected.length){status.textContent=tr('请先选择缓存种类。','Select a category first.');return;}
+    button.disabled=true;
+    try{
+      const account=document.querySelector('meta[name="snow-account"]')?.content;
+      if(!account||!globalThis.caches)throw Error('unavailable');
+      for(const el of selected){
+        const kind=el.dataset.cacheKind;
+        const name='snow.cache.v1.'+(kind==='assets'?kind:account+'.'+kind);
+        if(await caches.delete(name))await caches.open(name);
+        globalThis.SnowPhoneModelClient?.discardMediaCache?.(kind);
+        el.checked=false;
+      }
+      status.textContent=tr('已清除所选缓存。','Selected cache cleared.');
+    }catch{status.textContent=tr('未能完成清理，请检查浏览器存储权限。','Could not finish clearing. Check browser storage permissions.');}
+    finally{button.disabled=false;}
+  }
   function data(){
     const actions=dataLabels(),roles=roleOptions();
     const button=(key,iconId)=>'<button type="button" data-transfer="'+key+'"'+
@@ -13,6 +57,7 @@ function createAccountData({tr,esc,icon,heading,title,sheet,view,roleOptions,has
       '<span>'+actions[key]+'</span>'+icon('next')+'</button>';
     return heading(title()).replace('row page-heading','row page-heading sp-top')+
       '<div class="sp-data" data-keep-language>'+
+      cacheSection()+
       '<section><h2>'+tr('完整存档','Full archive')+'</h2><div>'+button('export','memVault')+button('import','reload')+
       '</div><p>'+tr('包含角色、对话、记忆、媒体和应用设置。可在同一服务的其他账号导入。存档不包含登录凭据、本机 Key 和工具授权，请妥善保管。','Includes characters, conversations, memories, media and app settings. You can restore it to another account on this service. Keep it private. Login credentials, device keys and tool grants are excluded.')+
       '</p><input hidden type="file" accept=".snow" data-archive-file></section>'+
@@ -75,6 +120,8 @@ function createAccountData({tr,esc,icon,heading,title,sheet,view,roleOptions,has
     dialog.querySelector('form').addEventListener('submit',event=>{event.preventDefault();void execute(dialog);},{once:true});
   }
   function click(b){
+    if(b.dataset.cacheEnable!==undefined)return void enableCache(b);
+    if(b.dataset.cacheClear!==undefined)return void clearCache(b);
     if(b.dataset.transfer==='import')view.querySelector('[data-archive-file]').click();
     else if(b.dataset.transfer)void transfer(b.dataset.transfer);
   }

@@ -1,5 +1,6 @@
 import {createReadStream} from 'node:fs';
-import type {FastifyInstance,FastifyReply} from 'fastify';
+import {createHmac,randomBytes} from 'node:crypto';
+import type {FastifyInstance,FastifyReply,FastifyRequest} from 'fastify';
 import {Readable} from 'node:stream';
 import {z} from 'zod';
 import type {LocalAccess} from '../security.ts';
@@ -9,6 +10,7 @@ import {ownerKinds,type LibraryRepository,type OwnerKind} from './library-reposi
 import {bookMime,maxMediaBytes,mediaMime,shaPattern,type MediaObject} from './media-files.ts';
 
 const hash=z.string().regex(shaPattern);
+const cacheSecret=randomBytes(32);
 const operation=z.strictObject({operationId:z.uuid(),id});
 const paging=z.strictObject({after:z.coerce.number().int().min(-1).default(-1),limit:z.coerce.number().int().min(1).max(100).default(30)});
 const upload=z.strictObject({mime:z.string().max(64),kind:z.enum(['book','media']),bytes:z.coerce.number().int().min(1).max(maxMediaBytes),sha256:hash});
@@ -19,10 +21,27 @@ const attachment=z.strictObject({operationId:z.uuid(),expectedRevision:revision,
   owner:ownerKey,
   field:z.array(z.string().min(1).max(128)).min(1).max(16)});
 
-async function sendFile(reply:FastifyReply,repo:LibraryRepository,item:MediaObject,range:string|undefined){
+async function sendFile(reply:FastifyReply,repo:LibraryRepository,item:MediaObject,req:FastifyRequest){
   const path=await repo.files.open(item);
+  const etag='"'+item.sha256+'"';
+  let range=req.headers.range;
   reply.type(item.mime).header('Accept-Ranges','bytes').header('Cache-Control','private, no-store')
-    .header('X-Content-Type-Options','nosniff').header('ETag','"'+item.sha256+'"');
+    .header('X-Content-Type-Options','nosniff').header('ETag',etag);
+  if(item.mime.startsWith('image/')||item.mime.startsWith('audio/')){
+    if(range&&req.headers['if-range']!==undefined&&req.headers['if-range']!==etag)range=undefined;
+    if(!range){
+      // A reference can be replaced or revoked. Validate access and the current file on every reuse.
+      reply.header('Vary','Cookie, X-SP-Account');
+      const account=req.headers['x-sp-account'];
+      if(req.headers['x-sp-cache']==='1'&&typeof account==='string'){
+        const key=createHmac('sha256',cacheSecret).update(JSON.stringify([account,req.url,etag])).digest('base64');
+        reply.header('X-SP-Media-Key',key);
+      }
+      const validator=req.headers['if-none-match'];
+      if(validator?.trim()==='*'||validator?.split(',').some(tag=>tag.trim().replace(/^W\//,'')===etag))
+        return reply.code(304).send();
+    }
+  }
   if(!range)return reply.header('Content-Length',item.bytes).send(createReadStream(path));
   const match=/^bytes=(\d*)-(\d*)$/.exec(range);
   let start=0,end=item.bytes-1;
@@ -52,7 +71,7 @@ export function registerLibraryRoutes(app:FastifyInstance,access:LocalAccess,rep
   app.get(prefix+'/book-body',async(req,reply)=>{
     access.authorize(req);
     const query=parse(z.strictObject({id,version:hash}),req.query);
-    return sendFile(reply,repo,repo.body(query.id,query.version),req.headers.range);
+    return sendFile(reply,repo,repo.body(query.id,query.version),req);
   });
   app.put(prefix+'/book',{bodyLimit:2*1024*1024},async req=>{
     access.authorize(req);
@@ -104,7 +123,7 @@ export function registerLibraryRoutes(app:FastifyInstance,access:LocalAccess,rep
   });
   app.get(prefix+'/media',async(req,reply)=>{
     access.authorize(req);
-    return sendFile(reply,repo,repo.content(parse(z.strictObject({id:hash}),req.query).id),req.headers.range);
+    return sendFile(reply,repo,repo.content(parse(z.strictObject({id:hash}),req.query).id),req);
   });
   app.get(prefix+'/reading-annotations',req=>{
     access.authorize(req);

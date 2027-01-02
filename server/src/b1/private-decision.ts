@@ -24,9 +24,18 @@ export function privateDecision(request:Parameters<typeof callModel>[0]){
 
 type Data=Record<string,unknown>;
 // Only a native read selected by the model can enter the optional second
-// decision. Never forward plugins, arbitrary workflow output or live sensors.
+// decision. Sensor modes and categories come from the projected workflow
+// schema. A live reading may only be reused from this attempt.
 const observable=new Set(['browse_shopping','browse_takeout','get_garden_status','get_garden_tasks',
-  'get_character_schedule','get_upcoming_events','get_calendar_events']);
+  'get_character_schedule','get_upcoming_events','get_calendar_events','get_user_status','read_character_diary']);
+function hasEvidence(call:ToolCall,value:Data){
+  if(value.reason)return false;
+  if(call.name==='read_character_diary')return value.day===call.arguments.day&&
+    typeof value.excerpt==='string'&&!!value.excerpt.trim();
+  if(call.name==='get_user_status')return value.category===call.arguments.category&&
+    (value.status==='recorded'||value.status==='live')&&Array.isArray(value.records)&&value.records.length>0;
+  return ['ok','found'].includes(String(value.status))&&(!Array.isArray(value.rows)||value.rows.length>0);
+}
 const quoteSources=new Map([['send_shopping_gift','browse_shopping'],['send_takeout_gift','browse_takeout']]);
 function quoteActions(actions:readonly Tool[],cache:TurnReads,source:string){
   return actions.flatMap(tool=>{
@@ -144,8 +153,7 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
       if(cached)workflow.turn?.receipt(first,cached,true);
       const value=cached??(await dispatch([first]))[0];
       if(!available().includes(first.name))throw new DirectFailure('app_tool_permission_denied',403);
-      if(!['ok','found'].includes(String(value.status))||value.reason||Array.isArray(value.rows)&&!value.rows.length||
-        !workflow.budget.remainingTools()){
+      if(!hasEvidence(first,value)||!workflow.budget.remainingTools()){
         return send([renderReadResult(first.name,value,current,first.arguments)??receiptReply([],new Map(),undefined,current,true)]);
       }
       if(!cached)workflow.cache.remember(first,value);
