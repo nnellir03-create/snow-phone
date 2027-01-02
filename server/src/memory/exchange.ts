@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {sharedSpace,spaceId,spaceLinks,spaceOwner} from './spaces.ts';
 import {factRows,factView} from './facts.ts';
-import {catalog,editStamps,materials,materialRows,saveMaterial,setLabel,type Material} from './catalog.ts';
+import {catalog,editStamps,materials,materialRows,saveMaterial,setLabel,type Material} from './materials.ts';
 import {contentFingerprint as fingerprint,hash,type Bucket} from './ob.ts';
 import type {MemoryWriter} from './jobs.ts';
 

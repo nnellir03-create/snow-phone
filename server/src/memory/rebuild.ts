@@ -1,5 +1,5 @@
 import {spaceId} from './spaces.ts';
-import {materials,receiptScope,saveMaterial} from './catalog.ts';
+import {materials,receiptScope,saveMaterial} from './materials.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';

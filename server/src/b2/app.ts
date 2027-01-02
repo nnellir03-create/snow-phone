@@ -1,4 +1,4 @@
-import {embeddingProvider} from '../memory/cloud.ts';
+import {embeddingProvider} from '../model-contracts.ts';
 import {runProbe,securityHeaders as headers} from '../b1/probe.ts';
 import {readFileSync} from 'node:fs';
 import {observeHttp,requestId} from '../runtime-log.ts';

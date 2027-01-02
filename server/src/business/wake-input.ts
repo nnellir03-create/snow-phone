@@ -1,8 +1,8 @@
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import type {WakeInput} from '../core/wake-policy.ts';
-import {calendarClock} from '../core/notification-events.ts';
-import {wakeSources} from '../core/role-state.ts';
+import type {WakeInput} from './wake-contracts.ts';
+import {calendarClock} from './calendar-clock.ts';
+import {wakeSources} from './role-state.ts';
 import {localDate} from './life-repository.ts';
 import type {ProfileRepository} from './profile-repository.ts';
 import {settings} from './wake-repository.ts';

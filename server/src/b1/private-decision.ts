@@ -1,16 +1,17 @@
 import {abortable} from '../upstream.ts';
-import {openPackages} from '../core/app-mcp.ts';
-import {giftActions,receiptReply,renderReadResult} from '../core/app-replies.ts';
-import {runWorkflowTool,workflowName,workflowTool} from '../core/workflow-tool.ts';
+import {openPackages} from '../tools/app-mcp.ts';
+import {giftActions,receiptReply,renderReadResult} from '../tools/app-replies.ts';
+import {runWorkflowTool,workflowName,workflowTool} from '../tools/workflow-tool.ts';
 import type {Usage} from '../contracts.ts';
 import {diagnosticTool} from './round-trace.ts';
 import {ArgumentFailure,normalize,indexResults,rejectDuplicateCalls,takeActionReply,type ToolCall} from './tool-codec.ts';
-import {adaptiveDecisionV1,memoryDialogueV1} from '../prompts.ts';
+import {adaptiveDecisionV1,chatHistoryV1,memoryDialogueV1} from '../prompts.ts';
 import {z} from 'zod';
 import type {Tool} from './tool-codec.ts';
-import type {TurnReads} from '../core/workflow-reads.ts';
+import type {TurnReads} from '../tools/workflow-reads.ts';
 import type {Continuation} from './native.ts';
-import {aggregate,type runToolTurns,type ToolMetrics} from './tool-turns.ts';
+import type {runToolTurns} from './tool-turns.ts';
+import {aggregate,type ToolMetrics} from './tool-metrics.ts';
 import {callModel,DirectFailure,redact} from './client.ts';
 
 // Foreground, unsolicited contact and sense turns share a model boundary.
@@ -75,6 +76,9 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
   const reads=workflow?.reads.filter(t=>initial.has(t.name))??[];
   const plan=workflow&&!describeCapabilities?workflowTool(reads,actions):undefined;
   const offered=describeCapabilities?[]:plan?[...actions,plan]:actions;
+  // Keep this read out of workflows, app packages and action bindings.
+  const lookup=workflow?.historySearch;
+  if(lookup&&initial.has(lookup.tool.name))offered.push(lookup.tool);
   const search=workflow?.memoryDialogue&&!describeCapabilities?reads.find(t=>t.name==='recall_character_memory'):undefined;
   const recall=search&&{...search,description:search.description+memoryDialogueV1.search};
   if(recall)offered.push(recall);
@@ -119,7 +123,7 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
     const calls=normalize(protocol,assistant,new Map(offered.map(t=>[t.name,t])),ids,0,true,request.replyTool);
     rejectDuplicateCalls(calls);
     const packages=active&&openPackages(registry,active,resolve,[],false,[],true);
-    const dispatch=async(batch:readonly ToolCall[]):Promise<Data[]>=>{
+    const dispatch=async(batch:readonly ToolCall[],historyOnly=false):Promise<Data[]>=>{
       for(const call of batch)workflow?.turn?.request(call);
       signal.throwIfAborted();
       const live=available();
@@ -133,7 +137,7 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
       const finish=request.trace?.select(batch);
       let values:Data[]|undefined;
       try{
-        const results=await abortable(packages?packages.run(input,signal):resolve(input,signal),signal);
+        const results=await abortable(packages&&!historyOnly?packages.run(input,signal):resolve(input,signal),signal);
         signal.throwIfAborted();
         const byId=indexResults(results,batch.length);
         values=batch.map(call=>{
@@ -146,6 +150,22 @@ export async function runPrivateDecision(request:Params[0],definitions:Params[1]
       }finally{finish?.(values)}
     };
     const first=calls[0];
+    if(lookup&&calls.some(call=>call.name===lookup.tool.name)){
+      if(calls.length!==1)throw new ArgumentFailure('mixed_final',lookup.tool.name);
+      const [value]=await dispatch(calls,true);
+      const system=messages?.find(m=>m.role==='system');
+      if(!system)throw new DirectFailure('missing_system_prompt',500);
+      system.content+=chatHistoryV1.final;
+      history.push({assistant,results:[{id:first.id,name:first.name,value}]});
+      const finish=lookup.finish();
+      if(!available().includes(finish.name))throw new DirectFailure('app_tool_permission_denied',403);
+      const next=await ask([finish]);
+      if(!next.assistant)return next.reply;
+      const batch=normalize(protocol,next.assistant,new Map([[finish.name,finish]]),ids,1,true,finish.name);
+      if(batch.length!==1)throw new ArgumentFailure('mixed_final',finish.name);
+      await dispatch(batch,true);
+      return JSON.stringify(batch[0].arguments,(_k,v)=>typeof v==='string'?redact(v,request.key):v);
+    }
     if(workflow?.adaptive&&calls.some(c=>observations.some(t=>t.name===c.name))){
       if(calls.length!==1)throw new ArgumentFailure('mixed_final',first.name);
       if(!available().includes(first.name))throw new DirectFailure('app_tool_permission_denied',403);

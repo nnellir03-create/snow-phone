@@ -13,7 +13,7 @@ import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {WakeHeart} from './wake-model.ts';
 import {turnDigest} from '../business/role-changes.ts';
 import {acknowledgeWake,advanceWake,clearWakeRhythm,controlWake,finishWake,newWake,preciseEnabled,recordWake,wakeDiagnostics,wakeModelProfile,wakeModelRecords,wakeView,type WakeCommand,type WakeState} from './wake-policy.ts';
-import {memoryPrivacyBoundary,notePrivacyBoundary} from './tool-selection.ts';
+import {memoryPrivacyBoundary,notePrivacyBoundary} from '../policy/privacy.ts';
 
 const time=z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$|^$/);
 const options=z.strictObject({

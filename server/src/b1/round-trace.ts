@@ -1,3 +1,4 @@
+import type {RoundUsage} from '../model-contracts.ts';
 import type {ToolCall} from './tool-turns.ts';
 
 export const diagnosticTool=(name:string)=>name.startsWith('sp_ext_')?'plugin':name;
@@ -16,12 +17,10 @@ function resultState(value:Record<string,unknown>|undefined):ResultState{
     default:return 'received';
   }
 }
-export type ModelRound={
+export type ModelRound=RoundUsage & {
   events?:ToolEvent[];
   rejection?:Rejection;
   replyIssue?:string;
-  trigger:'correction'|'initial'|'discovery'|'tools';offered:number;selected:string[];packages:number;receipts:number;
-  connectedMs?:number;sentMs?:number;headersMs?:number;status?:number;modelMs?:number;toolMs?:number;
 };
 
 // Cumulative elapsed milliseconds from dispatch. Missing milestones stay absent.

@@ -2,7 +2,7 @@ import {generateText,isStepCount,jsonSchema,tool} from 'ai';
 import type {LanguageModelV4} from '@ai-sdk/provider';
 import {abortable} from '../upstream.ts';
 import {callModel,DirectFailure} from './client.ts';
-import type {AgentTask} from '../core/agent-task.ts';
+import type {Usage} from '../contracts.ts';
 import type {Continuation} from './native.ts';
 import {aggregate,normalize,type runToolTurns,type ToolCall,type ToolMetrics} from './tool-turns.ts';
 
@@ -27,11 +27,27 @@ export async function wakeDecision(modelId:string,signal:AbortSignal,send:()=>Pr
   return result.text;
 }
 
+// Accounting owns the charge. The SDK adapter only marks receipt of headers.
+interface TaskControl<Charge extends {received:boolean}> {
+  readonly workflow?:'memory'|'calendar'|'garden';
+  readonly summary:{effect:'none'|'permitted'|'committed'};
+  check():void;
+  select(names:string[]):string[];
+  reserve():Charge;
+  dispatch(charge:Charge):void;
+  observe(charge:Charge,usage:Usage):void;
+  startRun():void;
+  action(call:ToolCall):void;
+  receipt():void;
+  advance(value:Record<string,unknown>,tool:string):void;
+  finish(reason:'success'|'cancelled'|'failed'):void;
+}
+
 export const runSingleTool:typeof runToolTurns=(...args)=>run(undefined,...args);
-export const taskRunner=(task:AgentTask):typeof runToolTurns=>(...args)=>run(task,...args);
+export const taskRunner=<Charge extends {received:boolean}>(task:TaskControl<Charge>):typeof runToolTurns=>(...args)=>run(task,...args);
 
 // One SDK invocation. Only callModel serializes opaque native history.
-async function run(task:AgentTask|undefined,...args:Parameters<typeof runToolTurns>){
+async function run<Charge extends {received:boolean}>(task:TaskControl<Charge>|undefined,...args:Parameters<typeof runToolTurns>){
   const [request,definitions,resolve,report,features={},beforeRound]=args;
   const {signal}=request;
   const limit=task?3:2;

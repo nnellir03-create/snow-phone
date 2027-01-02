@@ -1,4 +1,4 @@
-import {folderPath} from './space-graph.ts';
+import {folderPath} from './folder-path.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';

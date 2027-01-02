@@ -1,10 +1,10 @@
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
-import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {memoryPrivacyBoundary} from '../policy/privacy.ts';
 import {decisive,hasTopic,topicKeys} from './midterm-match.ts';
 import {protectedAutomaticSource} from './source-window.ts';
-import {editStamps,checkMaterials,materials,materialRows,receiptScope,saveMaterial} from './catalog.ts';
+import {editStamps,checkMaterials,materials,materialRows,receiptScope,saveMaterial} from './materials.ts';
 import {applySpace,spaceId,spaceLinks} from './spaces.ts';
 import {hash} from './ob.ts';
 import type {Bucket} from './ob.ts';
@@ -285,16 +285,7 @@ function versionsFor(w:MemoryWriter,role:string,rows:Bucket[]){
     .all(role) as Version[]).filter(r=>valid.has(r.bucket)).map(r=>({...r,previous:JSON.parse(r.previous) as Pick<Bucket,'title'|'content'|'domain'|'created'>}));
 }
 
-export function groupSources<T extends Record<string,unknown>>(sources:T[]){
-  const groups=new Map<string,T[]>();
-  for(const source of sources){
-    const id=String(source.bucket);
-    const group=groups.get(id);
-    if(group)group.push(source);
-    else groups.set(id,[source]);
-  }
-  return groups;
-}
+export {groupSources} from './source-groups.ts';
 
 export function factView(w:MemoryWriter,role:string,raw:Bucket[],checks?:SnapshotEvidence,stamps?:Map<string,string>){
   const p=w.permissions(role);

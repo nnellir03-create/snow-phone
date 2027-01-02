@@ -14,7 +14,7 @@ import {AgentBudget} from './agent-resources.ts';
 import {calendar} from './daily-input.ts';
 import {dreamPlant,dreamSpecies,seedNames} from './couple-reading-tools.ts';
 import {decideOutreach} from './sense-tool.ts';
-import {notePrivacyBoundary} from './tool-selection.ts';
+import {notePrivacyBoundary} from '../policy/privacy.ts';
 
 const ask=z.strictObject({role:z.string().min(1).max(128),page:z.uuid(),zone:z.string().min(1).max(80),
   head:z.strictObject({generation:z.uuid(),sequence:z.int().nonnegative(),digest:z.string().length(64)}).optional()});

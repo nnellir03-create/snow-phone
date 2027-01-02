@@ -1,57 +1,15 @@
 import {parse} from '../memory/lexicon.ts';
 import {fallbackTopicKeys} from '../memory/midterm-match.ts';
 import {roleEvents,type AppChange} from './agent-runtime.ts';
+import {topics,matches,routeTopics,sharedGarden,proxyPayment,expedite} from '../policy/topics.ts';
+import {clauses,indirectRefusal,declinesMemory,deniesRead,memoryPrivacyBoundary,memorySpeech,notePrivacyBoundary,
+  privateNote,readVerb,refused,restrictDisclosure,scopedObject,speech,stopReading,type LookupContext} from '../policy/privacy.ts';
+export {automaticMemoryBoundary,boardPrivacyBoundary,declinesMemoryRecording,localMemoryOnly,
+  memoryPrivacyBoundary,notePrivacyBoundary,profilePrivacyBoundary,scopedObject} from '../policy/privacy.ts';
 
-// Local hints only. A match can narrow a live grant, never create one.
-const topics={
-  game:/摘星径|摘星徑|star trail/i,
-  meals:/饿|点餐|点.{0,3}外卖|想吃|想喝|外卖下单|hungry|order (?:food|takeout)/i,
-  presents:/礼物|惊喜|想买|送我|购物下单|买个|买一|帮我买|给我买|买给我|present|gift|buy me/i,
-  habits:/喝水|喝了|饮水|吃饭|吃了|用餐|打卡|步数|走了|步行|steps|meals|water intake|hydration/i,
-  theme:/聊天主题|通讯主题|聊天背景|chat (?:theme|background)/i,
-  calendar:/日历|日曆|行事曆|行事历|行程|约会|安排|日程|空闲|calendar|events?\b|appointment|schedule|availability|plans?\b/i,
-  activity:/日程|在做什么|在干嘛|安排|schedule|doing now|activity/i,
-  garden:/花园|盆栽|植物|浇水|种花|园艺|garden|plant|water(?:ing)?\b|sunlight/i,
-  music:/共听|一起听|歌|音乐|曲目|播放|听听|切一首|[上下]一?首|(?:再来|换)一首|\b(?:play (?:the )?(?:next|previous)|skip (?:to )?(?:the )?next(?: one)?)\b|music|playlist|queue|track|song|listening/i,
-  forum:/收件箱|inbox|论坛|帖子|发帖|投票|回帖|社交|forum|thread|\bposts?\b|poll|social|\bx forum\b/i,
-  moments:/朋友圈|动态|社交|moments|social|\bposts?\b/i,
-  reading:/阅读|共读|书签|章节|读到|看书|\bbook\b|\bread(?:ing)?\b|chapter/i,
-  notes:/笔记|筆記|便签|便箋|备忘录?|備忘錄?|memo\b|notes?\b/i,
-  diary:/日记|diary|journal/i,
-  relationship:/纪念日|情侣|anniversary|couple/i,
-  wallet:/钱包|转账|红包|赠礼|wallet|gift|money/i,
-  phone:/快照|snapshot|peek|手机|购物|外卖|商城|世界书|玩具|游戏|phone|shopping|takeout|worldbook|toys|games/i,
-  memory:/记得|约定|以前|上次|回忆|偏好|remember|memor(?:y|ies)|promis|prefer|last time/i
-};
-type Topic=keyof typeof topics;
-export const domains={
-  invite_star_trail:'game',
-  place_shopping_order:'presents',place_takeout_order:'meals',read_daily_checkins:'habits',
-  publish_character_moment:'moments',draft_user_moment:'moments',draft_user_reply:'moments',change_chat_theme:'theme',
-  get_calendar_events:'calendar',get_upcoming_events:'calendar',create_calendar_event:'calendar',
-  get_character_schedule:'activity',get_garden_status:'garden',get_garden_tasks:'garden',tend_shared_plant:'garden',manage_shared_garden:'garden',
-  read_character_diary:'diary',read_relationship_date:'relationship',read_visible_moments:'moments',
-  read_notes:'notes',create_signed_note:'notes',append_shared_note:'notes',read_shared_reading_position:'reading',leave_reading_bubble:'reading',
-  search_shared_music:'music',manage_shared_music:'music',use_x_forum:'forum',give_user_simulated_money:'wallet',inspect_phone_app:'phone',
-  recall_character_memory:'memory'
-} satisfies Record<string,Topic>;
-export function domain(name:string):Topic|undefined{
-  return Object.hasOwn(domains,name)?domains[name as keyof typeof domains]:undefined;
-}
-
-// Preserve first-seen package order and the original order within each package.
-export function groupTools<T extends {name:string}>(tools:readonly T[],route:(name:string)=>string){
-  const groups=new Map<string,T[]>();
-  for(const tool of tools){
-    const key=route(tool.name);
-    const group=groups.get(key);
-    if(group)group.push(tool);
-    else groups.set(key,[tool]);
-  }
-  return groups;
-}
-type History=readonly {text:string;role:string;withdrawn?:boolean}[];
-export type Context={dialogue?:History;current:{text:string};history:History;app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
+import {domain,quickRead} from '../tools/catalog.ts';
+export {domains,domain,groupTools,quickRead} from '../tools/catalog.ts';
+export type Context=LookupContext&{app?:{sharedPlayback?:string;musicComments?:unknown;readingPosition?:unknown;phonePreview?:unknown}};
 
 const wordSegments=new Intl.Segmenter('zh',{granularity:'word'});
 function newObject(text:string,includeTime=true){
@@ -88,123 +46,9 @@ export function privateGiftTools<T extends {name:string}>(tools:readonly T[],sel
   if(declinesSpending(text))return other;
   return [...other,...tools.filter(t=>spendsFunds(t.name)&&access.includes(t.name))];
 }
-const matches=(text:string)=>(Object.keys(topics) as Topic[]).filter(k=>topics[k].test(text));
-// Shared with idle wake-ups. A past description of a note is never new permission.
-const privateStatement=/保密|秘密|祕密|私密|隐私|隱私|别告诉|不要告诉|不外传|不要外傳|只能.{0,6}知道|仅限|只限|(?:你我|我们|我們|咱俩).{0,3}之[间間]|off the record|keep (?:this|it) private|confidential|\bsecrets?\b|between (?:us|you and me)|no notes?|not for (?:the )?record|密码|密钥|验证码|口令|password|passcode|api[ _-]?key|verification code/iu;
-const privateNote=new RegExp(privateStatement.source+'|\\bprivate\\b','iu');
-// A concern about forgetting something is not a refusal. A separate objection
-// in this turn or an earlier message still takes precedence over initiative.
-const refused=/[别別](?![忘人]|[又再]忘)|不(?:[要想](?![又再]?忘)|用|許|许|准|写|记|存|必|希望|记录|保存|允许|留)|勿|禁止|无需|取消|停止|算了|do not|don['’]t|never|\bstop\b|no more/iu;
-// Match the object and action in the same clause. A negative about a different
-// activity, or an inability to recall a name, is not a veto on saving the turn.
-const recordingBanZh=/(?<![特分区區识識])[别別]|勿|不(?:要|许|許|准|能|可(?:以)?|[应應][该該]?|得|愿意|希望|允[许許]|想|必|需要?|用)|禁止|[无無]需|拒[绝絕]|不(?=保存|保留|[存记記])/gu;
-const recordingActionZh=/保存|保留|存[储儲档檔下入]|留[存档檔]|[记記][住录錄下忆憶]|[写寫][入进進下]|(?<![日笔筆忘标標])[存记記](?=$|[了着啊呀哦吧哈下进進入到在起这這那它我刚剛前上为為作成])/u;
-function refusesRecordingZh(text:string){
-  for(const match of text.matchAll(recordingBanZh)){
-    const start=match.index+match[0].length;
-    // Keep the actor and modifiers intact, e.g. a request not to let a system
-    // make a record. Do not attach a separate positive instruction to the ban.
-    const clause=text.slice(start,start+80).split(/[，。！？；,.!?;\n]/u,1)[0].replace(/\s/gu,'');
-    if(/^(?:你|我|让你|讓你|让我|讓我)?[再又]?忘/u.test(clause))continue;
-    if(recordingActionZh.test(clause))return true;
-  }
-  return false;
-}
-const recordingActionEn=/^(?:(?:ever|again|please|try to|automatically|actually|permanently) ){0,4}(?:sav(?:e|ing)|keep(?:ing)?|remember(?:ing)?|record(?:ing)?|stor(?:e|ing)|retain(?:ing)?|log(?:ging)?|memori[sz](?:e|ing)|write|writing|(?:put|add|commit|send) [^,.!?;]{0,60}\bmemor(?:y|ies))\b/iu;
-const recordingBanEn=/\b(?:(?:do not|don't|never|stop|no(?: more)?)(?: (?:want|need|allow|wish)(?: you| this| that| it)?(?: to)?)?|(?:rather|prefer|ask) (?:you )?(?:did not|didn't|not)(?: to)?|you (?:must not|should not|shouldn't|cannot|can't|may not|mustn't)) /giu;
-// Bound the gap by words within one clause. Modifiers may occur on either
-// side of the auxiliary. Only a passive verb can follow a general inability.
-const passiveBanEn=/\b(?:(?:must|should|shall|may|can|could|would|do|will|is|are) not|cannot|never|(?:mustn|shouldn|shan|can|couldn|wouldn|don|won|isn|aren)'t)(?: [\w'-]+){0,10} (?:saved|kept|remembered|recorded|stored|retained|logged|memori[sz]ed|written down|(?:added to|put in|in) (?:your |my |long[ -]term ){0,2}memor(?:y|ies))\b/iu;
-const directedBanEn=/\b(?:(?:must|should|shall|may|will) not|(?:mustn|shouldn|shan|won)'t|(?:do not|don't) (?:want|need|let|allow)|(?:you|system|app|assistant) (?:cannot|can't|can not|could not|couldn't))(?: [\w'-]+){0,8} (?:save|store|record|retain|keep|remember|log|memori[sz]e|write down)\b/iu;
-export function declinesMemoryRecording(text:string){
-  if(refusesRecordingZh(text))return true;
-  const words=text.replace(/’/gu,"'").replace(/\s+/gu,' ');
-  if(passiveBanEn.test(words)||directedBanEn.test(words))return true;
-  for(const match of words.matchAll(recordingBanEn)){
-    const start=match.index+match[0].length;
-    if(recordingActionEn.test(words.slice(start,start+128)))return true;
-  }
-  return false;
-}
-// Keep the prohibition, recipient and disclosure in the same clause. Avoid
-// mistaking "特别", "别忘" or an ordinary description of talking for a veto.
-const disclosureBan=/(?<![特分区區识識])[别別](?![又再]?忘)|勿|不(?:要|能|可(?:以)?|得|准|[许許]|[应應][该該]?|希望|想)|禁止/gu;
-const disclosureTarget=/(?:跟|[对對]|向|和|往|[给給]).{1,12}(?:[说說讲講](?![话話])|提(?:起)?|[谈談]起)|[讲講说說传傳](?:[出開开]|[给給])|[声聲][张張]|[转轉]告|[张張][扬揚]|[转轉]述|告[诉訴]|[透泄洩]露|外[传傳]/u;
-function noRetelling(text:string){
-  if(/守口如瓶|只(?:能|想)?(?:告[诉訴]|[对對]|跟|[让讓])你(?:一[个個]人)?(?:知道|[说說讲講]|一[个個]人)/u.test(text))return true;
-  for(const match of text.matchAll(disclosureBan)){
-    const start=match.index+match[0].length;
-    const clause=text.slice(start,start+48).split(/[，。！？；,.!?;\n]/u,1)[0].replace(/\s/gu,'');
-    if(disclosureTarget.test(clause))return true;
-  }
-  return false;
-}
-// "Private" as a predicate may have a multi-word object or a time qualifier.
-// An attributive adjective in "my private lessons" is not a confidentiality request.
-const privatePredicate=/\b(?:is|was|be|are|were|remains?|stays?|strictly|keep \w+) private\b|\bprivate(?:\s*(?:[.!?:,;。！？，]|$)| (?:for|until|till|between|from|even|please|today|now|forever|and|with|to|at|as|while|just|though)\b)/iu;
-const keepPrivate=/\b(?:keep|kept|keeping|treat|leave|make|consider)\b[^.!?,;。！？；，]{0,160}(?:(?<!\b(?:my|your|a|an|the|our|their|her|his) )\bprivate| to (?:yourself|yourselves|ourselves))\b/iu;
-const noDisclosure=/\b(?:between (?:just )?(?:the (?:two|both) of us|us two|you (?:and|&) me)|(?:never|(?:do|did|must|should|may|can) not|cannot|(?:do|did|must|should|ca)n't)(?: (?:ever|even|please|want|allow|you|anyone|to|publicly|directly|go and)){0,6} (?:share|disclose|tell|reveal|repeat|publish|mention|pass on|let (?:anyone|anybody|others|people|them)(?: else)? know))\b/iu;
-export function automaticMemoryBoundary(text:string){
-  const words=text.normalize('NFKC').replace(/’/gu,"'").replace(/\s+/gu,' ');
-  return privateStatement.test(words)||privatePredicate.test(words)||keepPrivate.test(words)||noDisclosure.test(words)||
-    noRetelling(text)||declinesMemoryRecording(text)||restrictDisclosure.test(words)||
-    /(?<![特分区區识識])(?:[别別勿]|不要|不许|不准)(?:再|帮我|替我)?[记記](?!得)/u.test(text);
-}
-// A local search is still permitted. Evaluate this on the saved user turn,
-// not just a provider's abbreviated or translated tool arguments.
-export function localMemoryOnly(text:string){
-  const words=text.normalize('NFKC').toLowerCase().replace(/[’‘]/gu,"'").replace(/[\t _‐‑–—-]+/gu,' ');
-  return words.split(/[。！？；,.!?;\n]/u).some(clause=>{
-    // Scope and action must belong to the same instruction. A phone or a
-    // provider mentioned as a topic is not a restriction by itself.
-    const keepHere=/\b(?:keep|leave|store|retain) (?:this|it|everything|all data|my data)\b/u.test(clause);
-    const search=/查|搜|[检檢]索|[记記][忆憶]|[读讀]取|[处處]理|\b(?:search\w*|look ?ups?|look up|quer(?:y|ies)|retriev\w*|memor(?:y|ies)|embeddings?|processing)\b/u.test(clause);
-    const limit=/只|[仅僅]|限定|限于|限於|[纯純]|留在|保持|\b(?:only|just|strictly|solely|exclusively|restrict|limit)\b/u.test(clause);
-    const local=/本地|本[机機端]|[离離][线線]|\b(?:local|locally|on device)\b/u.test(clause);
-    const device=/手机|手機|[设設][备備]|本[机機]|平板|[电電][脑腦]|\b(?:on|in|from) (?:this |my |the |our )?(?:phone|device|handset|tablet|computer|laptop)\b/u.test(clause);
-    if(/\b(?:off ?line|off (?:of )?(?:the )?(?:cloud|internet|network))\b/u.test(clause))return true;
-    if(local&&(limit||search||/留在|保存在|[离離][线線]|\b(?:keep|stay|remain|process|store|save|run)\b/u.test(clause)))return true;
-    if(device&&(limit||keepHere||search&&/(?:在|[从從]|留|用)|\b(?:keep|stay|run|perform|process|search|check|use|read)\b/u.test(clause)))return true;
-    const ban=/[别別勿]|不|禁止|[无無]需|避免|\b(?:no|never|not|without|avoid|skip|cannot|\w+n't)\b/u.test(clause);
-    if(!ban)return false;
-    const remote=/[云雲]|[联聯上][网網]|外部|第三方|[远遠]程|在[线線]|向量|嵌入|\b(?:cloud|online|internet|network|external|remote|outside|third part(?:y|ies)|embedding\w*|vectors?)\b/u.test(clause);
-    const transfer=/上[传傳]|[发發]送|外[发發]|[传傳][输輸]|交[给給]|[发發][给給到]|分享|提交|\b(?:send|upload|share|forward|transmit|submit|pass|disclose)\w*\b/u.test(clause);
-    const payload=search||/问题|問題|内容|[资資]料|[数數][据據]|消息|文本|原文|\b(?:this|it|anything|data|questions?|text|prompt|messages?|requests?)\b/u.test(clause);
-    return remote&&(transfer||search||/联网|聯網|上[网網]|用|走|[访訪][问問]|\b(?:use|access|call|go|no|without)\b/u.test(clause))||
-      transfer&&payload||/上[传傳]|外[发發]|\bupload\b/u.test(clause);
-  });
-}
-export function memoryPrivacyBoundary(text:string){
-  return /\bprivate\b/iu.test(text)||automaticMemoryBoundary(text);
-}
-// A bare scope normally restricts the audience. Only an unambiguous object
-// phrase may narrow an already authorized automatic read, never a tool or write.
-export function scopedObject(text:string){
-  const phrase=/^(?:仅限|只限) +([A-Za-z]{2,24}(?: [a-z]{2,24}){1,2})[.。]?$/u.exec(text.trim())?.[1];
-  if(!phrase||memoryPrivacyBoundary(phrase)||/\b(?:my|your|his|her|our|their|me|you|us|them|local|offline|internal|personal|family|teams?|groups?|staff|members?|friends?|admin|people|users?|employees?|readers?|audience|recipients?|colleagues?|guests?|managers?|partners?|parents?|children|adults?|public|company|department|community|office|school|everyone|no|not|never|only)\b/iu.test(phrase))return;
-  return phrase;
-}
-export function notePrivacyBoundary(text:string){
-  // Short refusals can refer back to an earlier turn without naming Notes again.
-  return privateNote.test(text)||refused.test(text)||declinesMemoryRecording(text);
-}
-// Keep explicit privacy and writing refusals. An unrelated negative in another
-// clause, or the second character in 特别, is not a refusal to leave a note.
-export function boardPrivacyBoundary(text:string){
-  if(memoryPrivacyBoundary(text)||/只读|只讀|仅查看|只看|只查|\bread[ -]only\b/iu.test(text))return true;
-  return text.normalize('NFKC').split(/[，。！？；,.!?;\n]/u).some(part=>{
-    const clause=part.trim();
-    if(/^(?:请|請|please\s+)?(?:别|別|不要|不用|不必|不行|算了|停止|取消|拒绝|no(?: more)?|stop|never|don't|don’t|do not)(?:了|吧|啦|\s+please)?$/iu.test(clause))return true;
-    return /留言|便[签箋]|桌面|\b(?:notes?|board|desktop)\b/iu.test(clause)&&
-      (refused.test(clause.replace(/[特分区區识識][别別]/gu,''))||/禁止|拒绝|不可以|不允许|\b(?:no|cannot|can't|must not)\b/iu.test(clause));
-  });
-}
 // Foreground creation only. Preserve the original text for the model.
-const speech=(text:string)=>text.replace(/特[别別](?![写寫记記录錄存留抄])/gu,' ');
 const recordingSubject=/备忘|備忘|[笔筆][记記]|便签|便箋|[记記][录錄下]|[写寫]下|保存|存档|存檔|留痕|留底|留档|留存|本子|清单|清單|\b(?:notes?|memos?|record\w*|sav(?:e|ing)|write|writing (?:it|this|that|down)|keep|log|jot|remember|store)\b/iu;
 const rejectRecording=/(?:[别別勿]|不[想能許许准用必]|不可以|不希望|不允许|不要|禁止|无需)(?:再|去|帮我|幫我|给我|給我|替我|你|让你|为我|特意|继续|随便|直接|擅自){0,5}(?:[写寫存留抄]|[记記](?!得))|不(?:[写寫存留]|[记記](?!得))/u;
-const indirectRefusal=/(?:[别別]|不要|不用|无需|不必|不想|不希望|禁止|不许|不准)(?:你|再|继续){0,3}(?:这么|这样|那样|做|干|弄|帮我|麻烦|给我|管|把|将|往|了|啦|哦|哈|吧|啊|呀|[，。！？,.!?；;\s]|$)|算了|停止|取消|\b(?:stop|no more|never again|(?:never|don['’]t|do not)(?:\s+(?:do|that|it|this|again|continue|repeat|bother)\b|[.!?,\s]*$))/iu;
-const restrictDisclosure=/(?:不希望|不想|不要|不能|不可|[别別]|不许|不准).{0,16}(?:知道|告[诉訴]|外[传傳]|透露|分享|泄露|洩露)|\b(?:do not|never|don['’]t)\s+(?:share|disclose|tell|reveal)\b/iu;
 // An empty read's stock "records" line is not a proposal. Keep its subject
 // (including Notes), user wording and any free-form assistant text in scope.
 const emptyRead=/^(?:(【[^】\r\n]+】)\n没有可展示的记录。|(\[[^\]\r\n]+\])\nNo records to display\.)$/u;
@@ -269,7 +113,6 @@ export function privateMusicTools<T extends {name:string}>(tools:readonly T[],se
 // available to the model without sending any totals before a tool request.
 const declineCheckins=/(?:不要|不想|不准|不許|不许|[别別勿]|禁止|不用|无需|不需要)[^,，。;；!?！？.\n]{0,14}(?:打卡|步[数數]|喝水|[饮飲]水|吃[饭飯]|三餐|[记記][录錄]|首页|首頁)|\b(?:do not|don['’]t|never|no|stop)\b[^.!?,;]{0,36}\b(?:check-ins?|steps|meals?|water|habits?|logs?)\b/iu;
 const declineMeal=/(?:不要|不想|不准|不許|不许|[别別勿]|禁止|不用|无需|不需要|取消)[^,，。;；!?！？.\n]{0,14}(?:[点點](?![头頭])|下[单單]|[买買]|送餐|外[卖賣]|花[钱錢])|不[点點]|不[买買]|\b(?:do not|don['’]t|never|no|stop|cancel)\b[^.!?,;]{0,30}\b(?:order\w*|buy\w*|delivery|takeout|food|spend\w*)\b/iu;
-const stopReading=/(?:[别別勿]|不要|不许|不用|无需|禁止)(?:再|继续)?(?:查|看|[读讀])|^(?:算了|不用了|取消|不要|[别別]|stop|no thanks?)[。.!！\s]*$|\b(?:do not|don['’]t|stop)\s+(?:check\w*|read\w*|look\w*)\b/iu;
 export function canOfferTakeout(input:Context){
   const text=speech(input.current.text.trim());
   if(!text||privateNote.test(text)||indirectRefusal.test(text)||stopReading.test(text)||declineMeal.test(text)||
@@ -555,44 +398,7 @@ export function catalogOnly(text:string){
   if(routes.length&&routes.every(route=>route==='meals'||route==='presents'))return routes;
 }
 
-// Without a receipt, classify the current request only. Past refusals must not
-// send a price-only question back to a workflow that could offer writes.
-export function recentOrderPriceIntent(input:Context,receipt?:{title:string;truncated:boolean;giftRequest?:string}){
-  const text=input.current.text.trim();
-  if(!text||text.length>160||stopReading.test(text)||privateNote.test(text)||restrictDisclosure.test(text))return false;
-  const clauses=text.split(/[，,。！？!?；;.\n]/u).map(s=>s.trim()).filter(Boolean);
-  const request=clauses.filter(s=>!/^(?:只?告诉我(?:就好|就行|即可)?|(?:请)?(?:不要|别|不用|勿)(?:再|重复)?(?:买|下单|购买|催单|加急)(?:一次|一遍|了)?|just tell me|(?:please )?(?:do not|don['’]t) (?:buy it|order it|buy|order)(?: again)?)$/iu.test(s));
-  if(request.length!==1||refused.test(request[0]!)||indirectRefusal.test(request[0]!))return false;
-  const question=request[0]!;
-  const explicit=/^(?:请|麻烦你)?(?:帮我)?(?:查一下|查查|查看|核对一下|查)(?=刚才|刚刚)/u;
-  const match=/^(?:请问)?(?:刚才|刚刚|刚才你送的|刚刚你买的)(?:的)?(?:这|那)?(?:一)?(?:单|笔订单|个订单|份外卖|件礼物|(盏|把|杯|份|件|个|本|条|盒|支|台|双|款|包|只|束|块)([\p{L}\d]{1,24}))(?:(?:的)?(?:成交价|价格|实付金额)是?多少|(?:花了|付了|是|要)?多少钱)(?:呢|啊|呀|来着)?$/u.exec(question.replace(explicit,''));
-  if(!match&&!/^how much (?:did (?:that|the) (?:last )?(?:order|gift|meal) cost|was (?:that|the) last (?:order|gift|meal)|did you (?:pay|spend) (?:for|on) (?:that|the last) (?:order|gift|meal))$/iu.test(question))return false;
-  if(!receipt)return true;
-  const unit=match?.[1],item=match?.[2];
-  if(item&&!receipt.title.includes(item))return false;
-  // A new, direct lookup request applies to this receipt only. Never recover
-  // excluded history or infer renewed consent from a quoted instruction.
-  const requested=explicit.test(question);
-  if(receipt.truncated&&!requested){
-    // A visible, affirmative request for the complete product and a follow-up
-    // naming that same item can identify one gift. This never overrides a veto.
-    const source=receipt.giftRequest?.trim();
-    if(!source||!unit||!item||!receipt.title.endsWith(item)||receipt.title.length<2)return false;
-    const parts=source.split(unit+receipt.title);
-    if(parts.length!==2||refused.test(source)||indirectRefusal.test(source))return false;
-    const named=parts.join('#');
-    if(!/^(?:这|那)一?#(?:看起来|感觉)?(?:很|挺|正)?(?:合适|适合我|不错|好看)[，,](?:你)?(?:愿意|可以|能)(?:把它)?(?:当作?小?礼物)?送给?我吗[？?]?$/u.test(named)&&
-       !/^(?:请|麻烦你)?(?:把)?(?:这|那)一?#送给?我[吧。！!]?$/u.test(named))return false;
-  }
-  const musicOnly=/^(?:刚才|刚刚)?(?:这|那)?(?:首歌|歌名|歌单|音乐|歌曲|播放列表)(?:的名字)?(?:先)?(?:是秘密|要保密|别告诉别人|不要告诉别人)$|^(?:请|先)?(?:别|不要|不用)(?:再)?(?:翻|看|查|读|查看|听|放)(?:我的)?(?:歌单|音乐|歌曲|播放列表|歌)$/u;
-  const decline=/(?:不要|别|別|勿|不许|不用|禁止|不准|不要再|无需)(?:再|继续|去|帮我|给我){0,3}(?:翻|查|看|读|讀|调取|访问|搜索|打开)/u;
-  return !input.history.some(m=>m.role==='user'&&m.text.split(/[，,。！？!?；;.\n]/u).some(part=>{
-    const clause=part.trim();
-    if(musicOnly.test(clause))return false;
-    if(privateNote.test(clause)||restrictDisclosure.test(clause))return true;
-    return !requested&&(stopReading.test(clause)||decline.test(clause));
-  }));
-}
+export {recentOrderPriceIntent} from '../policy/order-price.ts';
 
 const cancelPlan=/取消(?:了|约定|日程|预约)|\bcancel (?:our|the|that) (?:event|appointment|plan)\b/iu;
 const clockSlot=/(?:[01]?\d|2[0-3])[:：][0-5]\d|[零〇一二三四五六七八九十两兩几幾\d]{1,3}[点點时時]/u;
@@ -614,82 +420,6 @@ function readObjection(text:string,routes:readonly string[]){
   // The user may be cancelling a lookup itself. Never drop a cancellation
   // that governs a subsequent read, or any other objection in the message.
   return text.replace(cancelPlan,(match,index)=>readVerb.test(text.slice(index+match.length))?match:'');
-}
-// Interpret only the user's own instructions. Preserve the original messages
-// for the model and keep other apps' consent checks separate.
-const memoryObject=/[记記][忆憶]|回[忆憶]|\bmemor(?:y|ies)\b|recall_character_memory/iu;
-// The recording detector also treats 记忆 as a recording verb. Exclude
-// only a quoted lookup instruction, never a quoted privacy/recording request.
-function lookupWording(text:string){
-  return text.replace(/我(?:没|沒有|没有|从未)(?:说|說|让|要求)(?:你)?(?:别|不要|禁止)(?:查|查询|搜索|检索)(?:我的)?记忆/gu,' … ')
-    .replace(/\bI (?:don['’]t|do not) remember\b|我不[记記]得/giu,' … ');
-}
-export function profilePrivacyBoundary(text:string){
-  return memoryPrivacyBoundary(lookupWording(text)
-    .replace(/[“「『"‘'](?:请|請)?(?:别|別|不要|禁止|勿)(?:查|查询|搜索|检索|查看|读取|使用|调用)(?:我的|你的)?(?:长期)?记忆(?:查询|搜索|检索)?(?:工具)?[。！]?[”」』"’']/gu,' … '));
-}
-function memorySpeech(value:string){
-  // Mask only the denied lookup verb. Keep its attribution and any later
-  // objection, so this can neither lift a veto nor become a fresh grant.
-  const own=lookupWording(speech(value.normalize('NFKC')))
-    .replace(/(我(?:没|沒有|没有|从未)(?:[说說]|让|要求)(?:你)?)(?:别|別|不要|禁止|勿)(?:查询|搜索|检索|查看|读取|查)/gu,'$1 … ');
-  return own.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’|(?<!\w)'[^'\n]+'(?!\w)/gu,
-    (quote,offset:number)=>{
-      // Preserve the subject when an outer prohibition governs a quoted tool.
-      if(memoryObject.test(quote)&&lookupAction.test(quote))return ' [memory lookup] ';
-      if(/(?:翻[译譯]|[他她][说說]|[转轉]述)\s*:?\s*$/u.test(own.slice(Math.max(0,offset-32),offset)))
-        return quote.replace(/^(.\s*(?:请|請)?)(?:别|別|不要|禁止|勿)(?:查询|搜索|检索|查看|读取|查)/u,'$1 … ');
-      return quote;
-    })
-    .replace(/’/gu,"'").replace(/\s+/gu,' ')
-    .replace(/\bI(?: have|'ve) never (?=used|searched|accessed|consulted|queried|looked up|checked|retrieved)/giu,'I ')
-    .replace(/\bI (?:never|did not|didn't) (?:say|said|ask|tell|told|mean) (?:that )?(?:you )?(?:must not |should not |do not |don't |not to )(?:search|read|check) (?:my |your )?memor(?:y|ies)\b/giu,' … ');
-}
-// Match the object, operation and prohibition independently within a clause.
-// This covers passive bans and intervening words such as "perform a lookup".
-const lookupAction=/查|搜|[检檢]索|[调調]取|用|翻|[读讀]|看|提取|回想|回[忆憶]|[访訪][问問]|[获獲]取|[调調][阅閱]|\b(?:search(?:es|ing|ed)?|look(?:ing)?(?:[ -]?ups?)?|check(?:ing|ed)?|read(?:ing)?|find|retriev(?:e[ds]?|ing|al)|recall(?:ing|ed)?|access(?:ing|ed)?|quer(?:y|ies|ying|ied)|us(?:e[ds]?|ing)|consult(?:ing|ed)?|fetch(?:ing|ed)?|pull(?:ing|ed)?|brows(?:e|ing)|refer(?:ring)? to|draw(?:ing)? on|rely(?:ing)? on|tools?)\b/iu;
-const lookupBan=/[别別勿]|禁止|避免|停止|拒[绝絕]|[无無]需|不(?:得|准|许|許|能|用|必|要|可|允|希望|想|需要|同意|授权|授權|[再去]?查|搜|[检檢]索|[读讀]|翻|看|[调調]|[访訪]|借助|依[靠赖賴]|使用|回[忆憶])|\b(?:no|not|cannot|never|without|avoid|stop|skip|refrain from|forbid(?:den)?|prohibit(?:ed)?|disallow(?:ed)?|off[ -]limits|(?:don|mustn|shouldn|can|couldn|wouldn|won|isn|aren)'t)\b/iu;
-function forbidsMemory(words:string){
-  // The subject can precede or follow the operation, even across an aside.
-  // A trailing exclusion ("not the bus") cannot negate an earlier search.
-  for(const sentence of words.split(/[。！？；.!?;]/u)){
-    if(!memoryObject.test(sentence))continue;
-    if(/\boff[ -]limits\b/iu.test(sentence))return true;
-    let pending=false;
-    for(const part of sentence.split(/[,，]/u)){
-      if(lookupBan.test(part))pending=true;
-      if(pending&&(lookupAction.test(part)||/recall_character_memory/iu.test(part)))return true;
-    }
-  }
-  return false;
-}
-// Deliberately narrow. A question, a reported request or an unrelated grant
-// cannot lift a prior veto. Never take a grant from client-ordered history.
-const grantMemory=/^(?:(?:now |please |you (?:may|can) |I (?:allow|authorize) you to ){0,3}(?:search|check|read|look up|query|access|consult) (?:my |your |the |our |long[ -]term )*memor(?:y|ies)(?: (?:again|now|please))?|(?:现在|現在|请|請|你|可以|允许你|重新|继续|再|帮我){0,6}(?:查(?:询|看|一下)?|搜(?:索)?|检索|读取)(?:一下)?(?:我的|你的|我们的|长期|長期)*[记記][忆憶](?:了|吧)?)$/iu;
-function declinesMemory(input:Context){
-  const decision=(text:string,current:boolean)=>{
-    const words=memorySpeech(text);
-    if(forbidsMemory(words))return false;
-    const parts=clauses(words).map(part=>part.trim());
-    for(const part of parts){
-      if(deniesRead(part)){
-        const routes=routeTopics(part);
-        if(current||!routes.size||routes.has('memory')||memoryObject.test(part))return false;
-      }
-    }
-    // A later sentence can attribute, retract or qualify an apparent grant.
-    if(grantMemory.test(words.trim().replace(/[.!。！]+$/u,'').trim()))return true;
-  };
-  const current=decision(input.current.text,true);
-  if(current!==undefined)return !current;
-  for(let i=input.history.length-1;i>=0;i--){
-    const message=input.history[i]!;
-    if(message.role!=='user'||message.withdrawn)continue;
-    const answer=decision(message.text,false);
-    if(answer===false)return true;
-    if(answer&&input.dialogue?.includes(message))return false;
-  }
-  return false;
 }
 
 // An ordinary negative preference is not an instruction to stop searching.
@@ -744,21 +474,11 @@ export function observationCategories(input:Context){
   });
 }
 
-// A read verb allows planning, never execution. A question or a reference by
-// itself is insufficient to disclose earlier app data.
-const clauses=(text:string)=>text.split(/[，。！？；,.!?;\n]/u);
-const readVerb=/查|看|读|找|\b(?:check|read|show|list|find)\b/iu;
-function deniesRead(value:string){
-  const text=speech(value);
-  return clauses(text).some(part=>stopReading.test(part.trim())||refused.test(part)&&(readVerb.test(part)||sharedGarden.test(part)&&/访问|訪問|逛逛|\b(?:visit|look)\b/iu.test(part)));
-}
 // Risk-3 order changes need a current instruction for the affected
 // operation. Neither past speech nor an order read can authorize them.
-const proxyPayment=/代付/u;
 export function paymentTarget(delegated:readonly string[],title:string){
   return delegated.some(part=>title&&part.includes(title)||parse(part).some(t=>t.tag==='r'));
 }
-const expedite=/立即送达|加急送达|\b(?:deliver now|expedite)\b/iu;
 export function orderMandate(text:string){
   const current=/\p{Quotation_Mark}/u.test(text)?[]:
     clauses(speech(text)).filter(part=>!readVerb.test(part)&&!refused.test(part));
@@ -778,7 +498,6 @@ export function offlineInquiry(text:string){
 }
 // A short invitation can name our garden in the preceding message. Do not
 // use a general "look" as permission to fetch a different app or make changes.
-const sharedGarden=/(?:我们|我們|咱们|咱們)的(?:梦境|夢境)?花[园園]|[梦夢]境花[园園]|\b(?:our|shared|dream) (?:dream )?garden\b/iu;
 const justLook=/^(?:(?:please\s+)?(?:go\s+|come\s+)?(?:take a look|have a look|look|check it out)(?:\s+(?:there|please))?|(?:你|快|请|請|来|來|去|也|再|帮我|幫我)*(?:看一?看|看一眼|瞧瞧|逛逛)(?:吧|呀|嘛|啦|哦|啊)?)[\s\p{Punctuation}\p{Extended_Pictographic}\uFE0F]*$/iu;
 export function gardenLook(input:Context){
   const text=input.current.text.trim();
@@ -832,34 +551,7 @@ export function directAppPackages(input:Context){
   return [...wanted];
 }
 
-function routeTopics(text:string){
-  const wanted=new Set<string>(matches(text));
-  if(/酒局|酒吧|琥珀|星轨|星軌|\bamber\b/iu.test(text))wanted.add('game');
-  if(/打电话|打個電話|打个电话|语音通话|通个话|给我来电|\b(?:call me|voice call)\b/iu.test(text))wanted.add('calls');
-  if(/头像|頭像|贴表情|消息回应|\b(?:avatar|react to)\b/iu.test(text))wanted.add('communication');
-  if(/收藏这条|情侣空间|今天的问题|每日一问|\bkeep this message\b/iu.test(text))wanted.add('relationship');
-  if(expedite.test(text)||/购物|商城|商品|包裹|快递|\b(?:shopping|shop|products?)\b/iu.test(text))wanted.add('presents');
-  if(/外卖|餐品|\btakeout\b/iu.test(text))wanted.add('meals');
-  if(/订单|訂單|orders?\b/iu.test(text)&&!wanted.has('meals')&&!wanted.has('presents')){
-    wanted.add('presents');
-    wanted.add('meals');
-  }
-  if(proxyPayment.test(text)||/餐馆|餐厅|菜单|menu\b/iu.test(text))wanted.add('meals');
-  if(/挑.{0,8}(?:礼|东西)|买东西|逛逛(?!(?:我们|我們|咱们|咱們)?的?(?:梦境|夢境)?花[园園])|商店|买点|购买/iu.test(text)&&!wanted.has('meals'))wanted.add('presents');
-  // Avoid unrelated groups introduced by shared topic words.
-  if((wanted.has('presents')||wanted.has('meals'))&&!topics.phone.test(text.replace(/购物|外卖|商城|shopping|takeout/giu,'')))
-    wanted.delete('phone');
-  if(wanted.has('presents')&&!/钱包|转账|红包|money|wallet|transfer/iu.test(text))wanted.delete('wallet');
-  return wanted;
-}
 
-// This list only shortens discovery. The live definition, schema, permission,
-// confirmation and execution policy still belong to the regular tool path.
-const quickReads=new Set(['get_calendar_events','get_upcoming_events','get_character_schedule',
-  'get_garden_status','get_garden_tasks','read_notes','read_shared_reading_position',
-  'read_daily_checkins','read_relationship_date','read_character_diary','read_visible_moments',
-  'search_shared_music','recall_character_memory']);
-export const quickRead=(name:string)=>quickReads.has(name);
 export function firstReads(tools:readonly {name:string}[],input:Context,last?:string,changes:readonly string[]=[]){
   const text=speech(input.current.text.trim());
   if(!text||stopReading.test(text)||refused.test(text)||privateNote.test(text)||indirectRefusal.test(text))return [];

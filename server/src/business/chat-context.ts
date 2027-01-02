@@ -1,7 +1,8 @@
 import type {DatabaseSync} from 'node:sqlite';
 import {chatId} from './chat-timeline.ts';
-import {fail,userBubbles} from '../contracts.ts';
-import {recentOrderPriceIntent} from '../core/tool-selection.ts';
+import {fail,messageParts,userBubbles} from '../contracts.ts';
+export {messageParts} from '../contracts.ts';
+import {recentOrderPriceIntent} from '../policy/order-price.ts';
 import {hasAccountHistory} from './account-history.ts';
 import {canWithdraw,quotePreview} from './chat-actions.ts';
 import {record,validId} from './conversation-import.ts';
@@ -12,7 +13,10 @@ export type OrderPriceTool='read_shopping_orders'|'read_takeout_orders';
 type OrderPrice={tool:OrderPriceTool;title:string;cents:number;verify:()=>boolean};
 export type LocalMemoryRef={call:string|null;id:string;revision:number};
 export type SummaryBoundary={ordinal:number;bubble:number;id:string};
+type HistoryQuery={keyword:string;sender?:'user'|'character';from?:number;until?:number};
+type HistoryHit={ref:ChatRef;time:string|null;offset:number};
 export type ChatContext={spaceProfile?:string;summary?:string;dialogueReview?:string;history:ChatEntry[];historyLimited?:true;hasEarlierTurn?:true;current:ChatRef;currentIds?:string[];currentParts?:string[];quotes:(ChatRef|null)[];
+  searchHistory?:(query:HistoryQuery)=>HistoryHit[];
   recentOrderPrice?:(allowed:(tool:OrderPriceTool)=>boolean,visible?:ReadonlyMap<string,ChatRef>)=>OrderPrice|undefined;
   localMemoryRefs?:ReadonlyMap<string,LocalMemoryRef>;
   localMemories?:(submitted:readonly string[])=>string[];verify?:()=>boolean};
@@ -42,6 +46,71 @@ function dialogueSource(db:DatabaseSync){
     AND (? IS NULL OR t.created_at<=?) AND NOT COALESCE(json_extract(t.payload,'$.revoked'),0)`;
 
   return {active,archive,dialogue,live,calls};
+}
+
+// Use the same chat boundary as regeneration. Calls, summaries and notices
+// are never searchable. Only the selected message part can become a quote.
+function historyHits(db:DatabaseSync,role:string,ordinal:number,{active,archive}:ReturnType<typeof dialogueSource>,query:HistoryQuery){
+  const keyword=query.keyword.trim().toLowerCase();
+  const hits:HistoryHit[]=[];
+  if(!keyword)return hits;
+  // Project only dialogue fields. A photo, file or voice attachment can be
+  // much larger than its caption and must never enter the search result.
+  const fields=`id,revision,json_extract(payload,'$.text') AS text,
+    json_extract(payload,'$.author') AS sender,json_extract(payload,'$.createdAt') AS stamp,
+    json_extract(payload,'$.bubbleParts','$.bubbleIds','$.kind','$.voiceCaption') AS parts,
+    NOT (coalesce(json_extract(payload,'$.replyToId'),'')<>'' OR coalesce(json_extract(payload,'$.transferCents'),0)>0
+      OR json_type(payload,'$.photo') IS 'text' OR json_type(payload,'$.recording.base64') IS 'text'
+      OR json_type(payload,'$.generatedVoice.base64') IS 'text' OR coalesce(json_extract(payload,'$.imageExpired'),0)
+      OR coalesce(json_extract(payload,'$.importOrigin.kind'),'') IN ('image','sticker','voice')) AS plain`;
+  const eligible=`NOT coalesce(json_extract(payload,'$.revoked'),0)
+    AND json_extract(payload,'$.shopOrderId') IS NULL
+    AND json_extract(payload,'$.author') IN ('user','char','assistant')
+    AND coalesce(json_extract(payload,'$.kind'),'text') IN ('text','voiceMessage','proactive')
+    AND json_type(payload,'$.text')='text'
+    AND instr(lower(json_extract(payload,'$.text')),?)>0`;
+  // SQLite lower folds ASCII only. Leave other cased letters to JS.
+  const rest=keyword.replace(/[a-z]/gu,'');
+  const needle=rest.toUpperCase()===rest?keyword:'';
+  const rows=db.prepare(`SELECT ${fields},attempt_id FROM messages
+    WHERE ${active} AND ordinal<? AND ${eligible} ORDER BY ordinal DESC,bubble DESC,id DESC`);
+  const older=archive&&db.prepare(`SELECT ${fields} FROM account_history_messages
+    WHERE role_id=? AND ${eligible} ORDER BY ordinal DESC,bubble DESC,id DESC`);
+  for(const old of [false,true]){
+    if(old&&!older)break;
+    for(const row of old&&older?older.iterate(role,needle):rows.iterate(role,ordinal,needle)){
+      if(query.sender&&query.sender!==(row.sender==='user'?'user':'character'))continue;
+      const stamp=typeof row.stamp==='string'?Date.parse(row.stamp):Number(row.stamp??NaN);
+      const dated=Number.isSafeInteger(stamp)&&Math.abs(stamp)<=8640000000000000;
+      if(query.from!==undefined&&(!dated||stamp<query.from)||query.until!==undefined&&(!dated||stamp>=query.until))continue;
+      const [bubbleParts,bubbleIds,kind,voiceCaption]=JSON.parse(String(row.parts));
+      const body=String(row.text);
+      let parts=old?(row.plain?userBubbles(body,bubbleParts):[body]):messageParts({text:body,bubbleParts,kind,voiceCaption});
+      if(old&&parts.length>1){
+        // Imported IDs predate uniqueness checks. Never issue an ambiguous
+        // part reference or invent one that the stored message cannot resolve.
+        const ids=parts.map((_,i)=>bubbleIds?.[i]??'part-'+i);
+        if(new Set(ids).size!==ids.length||ids.some(id=>!validId(id))||
+          !parts.some(part=>part.toLowerCase().includes(keyword)))parts=[body];
+      }
+      for(const [i,text] of parts.entries()){
+        const offset=text.toLowerCase().indexOf(keyword);
+        if(offset<0)continue;
+        // The transcript is a model-only continuation of the stored caption.
+        // Only plain archive cards render individually addressable bubbles.
+        const separate=parts.length>1&&i<bubbleParts.length;
+        const bubbleId=separate?bubbleIds?.[i]??'part-'+i:undefined;
+        if(bubbleId!==undefined&&!validId(bubbleId))continue;
+        const ref:ChatRef={id:String(row.id),revision:Number(row.revision),author:String(row.sender),
+          ...(old?{archived:true}:row.attempt_id?{attemptId:String(row.attempt_id)}:{}),
+          withdrawable:false,preview:separate?text:body,...(bubbleId&&{bubbleId})};
+        hits.push({ref,offset:separate?offset:body.toLowerCase().indexOf(keyword),time:dated?new Date(stamp).toISOString():null});
+        if(hits.length===4)return hits;
+        if(!separate)break;
+      }
+    }
+  }
+  return hits;
 }
 
 function dialogueWindow(db:DatabaseSync,role:string,ordinal:number,stamp:number|null,history:number|undefined,
@@ -104,15 +173,6 @@ function dialogueWindow(db:DatabaseSync,role:string,ordinal:number,stamp:number|
     if(item.revoked?closesReply||complete===rows.length-1:author==='user')complete=rows.length;
   }
   return {rows,hasEarlierTurn,bytes};
-}
-
-export function messageParts(item:{text:string;bubbleParts?:unknown;kind?:string;voiceCaption?:string}){
-  const {text,bubbleParts,voiceCaption}=item;
-  if(item.kind==='voiceMessage'&&voiceCaption&&text.startsWith(voiceCaption+'\n')){
-    const parts=userBubbles(voiceCaption,bubbleParts);
-    if(parts.length>1)return [...parts,text.slice(voiceCaption.length+1)];
-  }
-  return userBubbles(text,bubbleParts);
 }
 
 // Keep a send atomic while fitting the request. Only author and text go on the wire.
@@ -182,6 +242,12 @@ export function chatContext(db:DatabaseSync,source:{role:string;id:string},turnI
   const {rows,hasEarlierTurn,bytes}=dialogueWindow(db,role,ordinal,stamp,history,inputLimit,sourceRows,after);
   const result:ChatContext={current:reference(current,message),...(message.bubbleIds&&{currentIds:message.bubbleIds}),...(message.bubbleParts&&{currentParts:messageParts(message)}),history:rows.reverse(),quotes,...(hasEarlierTurn&&{hasEarlierTurn:true}),...(bytes>inputLimit&&{historyLimited:true})};
   const refs=[result.current,...rows.map(item=>item.ref),...quotes].filter((ref):ref is ChatRef=>!!ref);
+  result.searchHistory=query=>{
+    const hits=historyHits(db,role,ordinal,sourceRows,query);
+    // Pin out-of-window sources through dispatch, delivery and receipt redemption.
+    refs.push(...hits.map(hit=>hit.ref));
+    return hits;
+  };
   // Only the submitted subset is eligible, including on hosts without MemoryService.
   // Pin the backing record so a later edit, withdrawal or permission change invalidates the send.
   const memoryRefs=new Map<string,LocalMemoryRef>();

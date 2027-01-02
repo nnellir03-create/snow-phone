@@ -9,8 +9,8 @@ import type {LocalAccess} from '../security.ts';
 import {abortable,EndpointPolicy,httpsTransport,readBody} from '../upstream.ts';
 import type {Transport} from '../upstream.ts';
 import {displayEndpoint,redact} from '../b1/client.ts';
-import {voiceConfig,voiceId,voiceKind,voiceProtocol} from './voice-repository.ts';
-import type {VoiceRepository} from './voice-repository.ts';
+import {voiceConfig,voiceId,voiceKind,voiceProtocol} from '../b2/voice-repository.ts';
+import type {VoiceRepository} from '../b2/voice-repository.ts';
 
 // Allow only stable codes and field names. Provider messages may echo speech or credentials.
 const speechErrors:Record<string,string>={

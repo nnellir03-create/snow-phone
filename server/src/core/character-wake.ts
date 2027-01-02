@@ -1,5 +1,5 @@
 import {repeatedNote} from '../business/note-window.ts';
-import {boardPrivacyBoundary,notePrivacyBoundary} from './tool-selection.ts';
+import {boardPrivacyBoundary,notePrivacyBoundary} from '../policy/privacy.ts';
 import {roleEvents,sendContact,skipContact} from './agent-runtime.ts';
 import {messageParts,contactBubbles} from '../business/chat-context.ts';
 import {outreachContext} from '../context.ts';

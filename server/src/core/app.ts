@@ -1,3 +1,4 @@
+import {registerTokenBill} from './token-bill.ts';
 import {CloudEmbeddings} from '../memory/cloud.ts';
 import {captureTaskContext} from './account-tasks.ts';
 import {PluginService} from './plugins.ts';
@@ -341,13 +342,14 @@ export function createCore({syntheticLegacyTurns,senseHub,notifications,accountT
       }
     }
     if(accountTools){
-      options.repository.enableBill(id=>{
+      const bill=options.repository.enableBill(id=>{
         const row=authority.repo.get('char',id);
         if(!row)return;
         const role=JSON.parse(row.payload);
         const label=role.nickname||role.name;
         return typeof label==='string'?label.slice(0,100):undefined;
-      }).register(app,access,accountActive);
+      });
+      registerTokenBill(app,access,accountActive,bill);
     }
     const visits=accountTools&&accountClaim?gardenVisits(authority.repo,options.repository,chat.transport):undefined;
     if(accountTools&&accountClaim&&visits){

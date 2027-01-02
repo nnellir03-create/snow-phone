@@ -91,7 +91,7 @@ test('the board is available even when app tools are off',async t=>{
 test('a single response binds each quote to the exact queued user bubble, including after reload',async t=>{
   const reply=['Dinner sounds great.','Rest a little.','I missed you.','All day.'];
   const {page,q,enter,packets,failures}=await phone(t,true,{reply,quotes:[
-    {index:2,refs:['m3']},{index:0,refs:['m2']},{index:1,refs:['m1']}]});
+    {index:2,refs:['m3']},{index:0,refs:['m2','m3']},{index:1,refs:['m1']},{index:0,refs:['m1']}]});
   await enter();
   const input=q('#chatForm textarea[name=message]');
   for(const text of ['I am tired.','Hot pot tonight?']){
@@ -117,6 +117,35 @@ test('a single response binds each quote to the exact queued user bubble, includ
   const tool=packets[0].tools.find(t=>t.function.name==='finish_private_reply').function;
   assert.match(tool.parameters.properties.quotes.description,/m1, m2, m3/);
   assert.match(tool.description,/each reply bubble/i);
+  assert.deepEqual(failures,[]);
+});
+
+test('regeneration replaces the previous quote and persists only the selected bubble',async t=>{
+  const args={reply:['First answer'],quotes:[{index:0,refs:['m1']}]};
+  const {page,q,enter,packets,failures}=await phone(t,true,args);
+  await enter();
+  const input=q('#chatForm textarea[name=message]');
+  await input.fill('First point');
+  await input.press('Enter');
+  await input.fill('Second point');
+  await q('#chatForm .chat-send').click();
+  const answer=q('#thread .char-bubble');
+  await answer.getByText('First answer',{exact:true}).waitFor();
+  assert.deepEqual(await answer.locator('blockquote').allTextContents(),['First point']);
+  args.reply=['New answer'];
+  args.quotes=[{index:0,refs:['m2','m1']},{index:0,refs:['m1']}];
+  await answer.getByText('First answer',{exact:true}).click();
+  await q('[data-message=regen]').click();
+  const check=async()=>{
+    await answer.getByText('New answer',{exact:true}).waitFor({timeout:10000});
+    assert.equal(await answer.count(),1);
+    assert.deepEqual(await answer.locator('blockquote').allTextContents(),['Second point']);
+  };
+  await check();
+  await page.reload({waitUntil:'networkidle'});
+  await enter();
+  await check();
+  assert.equal(packets.length,2);
   assert.deepEqual(failures,[]);
 });
 

@@ -77,9 +77,21 @@ function addChatQuote(message,row,bubbleId){
   view.querySelector('#chatForm textarea[name=message]').focus({preventScroll:true});
 }
 async function locateChatQuote(block){
-  const h=archivedChat,id=route.roleId,ref={id:block.dataset.quoteId,bubbleId:block.dataset.quoteBubble,attemptId:block.dataset.quoteAttempt};
+  const id=route.roleId,ref={id:block.dataset.quoteId,bubbleId:block.dataset.quoteBubble,attemptId:block.dataset.quoteAttempt};
+  const archived=block.hasAttribute('data-quote-archived');
+  const current=()=>route.page==='chat'&&route.roleId===id;
+  const initial=state.messages.length;
+  // Older account pages precede the archive. Loading them changes DOM indices.
+  while(legacyStore.hasEarlierMessages?.(id)&&(archived||!state.messages.some(row=>row.id===ref.id&&row.role===id))){
+    const before=state.messages.length;
+    try{await earlierMessages(id,current);}catch{break;}
+    if(!current())return;
+    if(before===state.messages.length)break;
+  }
+  if(initial!==state.messages.length)refreshChatThread(view.querySelector('#thread'));
   let target;
-  if(block.hasAttribute('data-quote-archived')){
+  if(archived){
+    const h=archivedChat;
     if(!h?.current())return;
     const find=()=>view.querySelector('#thread [data-archived-id="'+CSS.escape(ref.id)+'"].bubble'+(ref.bubbleId?'[data-source-part="'+CSS.escape(ref.bubbleId)+'"]':''));
     target=find();
@@ -90,21 +102,28 @@ async function locateChatQuote(block){
       target=find();
     }
   }else{
-    while(!state.messages.some(row=>row.id===ref.id&&row.role===id)&&legacyStore.hasEarlierMessages?.(id)){
-      try{await earlierMessages(id);}catch{return;}
-      if(route.page!=='chat'||route.roleId!==id)return;
+    // The first archive response rebuilds the live nodes as well. Resolve
+    // the target after that replacement, while still in the same chat.
+    const h=archivedChat;
+    if(h?.current()&&!h.rows.length&&h.request){
+      await h.request;
+      if(!current()||!h.current())return;
     }
     const message=liveQuoteSource(id,ref);
     if(message){
       const row=state.messages.find(m=>m.id===message.id&&m.role===id);
       const part=ref.bubbleId?row.bubbleParts.findIndex((_,i)=>(row.bubbleIds?.[i]??'part-'+i)===ref.bubbleId):undefined;
       target=locateLiveBubble(row,part);
+      if(part===undefined&&row.kind==='voiceMessage'&&row.recording)
+        target=view.querySelector('#thread .recorded-voice[data-bubble="'+state.messages.indexOf(row)+'"]')||target;
     }
   }
   if(!target)return;
   target.scrollIntoView({block:'center'});
-  target.classList.add('source-flash');
-  setTimeout(()=>target.classList.remove('source-flash'),1800);
+  const targets=archived&&!ref.bubbleId?
+    view.querySelectorAll('#thread [data-archived-id="'+CSS.escape(ref.id)+'"].bubble'):[target];
+  for(const part of targets)part.classList.add('source-flash');
+  setTimeout(()=>{for(const part of targets)part.classList.remove('source-flash');},1800);
 }
 function archivedQuoteMenu(node){
   if(!archivedChat?.current())return;

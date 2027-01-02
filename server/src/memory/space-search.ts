@@ -1,6 +1,6 @@
 import type {Bucket} from './ob.ts';
 import {type Weights,type LocalIndex,topical,vectors} from './hybrid.ts';
-import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {memoryPrivacyBoundary} from '../policy/privacy.ts';
 
 type Edge={source:string;target:string;weight:number};
 type Hit={id:string;score:number;parts:Record<string,number>;matched:number};

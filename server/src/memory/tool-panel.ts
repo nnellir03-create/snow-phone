@@ -3,7 +3,7 @@ import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import type {MemoryService} from './service.ts';
 import {openMemoryTools} from './role-tools.ts';
-import {sourceAllowed,currentLookup} from './proposals.ts';
+import {sourceAllowed,currentLookup} from './lookup-policy.ts';
 
 export const panelActions=[
   z.strictObject({action:z.literal('toolPanel'),message:z.string().min(1).max(512).optional()}),

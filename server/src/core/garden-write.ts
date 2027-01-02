@@ -1,3 +1,5 @@
+import {tasks,gardenRandom,careAfterTask} from '../business/garden.ts';
+export {careAfterTask} from '../business/garden.ts';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
@@ -13,7 +15,6 @@ const identity={role:z.literal('synthetic-f3-write'),acceptedAt:stamp,
 export const gardenTarget=z.strictObject({...identity,language:z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/),
   persona:z.strictObject({name:z.string().min(1).max(80),personality:z.string().max(1200).optional()})});
 export type GardenTarget=z.infer<typeof gardenTarget>;
-const tasks=['water','sun','dust','prune'] as const;
 const task=z.enum(tasks);
 const log=z.array(z.strictObject({who:z.enum(['user','char']),task,at:stamp})).max(512);
 const schema=z.strictObject({...identity,missedLoss:z.int().min(0).max(3),operations:z.array(z.uuid()).max(256),health:z.int().min(20).max(100),
@@ -21,17 +22,6 @@ const schema=z.strictObject({...identity,missedLoss:z.int().min(0).max(3),operat
   cared:z.partialRecord(task,z.boolean()),history:log,careLog:log,
   note:z.strictObject({at:stamp,task,text:z.string().max(400).optional(),requestedAt:stamp.optional()}).nullable()});
 
-// Independently verify the page's gardenNeed and daily reward calculations.
-function random(key:string){
-  let hash=2166136261;
-  for(const letter of key)hash=Math.imul(hash^letter.charCodeAt(0),16777619);
-  return hash>>>0;
-}
-export function careAfterTask(care:number,task:string,history:readonly {task:string;at:number}[],at:number,day:(time:number)=>string){
-  const today=day(at);
-  const reward=tasks[random(today)%4]!==task&&history.filter(r=>r.task===task&&day(r.at)===today).length===random(today+task)%2;
-  return Math.min(8,care+(reward?2:1));
-}
 export async function prepareGarden(pilot:LocalWrite,binding:string,turn:string,args:Record<string,unknown>,signal:AbortSignal){
   const deny=()=>fail(403,'app_tool_permission_denied');
   const {language,persona,...pin}=gardenTarget.parse(pilot.garden);
@@ -48,7 +38,7 @@ export async function prepareGarden(pilot:LocalWrite,binding:string,turn:string,
   };
   const before=await read(),at=Date.now();
   const start=pin.careEpoch+pin.slot*10800000;
-  const need=tasks[random(pin.started+'/'+pin.slot)%3]!;
+  const need=tasks[gardenRandom(pin.started+'/'+pin.slot)%3]!;
   const day=(time:number)=>new Date(time+pin.utcOffsetMinutes*60000).toISOString().slice(0,10);
   const today=day(at);
   const timely=(now:number)=>now>=start&&now<start+10800000&&day(now)===today;

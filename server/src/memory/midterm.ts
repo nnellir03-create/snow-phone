@@ -2,7 +2,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
 import {fail,type Message} from '../contracts.ts';
-import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {memoryPrivacyBoundary} from '../policy/privacy.ts';
 import type {MemoryWriter} from './jobs.ts';
 import {corrected,dialogueScope,rankMidterm,recalledPhrase} from './midterm-match.ts';
 import {detachedReply,validOriginals} from './source-window.ts';

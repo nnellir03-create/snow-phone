@@ -97,7 +97,7 @@ export class AgentGate {
 export class AgentBudget {
   static forChat(base:AgentGate['limits'],controller:AbortController,options:{
     mcp:boolean;explicitModelLimit:boolean;task:boolean;generation?:{nestedCalls?:0|1};
-    singleAction:boolean;allowNested:boolean;waitForReply:boolean;singlePass?:boolean;memoryDialogue?:boolean;adaptive?:boolean;
+    singleAction:boolean;allowNested:boolean;waitForReply:boolean;singlePass?:boolean;memoryDialogue?:boolean;adaptive?:boolean;historySearch?:boolean;
   }){
     const {mcp,explicitModelLimit,task,generation,singleAction,allowNested,waitForReply,singlePass=false}=options;
     const limits={...base};
@@ -113,7 +113,9 @@ export class AgentBudget {
     }
     if(singlePass)limits.modelCalls=options.adaptive?Math.min(2,base.modelCalls):options.memoryDialogue?Math.min(3,limits.modelCalls):1;
     const nested=allowNested?1:0;
-    return new AgentBudget(limits,controller,mcp,generation?generation.nestedCalls:nested,waitForReply,singlePass);
+    const budget=new AgentBudget(limits,controller,mcp,generation?generation.nestedCalls:nested,waitForReply,singlePass);
+    budget.historyContinuation=!!(singlePass&&options.historySearch&&base.modelCalls>=2&&limits.modelCalls===1);
+    return budget;
   }
   static forWake(base:AgentGate['limits'],controller:AbortController){
     return new AgentBudget({...base,modelCalls:1,toolCalls:Math.min(base.toolCalls,2)},controller);
@@ -128,9 +130,10 @@ export class AgentBudget {
   private nested=0;
   private bytes=0;
   private tokens=0;
+  private historyContinuation=false;
   private reserved=0;
   private usage:Usage={};
-  constructor(private readonly limits:AgentGate['limits'],private readonly controller:AbortController,
+  constructor(private limits:AgentGate['limits'],private readonly controller:AbortController,
     private readonly complex=false,private readonly nestedLimit:0|1=0,private readonly waitForReply=false,private readonly singlePass=false){}
   step(){
     this.controller.signal.throwIfAborted();
@@ -222,6 +225,11 @@ export class AgentBudget {
       this.reject('agent_summary_budget');
   }
   batch(calls:readonly ToolCall[],generating=false){
+    // Only a selected history lookup needs a second language request.
+    if(this.historyContinuation&&calls.length===1&&calls[0].name==='search_chat_history'){
+      this.limits={...this.limits,modelCalls:2};
+      this.historyContinuation=false;
+    }
     if(generating&&this.limits.modelCalls<3&&calls.some(c=>
       (c.name==='tend_shared_plant'&&c.arguments.generateNote===true&&!c.arguments.message)||
       c.arguments.action==='refresh'&&!c.arguments.post||c.arguments.imageDescription!==undefined))

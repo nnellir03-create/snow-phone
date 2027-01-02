@@ -3,8 +3,8 @@ import {fail} from '../contracts.ts';
 import {automaticWeights,spaceId,spaceLinks,spacePolicy} from './spaces.ts';
 import {topical,type LocalIndex} from './hybrid.ts';
 import {embeddingTimeoutMs} from './cloud.ts';
-import {declinesLookup,memoryPrivacyBoundary,scopedObject} from '../core/tool-selection.ts';
-import {catalog,materialRows,materials,tagged} from './catalog.ts';
+import {declinesMemory,memoryPrivacyBoundary,scopedObject} from '../policy/privacy.ts';
+import {catalog,materialRows,materials,tagged} from './materials.ts';
 import {detailsFor,retired,staleReceipts} from './facts.ts';
 import {fallbackTopicKeys,recalledPhrase} from './midterm-match.ts';
 import {parse} from './lexicon.ts';
@@ -188,7 +188,7 @@ export async function automaticSearch(service:MemoryService,role:string,text:str
   };
   if(!w.account||!permission.read||!value.retrieve||!('automaticRecall' in value&&value.automaticRecall))return empty('disabled');
   const object=scopedObject(text);
-  if((!object&&memoryPrivacyBoundary(text))||declinesLookup({current:{text},history:[]},['memory']))return empty('privacy');
+  if((!object&&memoryPrivacyBoundary(text))||declinesMemory({current:{text},history:[]}))return empty('privacy');
   const limits=topicLimits(text);
   if(limits.limited)text=limits.focus.trim();
   // Strip only the conversational frame for literal matching. Keep the

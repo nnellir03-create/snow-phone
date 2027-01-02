@@ -4,11 +4,25 @@ import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
 import type {LocalAccess} from '../security.ts';
 import {fail,parse} from '../contracts.ts';
-import type {AmberModel,AmberSnapshot} from '../core/amber-model.ts';
 import {validId} from './conversation-import.ts';
 import type {ProfileRepository} from './profile-repository.ts';
 import {defaultConfig,defaultRules,defaultTones,configSchema,gameActionSchema,play,resolveDrink,
   publicGame,sober,stage,type AmberConfig,type AmberGame} from './amber-engine.ts';
+
+export interface AmberSnapshot {
+  context:unknown;
+  canInvite:boolean;
+  history?:{role:'user'|'assistant';text:string}[];
+  event?:'drink'|'game'|'invite'|'say';
+  current():boolean;
+  invite():unknown;
+  settle(choice:'drink'|'decline'|'accept'|'react',bubbles?:string[]):unknown;
+}
+
+export interface AmberModel {
+  gameSnapshot?(role:string,sessionId:string,eventId:string,turnId:string,text:string):AmberSnapshot|undefined;
+  snapshot(role:string,turnId:string,source:'private'|'proactive',eventId?:string,turnSource?:string,text?:string):AmberSnapshot|undefined;
+}
 
 const roleId=z.string().refine(validId);
 const action=z.union([

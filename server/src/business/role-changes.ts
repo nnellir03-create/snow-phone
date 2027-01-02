@@ -1,9 +1,9 @@
 import {createHash} from 'node:crypto';
-import type {AppChange} from '../core/agent-runtime.ts';
+export type AppChange=keyof typeof scopes;
 
 type Delta={entity:string;prior:string|null;after:string|null};
 type Cursor={turn?:string;start:number;ready:boolean;pending:Map<AppChange,number>};
-const scopes:Record<AppChange,string>={
+const scopes={
   calendar:'calendar.read',garden:'garden.read',activity:'character.schedule.read',diary:'character.schedule.read',
   reading:'book.annotate',moments:'moments.publish',notes:'notes.read',music:'music.control',
   shopping:'shopping.order',takeout:'takeout.order'

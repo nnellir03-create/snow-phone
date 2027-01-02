@@ -60,7 +60,7 @@ export class AgentTurn{
     this.steps.push({tool:diagnosticTool(call.name),state:'not_sent',
       write:this.plugins?.readOnly?.(call.name)!==true&&!canPrepare(call)&&
         !(call.name==='use_x_forum'&&isForumRead(call.arguments.action))&&
-        !['search_shared_music','finish_private_reply'].includes(call.name)});
+        !['search_shared_music','search_chat_history','finish_private_reply'].includes(call.name)});
     this.emit(i,'requested');
     return i;
   }

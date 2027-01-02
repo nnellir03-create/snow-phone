@@ -4,7 +4,7 @@ import {hosts,habitChange,readControl,saveControl,type CheckinSources} from './w
 import type {DatabaseSync,StatementSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {fail} from '../contracts.ts';
-import {validSchedule} from '../core/daily-input.ts';
+import {validSchedule} from './daily-input.ts';
 import type {ConversationRepository} from './conversation-repository.ts';
 import {record} from './conversation-import.ts';
 import {lifeDomains,type LifeDomain,type LifeEntry,type LifeImport} from './life-import.ts';

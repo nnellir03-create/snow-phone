@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {calendar} from '../core/daily-input.ts';
+import {calendar} from './daily-input.ts';
 import {record} from './conversation-import.ts';
 import {fail} from '../contracts.ts';
 

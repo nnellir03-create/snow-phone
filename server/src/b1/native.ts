@@ -1,9 +1,10 @@
+import type {WireTool} from '../tools/contracts.ts';
 import {EndpointPolicy, abortable, authorizedBodies} from '../upstream.ts';
 import {fail} from '../contracts.ts';
 import type {Message, Usage} from '../contracts.ts';
 
-export const protocols=['openai-compatible','gemini-native','anthropic-native'] as const;
-export type Protocol=typeof protocols[number];
+import type {Protocol} from '../model-contracts.ts';
+export {protocols,type Protocol} from '../model-contracts.ts';
 type Native=Exclude<Protocol,'openai-compatible'>;
 
 export function nativeBase(value:string, protocol:Native){
@@ -40,7 +41,7 @@ export type NativeFeatures={
   includeStreamUsage?:boolean;
   history?:Continuation[];
   responseSchema?:JsonObject;
-  tools?:{name:string;description:string;inputSchema:JsonObject}[];
+  tools?:WireTool[];
   images?:{messageIndex:number;mimeType:'image/png'|'image/jpeg'|'image/webp'|'image/gif';base64:string}[];
   continuation?:Continuation;
   thinking?:{geminiLevel?:'minimal'|'low'|'medium'|'high';budget?:number};

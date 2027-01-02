@@ -1,3 +1,4 @@
+import {estimateText as estimate} from './model-contracts.ts';
 import {Buffer} from 'node:buffer';
 import {z} from 'zod';
 import {fail, userBubbles, section, ServiceError, textInput} from './contracts.ts';
@@ -184,8 +185,7 @@ export class LanguageScenes {
   }
 }
 
-const estimate = (content: string) => Buffer.byteLength(content, 'utf8') + 12;
-export const estimateText = estimate;
+export {estimateText} from './model-contracts.ts';
 
 export type Selection={worldbook?:string;memory?:string;otherMemoryIncluded?:boolean;history?:string;requestedTurns?:number;includedTurns?:number;availableTurns?:number;historyReason?:string};
 type MemoryContext={dialogueSources?:Map<Message,Message>;currentCount?:number;localMemoryRefs?:LocalMemoryRef[];inputLimit?:number;selection?:Selection;tokens:TokenSections;messages:Message[];dialogueStart?:number;framingEstimate?:number};

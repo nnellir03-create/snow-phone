@@ -5,13 +5,11 @@ import {registerConversationRoutes} from './conversation-routes.ts';
 import {chatZone} from './chat-spark.ts';
 import {registerLifeRoutes} from './life-routes.ts';
 import {registerSocialRoutes} from './social-routes.ts';
-import type {BrowserToolBridge} from '../core/browser-tool-bridge.ts';
-import type {AppToolPolicy} from '../core/app-tool-policy.ts';
 import {registerAppsRoutes} from './apps-routes.ts';
 import {registerLibraryRoutes} from './library-routes.ts';
 import {fail,parse,turnId} from '../contracts.ts';
 import {randomInt,randomUUID} from 'node:crypto';
-import {appToolReference,declinesTrail,trailInvitation} from '../core/app-tool-policy.ts';
+import {appToolReference,declinesTrail,trailInvitation,type SocialTools,type TrailPolicy} from './tool-contracts.ts';
 import {ProfileRepository} from './profile-repository.ts';
 import {id,revision,payload} from './route-fields.ts';
 import {ProfileService,type ImportScope} from './profile-service.ts';
@@ -20,7 +18,7 @@ const write=z.strictObject({expectedRevision:revision,operationId:z.uuid(),
   profile:payload});
 const roleWrite=write.extend({id});
 
-export function registerBusinessProfiles(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,policy:AppToolPolicy,bridge:BrowserToolBridge){
+export function registerBusinessProfiles(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,policy:TrailPolicy,bridge:SocialTools){
   const prefix='/api/v1/business';
   const service=new ProfileService(repo);
   app.get(prefix+'/chat-sparks',req=>{
@@ -137,7 +135,7 @@ export function playTrail(prior:Match,action:'accept'|'leave'|'move',lane?:numbe
   return game;
 }
 
-export function registerStarTrail(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,policy:AppToolPolicy){
+export function registerStarTrail(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,policy:TrailPolicy){
   app.post('/api/v1/b2/app-tools/star-trail',{bodyLimit:2048},req=>{
     const owner=access.authorizedSession(req);
     const input=parse(trailRequest,req.body);
