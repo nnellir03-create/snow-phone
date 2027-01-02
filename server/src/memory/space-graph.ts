@@ -1,12 +1,14 @@
+import {folderPath} from './folder-path.ts';
+export {folderPath} from './folder-path.ts';
 import {fail} from '../contracts.ts';
 import {currentMemories} from './automatic.ts';
 import {z} from 'zod';
-import {materialRows,saveMaterial,setLabel,storeSharedExtraction,type Material} from './catalog.ts';
+import {materialRows,saveMaterial,setLabel,storeSharedExtraction,type Material} from './materials.ts';
 import type {Prior,Proposed} from './facts.ts';
 import type {MemoryWriter} from './jobs.ts';
 import {hash} from './ob.ts';
 import {rankSpace,spaceDefaults,spaceSemantic,spaceThreshold,type SemanticHit} from './space-search.ts';
-import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {memoryPrivacyBoundary} from '../policy/privacy.ts';
 import type {BoundEdge,Extras} from './analysis.ts';
 import {spaceId,spaceOwner,spaceLinks} from './spaces.ts';
 
@@ -305,11 +307,6 @@ export function graphContext(w:MemoryWriter,role:string,space:string,messages:Ev
   return {related,refs,verify,semantic,lookup,maintain,folders};
 }
 
-export function folderPath(raw:string){
-  const parts=raw.split(/[\\/]/).map(s=>s.trim()).filter(Boolean);
-  if(!parts.length||parts.length>8||parts.some(p=>p==='.'||p==='..'||/[\x00-\x1f]/.test(p)))return invalid();
-  return parts.join('/');
-}
 const folders:Record<string,string>={fact:'事实',preference:'偏好',event:'事件',relationship:'关系',
   character_self:'角色经历',ongoing:'进行中',fiction:'虚构',inference:'推测'};
 export function defaultFolder(domain:string){return folders[domain]??'其他'}

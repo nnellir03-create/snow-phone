@@ -1,6 +1,7 @@
+import {DirectFailure} from '../direct-failure.ts';
+export {DirectFailure} from '../direct-failure.ts';
 import {z} from 'zod';
-import type {ModelTrace} from './round-trace.ts';
-import type {BillTask,BillRound} from '../core/token-bill.ts';
+import type {ModelTrace,ModelRound} from './round-trace.ts';
 import {ServiceError} from '../contracts.ts';
 import {parseOpenAIStream,usage} from './openai-stream.ts';
 import type {Message,Usage} from '../contracts.ts';
@@ -42,11 +43,6 @@ const failureCodes: Record<number, string> = {
 };
 const modelMissing = new Set(['model_not_found','model_does_not_exist','model_not_exist']);
 const endpointMissing = new Set(['route_not_found','endpoint_not_found','path_not_found']);
-
-export class DirectFailure extends Error {
-  constructor(readonly code: string, readonly status = 502, readonly upstreamMessage?: string,
-    readonly upstream?: {upstreamStatus:number;upstreamCode?:string;upstreamParam?:string}) { super(code); }
-}
 
 async function payload(response: Response, signal: AbortSignal, limit = 256 * 1024): Promise<unknown> {
   const bytes = await readBody(response, limit, signal);
@@ -152,11 +148,23 @@ async function readResponses(response:Response,signal:AbortSignal,stream:boolean
   return terminal;
 }
 
+interface MeterRound {
+  tool:boolean;
+  wrap(send:Transport):Transport;
+  observe(raw:unknown):void;
+  finish(success:boolean,uncertain?:boolean):void;
+}
+interface ModelMeter {
+  // Meter the exact provider payload after protocol-specific serialization.
+  round(messages:Message[],features:Omit<NativeFeatures,'tools'>&{tools:ReturnType<typeof serializeModel>['tools']}):MeterRound;
+  trace(rounds:readonly ModelRound[]):void;
+}
+
 type ModelRequest={
   onTextLimit?:(text:string,tools:boolean,usage:unknown)=>boolean;
   onTarget?:(url:URL)=>void;
   textOnly?:(bytes:number,output:number)=>Message[]|undefined;
-  meter?:BillTask;
+  meter?:ModelMeter;
   trace?:ModelTrace;
   url: URL; model: string; key: string; stream: boolean; signal: AbortSignal; transport?: Transport;
   onHeaders: (status: number) => void|Promise<void>; onProgress: (delta: string) => void|Promise<void>;
@@ -224,7 +232,7 @@ export async function callModel(options:ModelRequest){
 }
 
 async function performModel({onTarget,onTextLimit,agentBudget,strictSingle,noTools,onBlockedTool,key,stream,signal,transport,onHeaders,onProgress,
-  parameters,onUsage,protocol='openai-compatible',nativeFeatures,onToolTurn,onDispatch}:ModelRequest,wire:ReturnType<typeof serializeModel>,round?:BillRound,timing?:ReturnType<ModelTrace['prepare']>){
+  parameters,onUsage,protocol='openai-compatible',nativeFeatures,onToolTurn,onDispatch}:ModelRequest,wire:ReturnType<typeof serializeModel>,round?:MeterRound,timing?:ReturnType<ModelTrace['prepare']>){
   // This request's explicitly confirmed URL is the only target. Transport validates and pins public DNS.
   const upstream=transport??httpsTransport(new EndpointPolicy());
   const send=round?.wrap(upstream)??upstream;

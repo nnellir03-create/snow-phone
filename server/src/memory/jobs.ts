@@ -8,8 +8,8 @@ import {callModel,target} from '../b1/client.ts';
 import type {ConfigRepository} from '../b2/repository.ts';
 import {EndpointPolicy,httpsTransport,type Transport} from '../upstream.ts';
 import {memoryPromptsV1} from '../prompts.ts';
-import {automaticMemoryBoundary,notePrivacyBoundary,memoryPrivacyBoundary,scopedObject} from '../core/tool-selection.ts';
-import {safeSenseText} from '../core/sense-text.ts';
+import {automaticMemoryBoundary,notePrivacyBoundary,memoryPrivacyBoundary,scopedObject} from '../policy/privacy.ts';
+import {safeSenseText} from '../policy/sense-text.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {CharacterMemoryManager,contentFingerprint as fingerprintOf,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
 import {appendProfile,applySpace,members,sharedSpace,spaceClock,spaceId,spaceProfile,spacePolicy} from './spaces.ts';
@@ -17,11 +17,12 @@ import {ownerDigest} from './account-recall.ts';
 import {analysis,decision,domains,unpack,type Extras,type Batch} from './analysis.ts';
 import {spaceWeightsSchema,weightsSchema} from './hybrid.ts';
 import {evidenceSchema} from './schema.ts';
-import {locked,materials,materialRows,receiptScope,saveMaterial,storeSharedExtraction} from './catalog.ts';
-import {folderPath,bindEdges,bindGraph,categoryBatch,categoryResult,checkAliases,graphContext,writeGraph,type CategoryInput,type GraphItem} from './space-graph.ts';
+import {locked,materials,materialRows,receiptScope,saveMaterial,storeSharedExtraction} from './materials.ts';
+import {folderPath} from './folder-path.ts';
+import {bindEdges,bindGraph,categoryBatch,categoryResult,checkAliases,graphContext,writeGraph,type CategoryInput,type GraphItem} from './space-graph.ts';
 import {detachedReply,protectedAutomaticSource,sourceWindow} from './source-window.ts';
 import {bindProposal,detailsSchema,evidenceGuard,factRows,knownFacts,persistProposal,proposedLink,retired,reviewCorrections,saveVersion,staleReceipts,type Prior,type Proposed} from './facts.ts';
-import {currentLookup} from './proposals.ts';
+import {currentLookup} from './lookup-policy.ts';
 import {Stages,stageOptions,stageOutput,type StageInput,type StageScope} from './stages.ts';
 
 export const settings=z.strictObject({read:z.boolean(),organize:z.boolean(),interval:z.int().min(1).max(40),

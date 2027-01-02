@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import {setTimeout as pause} from 'node:timers/promises';
 import {abortable} from '../upstream.ts';
-import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {memoryPrivacyBoundary} from '../policy/privacy.ts';
 import type {Encoder} from './encoder.ts';
 import {hash,type Bucket} from './ob.ts';
 import {hasActionQuestion,hasTopic} from './midterm-match.ts';

@@ -5,7 +5,7 @@ import type {LocalAccess} from '../security.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import type {SenseAccess} from './sense.ts';
 import {repeatedNote} from '../business/note-window.ts';
-import {boardPrivacyBoundary} from './tool-selection.ts';
+import {boardPrivacyBoundary} from '../policy/privacy.ts';
 import {dueNotes} from './independent-notes.ts';
 import {idleSlot} from './account-jobs.ts';
 import {wakeService} from './wake-service.ts';

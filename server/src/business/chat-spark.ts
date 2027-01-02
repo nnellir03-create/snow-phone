@@ -1,6 +1,6 @@
 import type {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
-import {calendarClock} from '../core/notification-events.ts';
+import {calendarClock} from './calendar-clock.ts';
 import {chatId} from './chat-timeline.ts';
 
 export const chatZone=z.string().min(1).max(80).refine(zone=>{

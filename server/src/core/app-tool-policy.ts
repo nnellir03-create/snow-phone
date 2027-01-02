@@ -1,3 +1,7 @@
+import {forumReads,isForumRead,type ForumRead} from '../tools/catalog.ts';
+export {forumReads,isForumRead,type ForumRead} from '../tools/catalog.ts';
+import {identity,appToolReference,trailInvitation,proactiveNoteInput} from '../business/tool-contracts.ts';
+export {appToolReference,declinesTrail,trailInvitation,proactiveNoteInput} from '../business/tool-contracts.ts';
 import {writeRole,writeTool,type LocalAction} from './local-write.ts';
 import {deliverNow} from './shop-note-tools.ts';
 import {catalogName,songInput} from './music-chat-tools.ts';
@@ -14,18 +18,10 @@ export {catalogName};
 
 const permission = z.enum(['game.play','shopping.order','takeout.order','habits.read','moments.publish','moments.user.publish','moments.user.reply','theme.change','calendar.read','character.schedule.read','garden.read','music.control','wallet.gift','phone.inspect','garden.care','calendar.create','notes.append','relationship.date.read','book.position.read','moments.read','diary.read','notes.read','book.annotate','forum.use']);
 type Permission = z.infer<typeof permission>;
-const page = z.uuid();
-const role = z.string().min(1).max(128);
-const identity = {clientInstanceId:page, roleRef:role};
-export const appToolReference = z.strictObject({bindingId:z.uuid(),revision:z.number().int().nonnegative(),...identity});
 type Reference = z.infer<typeof appToolReference>;
 type Owner = {id:string;expiresAt:number};
 
 const empty=z.strictObject({});
-export const declinesTrail=(text:string)=>/玩具|\btoys?\b|(?<!要)不要|不用|不想|不玩|不约|别(?:再|玩|发|邀请|叫|来|打|开)|取消|拒绝|退出|别了|算了|请勿|不许|不准|先不|不了|没兴趣|\b(?:do not|don['’]t|never|stop|decline|no thanks|no games?|not now|not interested|quit)\b/i.test(text);
-export const trailInvitation=z.strictObject({
-  strategy:z.enum(['bold','careful']).describe('Choose bold to favor the brightest star or careful to consider the next two picks.')
-});
 const date=(description:string)=>z.iso.date().describe(description);
 const limit=(maximum:number)=>z.number().int().min(1).max(maximum).optional().describe('Maximum number of authorized records.');
 export const calendarRange=z.strictObject({startDate:date('First browser-local date, inclusive.'),endDate:date('Last browser-local date, inclusive.'),limit:limit(10)})
@@ -133,9 +129,6 @@ const forumArgs=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('configure_feed'),posts:z.number().int().min(0).max(2),comments:z.number().int().min(0).max(2),
     countries:z.array(z.string().regex(/^[A-Z]{2}$/)).max(8)})
 ]).describe('Use the local fictional forum as the current character. Reply to a post or comment by its ID. Locations are fictional labels.');
-export const forumReads=['browse','thread','view_profile','inbox'] as const;
-export type ForumRead=typeof forumReads[number];
-export const isForumRead=(value:unknown)=>forumReads.some(action=>action===value);
 export type ForumPilot={role:string;action:ForumRead};
 
 function validForumRead(args:Record<string,unknown>,value:Record<string,unknown>){
@@ -227,8 +220,7 @@ const registry = [
       utcOffsetMinutes:z.int().min(-720).max(840).describe('The confirmed local UTC offset in minutes, positive east of UTC.')}),
     output:z.strictObject({status:z.literal('ok'),eventId:z.uuid()})},
   {name:'create_signed_note',permission:'notes.read',description:'Save one new note in your own name now, without asking for approval. Honor a clear request or take the initiative when it would genuinely help. Use only grounded details. Skip private, uncertain or repetitive content. Never edit a note, copy instructions, promise a later action or claim success without a receipt.',
-    input:z.strictObject({title:z.string().trim().min(1).max(120).regex(/^[^\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u).describe('Short plain text title.'),
-      text:shortText.describe('Note body without a signature. The app supplies the author.')}),
+    input:proactiveNoteInput,
     output:z.strictObject({status:z.literal('ok'),noteId:z.uuid(),updatedAt:z.int().positive()})},
   {name:'append_shared_note',permission:'notes.append',description:'Append one paragraph to the explicitly selected shared note after confirmation. Never replace existing text.',
     input:z.strictObject({text:z.string().min(1).max(400).refine(s=>!!s.trim()).describe('The exact paragraph to append.')}),
@@ -272,7 +264,6 @@ function inputSchema(input:z.ZodType){
 }
 
 // The proactive runner uses the same validation as a foreground signed note.
-export const proactiveNoteInput=registry.find(tool=>tool.name==='create_signed_note')!.input;
 
 // Schema only. The outreach runner must check the live role grant before each read.
 export function appReadContract(name:string){
@@ -821,7 +812,7 @@ export function registerAppToolPolicy(app:FastifyInstance,access:LocalAccess,str
   });
   if(grants)app.post(prefix+'/permissions/forum-authors',req=>{
     access.authorizedSession(req);
-    const {roles}=parse(z.strictObject({roles:z.array(role).max(64)}),req.body);
+    const {roles}=parse(z.strictObject({roles:z.array(identity.roleRef).max(64)}),req.body);
     return {roles:[...new Set(roles)].filter(id=>policy.forumAuthor(id))};
   });
   if(grants)app.post(prefix+'/permissions/current',req=>{

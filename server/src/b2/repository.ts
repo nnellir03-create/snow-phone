@@ -1,15 +1,15 @@
-import {DeviceKeys} from '../core/device-keys.ts';
-import {VoiceRepository} from '../core/voice-repository.ts';
-import {ImageRepository} from '../core/image-repository.ts';
-import {LocationService} from '../core/location.ts';
+import {TokenBill} from './token-bill.ts';
+import {DeviceKeys} from './device-keys.ts';
+import {VoiceRepository} from './voice-repository.ts';
+import {ImageRepository} from './image-repository.ts';
+import {LocationService} from './location-service.ts';
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {openDatabase} from '../timed-sqlite.ts';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
 
-import {protocols} from '../b1/native.ts';
-import type {Protocol} from '../b1/native.ts';
+import {protocols,type Protocol} from '../model-contracts.ts';
 
 export const protocolSchema=z.enum(protocols);
 export const parametersSchema=z.strictObject({
@@ -65,7 +65,6 @@ const migrateV2=[
 const shape=(row:ConfigRow)=>({id:row.id,label:row.label,base:row.base_url,protocol:row.protocol,model:row.model_id,
   parameters:parametersSchema.parse(JSON.parse(row.parameters_json)),createdAt:row.created_at,updatedAt:row.updated_at,hasKey:true});
 
-import {TokenBill} from '../core/token-bill.ts';
 export const memoryRoutes=z.strictObject({organize:z.uuid().nullable(),summary:z.uuid().nullable()});
 export type MemoryScene='memory-organize'|'memory-summary';
 

@@ -97,7 +97,7 @@ export class AgentGate {
 export class AgentBudget {
   static forChat(base:AgentGate['limits'],controller:AbortController,options:{
     mcp:boolean;explicitModelLimit:boolean;task:boolean;generation?:{nestedCalls?:0|1};
-    singleAction:boolean;allowNested:boolean;waitForReply:boolean;singlePass?:boolean;memoryDialogue?:boolean;adaptive?:boolean;
+    singleAction:boolean;allowNested:boolean;waitForReply:boolean;singlePass?:boolean;memoryDialogue?:boolean;adaptive?:boolean;historySearch?:boolean;
   }){
     const {mcp,explicitModelLimit,task,generation,singleAction,allowNested,waitForReply,singlePass=false}=options;
     const limits={...base};
@@ -111,7 +111,8 @@ export class AgentBudget {
       limits.modelCalls=Math.min(2,base.modelCalls);
       limits.toolCalls=1;
     }
-    if(singlePass)limits.modelCalls=options.adaptive?Math.min(2,base.modelCalls):options.memoryDialogue?Math.min(3,limits.modelCalls):1;
+    if(singlePass)limits.modelCalls=options.adaptive?Math.min(2,base.modelCalls):options.memoryDialogue?Math.min(3,limits.modelCalls):
+      options.historySearch?Math.min(2,base.modelCalls):1;
     const nested=allowNested?1:0;
     return new AgentBudget(limits,controller,mcp,generation?generation.nestedCalls:nested,waitForReply,singlePass);
   }

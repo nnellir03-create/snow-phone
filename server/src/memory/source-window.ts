@@ -1,4 +1,4 @@
-import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {memoryPrivacyBoundary} from '../policy/privacy.ts';
 import {spaceId} from './spaces.ts';
 import type {MemoryWriter} from './jobs.ts';
 

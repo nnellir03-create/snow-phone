@@ -2,8 +2,8 @@ import type {DatabaseSync} from 'node:sqlite';
 import {decodeRecord} from './library-import.ts';
 import {fail} from '../contracts.ts';
 import type {PageChange} from './page-routes.ts';
-import {calendar} from '../core/daily-input.ts';
-import {careAfterTask} from '../core/garden-write.ts';
+import {calendar} from './daily-input.ts';
+import {careAfterTask} from './garden.ts';
 import {isDeepStrictEqual} from 'node:util';
 
 type Fields=Record<string,unknown>;

@@ -1,13 +1,13 @@
 import {randomUUID} from 'node:crypto';
 import {fail} from '../contracts.ts';
-import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {memoryPrivacyBoundary} from '../policy/privacy.ts';
 import {domains} from './analysis.ts';
 import {currentMemories} from './automatic.ts';
 import {applyCatalog,catalog,editStamps,materials,materialRows,type Material} from './catalog.ts';
 import {invalidateReviews} from './exchange.ts';
 import type {MemoryWriter,spaceSettings} from './jobs.ts';
 import type {z} from 'zod';
-import {currentLookup} from './proposals.ts';
+import {currentLookup} from './lookup-policy.ts';
 import {hash} from './ob.ts';
 import {applySpace,spaceId,spaceLinks} from './spaces.ts';
 

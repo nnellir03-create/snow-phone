@@ -1,10 +1,8 @@
+import {signalNames,eventNames,type External,type Signal,type WakeInput} from '../business/wake-contracts.ts';
+export type {WakeInput} from '../business/wake-contracts.ts';
 import {z} from 'zod';
 
 const minute=60_000, hour=60*minute, late=2*minute;
-const signalNames=['schedule','memory','interaction','activity','mood'] as const;
-const eventNames=['calendar','sense','reminder'] as const;
-type Signal=typeof signalNames[number];
-type External=typeof eventNames[number];
 type Mode='normal'|'low'|'silent'|'custom';
 type Override<T>={value:T;expiresAt:number;reason:string};
 type Appointment={id:string;at:number;note:string};
@@ -59,12 +57,6 @@ export type WakeState={
   seen:{key:string;at:number}[];
   claimed:string[];
 };
-export type WakeInput={
-  active:boolean;since:number;signals:Partial<Record<Signal,number>>;
-  allowedAt?:(at:number)=>boolean;combine?:boolean;deferRun?:boolean;preciseOnly?:boolean;
-  events:{id:string;at:number;kind:External;origin?:'calendar'}[];random?:()=>number;
-};
-
 export function newWake(now:number):WakeState{
   return {custom:{...defaults},factors:{},sources:{},pending:[],missed:[],history:[],
     sequence:0,lastTick:now,slow:0,fast:0,seen:[],claimed:[],blocked:[]};

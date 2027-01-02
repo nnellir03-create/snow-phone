@@ -1,3 +1,5 @@
+import type {AppChange} from '../business/role-changes.ts';
+export type {AppChange} from '../business/role-changes.ts';
 import {z} from 'zod';
 import type {ContactReply,ProfileRepository} from '../business/profile-repository.ts';
 import type {ConversationRepository} from '../business/conversation-repository.ts';
@@ -16,8 +18,7 @@ const changeTools={
   calendar:'get_upcoming_events',garden:'get_garden_status',reading:'leave_reading_bubble',
   activity:'get_character_schedule',diary:'read_character_diary',moments:'read_visible_moments',
   shopping:'read_shopping_orders',takeout:'read_takeout_orders',notes:'search_signed_notes',music:'manage_shared_music'
-};
-export type AppChange=keyof typeof changeTools;
+} satisfies Record<AppChange,string>;
 export const invitationMinute=17*60;
 
 // One repository per open account generation. All tabs use that host's gate.

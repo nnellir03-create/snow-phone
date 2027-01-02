@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {createB2} from '../dist/b2/app.js';
 import {ConfigRepository} from '../dist/b2/repository.js';
 import {registerPrivateChat} from '../dist/core/private-chat.js';
+import {textInput} from '../dist/contracts.js';
 import {mock} from './sdk-provider.mjs';
 
 const name='finish_private_reply';
@@ -174,6 +175,71 @@ test('Only a validated reply can suggest a review category, with no model-author
   assert.deepEqual(suggested,['preference']);
 });
 
+for(const legacy of [false,true])for(const single of [false,true]){
+  test('one source per final bubble with duplicate indices • single='+single+' legacy='+legacy,async t=>{
+    const media=single?{kind:'voice'}:{kind:'image',description:'Two birds on a branch at sunset.'};
+    const {end,packets}=await turn(t,'openai-compatible',{reply:['One','Two'],media,quotes:[
+      {index:1,refs:['m1']},{index:0,refs:['m2','m4','m1']},{index:0,refs:['m1']}
+    ]},{legacy,chat:privateThread(),app:{media:'voice,image',...(single&&{singleBubble:'enabled'})}});
+    assert.equal(packets.length,1);
+    assert.equal(end.code,undefined);
+    assert.deepEqual(end.reply.bubbles,single?['One\n\nTwo']:['One','Two']);
+    assert.deepEqual(end.reply.media,{...media,bubbleIndex:0});
+    assert.deepEqual(end.reply.chatActions.quotes,[
+      {index:0,refs:[{id:'new-user',preview:'新问题'}]},
+      ...single?[]:[{index:1,refs:[{id:'msg',preview:'晚上见'}]}]
+    ]);
+  });
+}
+test('one source per final bubble even with repeated IDs and a filtered first entry',async t=>{
+  const {end,packets}=await turn(t,'openai-compatible',{reply:['OK'],quotes:[
+    {index:0,refs:['m2']},{index:0,refs:['m1','m1','m4']}
+  ]},{chat:privateThread(),app:{singleBubble:'enabled'}});
+  assert.equal(packets.length,1);
+  assert.equal(end.code,undefined);
+  assert.deepEqual(end.reply.bubbles,['OK']);
+  assert.deepEqual(end.reply.chatActions.quotes,[{index:0,refs:[{id:'msg',preview:'晚上见'}]}]);
+});
+test('a later source moves to the merged bubble and can recur across separate replies',async t=>{
+  for(const single of [true,false]){
+    const {end,packets}=await turn(t,'openai-compatible',{reply:['One','Two'],quotes:[
+      {index:0,refs:[single?'m2':'m4']},{index:1,refs:['m4','m4']}
+    ]},{chat:privateThread(),app:single?{singleBubble:'enabled'}:{}});
+    assert.equal(packets.length,1);
+    assert.deepEqual(end.reply.bubbles,single?['One\n\nTwo']:['One','Two']);
+    assert.deepEqual(end.reply.chatActions.quotes,end.reply.bubbles.map((_,index)=>({
+      index,refs:[{id:'new-user',preview:'新问题'}]
+    })));
+  }
+});
+for(const legacy of [false,true])test('mixed unknown quote IDs keep authorized choices without retry • '+legacy,async t=>{
+  const {end,packets}=await turn(t,'openai-compatible',{reply:['One','Two'],media:{kind:'voice'},quotes:[
+    {index:0,refs:['m99','m4']},{index:1,refs:['m1','h99']},{index:0,refs:['m98']}
+  ]},{legacy,chat:privateThread(),app:{media:'voice'}});
+  assert.equal(packets.length,1);
+  assert.equal(end.code,undefined);
+  assert.deepEqual(end.reply.bubbles,['One','Two']);
+  assert.deepEqual(end.reply.media,{kind:'voice',bubbleIndex:0});
+  assert.deepEqual(end.reply.chatActions.quotes,[
+    {index:0,refs:[{id:'new-user',preview:'新问题'}]},{index:1,refs:[{id:'msg',preview:'晚上见'}]}
+  ]);
+});
+test('a correction skips unknown quote IDs without changing its withdrawal target',async t=>{
+  const {end,packets}=await turn(t,'openai-compatible',{reply:['Correction'],withdraw:['m2'],
+    quotes:[{index:0,refs:['m99','m4']}]},{chat:privateThread(),app:{}});
+  assert.equal(packets.length,1);
+  assert.deepEqual(end.reply.chatActions.withdraw,[{id:'new-b',revision:3}]);
+  assert.deepEqual(end.reply.chatActions.quotes,[{index:0,refs:[{id:'new-user',preview:'新问题'}]}]);
+});
+test('quote preferences stay with the character and do not trigger automatic quotes',async t=>{
+  for(const text of ['请引用上一句','不要引用','你居然还记得']){
+    const {end,packets}=await turn(t,'openai-compatible',{reply:['OK']},{text,chat:privateThread(),app:{}});
+    assert.deepEqual(end.reply.bubbles,['OK']);
+    assert.equal(end.reply.chatActions,undefined);
+    assert.match(packets[0].messages[0].content,/requests? (?:to quote|for a quote).*not to quote/i);
+    assert.match(packets[0].messages[0].content,/speaker.*meaning/i);
+  }
+});
 function privateThread(){
   const ref=(id,author,preview,archived=false)=>({id,revision:3,author,preview,withdrawable:!archived&&author==='char',
     ...(archived&&{archived:true})});
@@ -193,8 +259,8 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     const actions=end.reply.chatActions;
     assert.deepEqual(actions.retract,[0]);
     assert.deepEqual(actions.withdraw,[{id:'new-b',revision:3},{id:'new-a',revision:3}]);
-    assert.deepEqual(actions.quotes[0],{index:0,refs:[{id:'msg',preview:'晚上见'},{id:'new-user',preview:'新问题'}]});
-    assert.deepEqual(actions.quotes[1].refs.map(row=>[row.id,row.archived]),[['old-char',true],['old-user',true],['msg',undefined]]);
+    assert.deepEqual(actions.quotes[0],{index:0,refs:[{id:'msg',preview:'晚上见'}]});
+    assert.deepEqual(actions.quotes[1].refs.map(row=>[row.id,row.archived]),[['old-char',true]]);
     assert.ok(actions.receipt);
     assert.doesNotMatch(JSON.stringify(packets),/old-char|new-user/);
     assert.doesNotMatch(JSON.stringify(end.modelRounds),/新问题|说错了|旧回答/);
@@ -227,7 +293,7 @@ for(const [label,patch] of [
   ['repeated target',{withdraw:['m2','m2']}],
   ['withdrawn quote',{withdraw:['m2'],quotes:[{index:0,refs:['m2']}]}],['unseen source',{quotes:[{index:0,refs:['m99']}]}],
   ['invalid quote bubble',{quotes:[{index:1,refs:['m1']}]}],
-  ['repeated source',{quotes:[{index:0,refs:['m1','m1']}]}]
+  ['repeated unseen source',{quotes:[{index:0,refs:['m99','m99']}]}]
 ])test('Chat actions reject '+label,async t=>{
   const {end,packets}=await turn(t,'openai-compatible',{reply:['好'],...patch},{chat:privateThread(),app:{},legacy:true});
   const current=await turn(t,'openai-compatible',{reply:['好'],...patch},{chat:privateThread(),app:{}});
@@ -425,20 +491,45 @@ test('Reaction fallback cannot legalize an unknown action, bad reference, or emp
     assert.equal(end.modelRounds[0].receipts,0);
   }
 });
+test('single-bubble tool replies fit the next history item without losing either 8000-character part',async t=>{
+  const reply=['a'.repeat(8000),'b'.repeat(8000)];
+  const {end,packets}=await turn(t,'openai-compatible',{reply,quotes:[
+    {index:0,refs:['m1','m4']},{index:1,refs:['m4']}
+  ]},{chat:privateThread(),app:{singleBubble:'enabled'}});
+  assert.equal(packets.length,1);
+  assert.equal(end.code,undefined);
+  assert.equal(end.reply.bubbles.length,1);
+  assert.equal(end.reply.bubbles[0].length,16000);
+  assert.equal(end.reply.bubbles[0],reply.join(''));
+  assert.ok(textInput.safeParse({current:{text:'Next'},history:[{role:'assistant',text:end.reply.bubbles[0]}]}).success);
+  assert.deepEqual(end.reply.chatActions.quotes,[{index:0,refs:[{id:'msg',preview:'晚上见'}]}]);
+});
+test('a single tool bubble cannot exceed the history limit even without separators',async t=>{
+  const {end}=await turn(t,'openai-compatible',{reply:['a'.repeat(8000),'b'.repeat(8001)],quotes:[{index:0,refs:['m1']}]},
+    {chat:privateThread(),app:{singleBubble:'enabled'}});
+  assert.equal(end.code,'invalid_tool_arguments');
+  assert.equal(end.reply,undefined);
+});
 test('Ordinary replies keep explicit sources and filter unrequested history',async t=>{
   const chat=privateThread(),read=chat.chatContext;
   chat.chatContext=(...args)=>{
     const context=read(...args);
-    context.quotes=[{...context.history[2].ref}];
+    context.quotes=[{...context.history[1].ref}];
     return context;
   };
-  const {end,packets}=await turn(t,'openai-compatible',{reply:['收到'],quotes:[{index:0,refs:['m1','m2','m6']}]},{chat,app:{}});
+  const {end,packets}=await turn(t,'openai-compatible',{reply:['收到','今晚见'],quotes:[
+    {index:0,refs:['m2','m1']},{index:1,refs:['m6','m1']}
+  ]},{chat,app:{}});
   assert.equal(packets.length,1);
-  assert.deepEqual(end.reply.chatActions.quotes[0].refs.map(ref=>ref.id),['msg','new-user']);
+  assert.deepEqual(end.reply.bubbles,['收到','今晚见']);
+  assert.deepEqual(end.reply.chatActions.quotes,[
+    {index:0,refs:[{id:'old-char',archived:true,preview:'旧回答'}]},
+    {index:1,refs:[{id:'msg',preview:'晚上见'}]}
+  ]);
 });
 
 for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
-  test(protocol+' maps distinct queued sources and reuses the same source on a follow-up',async t=>{
+  test(protocol+' maps distinct queued sources and keeps one per bubble',async t=>{
     const chat=privateThread(),read=chat.chatContext;
     chat.chatContext=(...args)=>({...read(...args),currentParts:['One','Two'],currentIds:['first','second']});
     const {end,packets}=await turn(t,protocol,{reply:['Second point','Both points'],quotes:[
@@ -447,7 +538,7 @@ for(const protocol of ['openai-compatible','gemini-native','anthropic-native']){
     assert.equal(end.code,undefined);
     assert.deepEqual(end.reply.bubbles,['Second point','Both points']);
     const first={id:'msg',bubbleId:'first',preview:'One'},second={id:'msg',bubbleId:'second',preview:'Two'};
-    assert.deepEqual(end.reply.chatActions.quotes,[{index:0,refs:[second]},{index:1,refs:[first,second]}]);
+    assert.deepEqual(end.reply.chatActions.quotes,[{index:0,refs:[second]},{index:1,refs:[first]}]);
     assert.ok(end.reply.chatActions.receipt);
   });
   test(protocol+' can quote an earlier user line while retaining the current source and ignoring self quotes',async t=>{
@@ -470,6 +561,8 @@ test('A standalone earlier user quote is preserved and the model is told how to 
   assert.deepEqual(end.reply.chatActions?.quotes,[{index:0,refs:[{id:'new-user',preview:'新问题'}]}]);
   const tool=packets[0].tools.find(t=>t.function.name===name);
   assert.match(tool.function.parameters.properties.quotes.description,/earlier user/i);
+  assert.equal(tool.function.parameters.properties.quotes.items.properties.refs.maxItems,1);
+  assert.match(packets[0].messages[0].content,/Quotes are optional.*most directly related/);
   assert.match(packets[0].messages[0].content,/earlier user/i);
   assert.doesNotMatch(JSON.stringify(packets),/new-user|new-a|old-user/);
 });

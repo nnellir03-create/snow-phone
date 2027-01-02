@@ -1,9 +1,8 @@
-import type {AgentBudget} from '../core/agent-resources.ts';
 import {privateCorrectionV1,privateBudgetReplyV1,privateClosingCorrectionV1} from '../prompts.ts';
 import {diagnosticTool} from './round-trace.ts';
-import {z} from 'zod';
-import {receiptReply} from '../core/app-replies.ts';
-import {openPackages} from '../core/app-mcp.ts';
+import {toolObject as object,type Execute} from '../tools/contracts.ts';
+import {receiptReply} from '../tools/app-replies.ts';
+import {openPackages} from '../tools/app-mcp.ts';
 import {abortable} from '../upstream.ts';
 import type {Usage} from '../contracts.ts';
 import {callModel, DirectFailure, redact} from './client.ts';
@@ -11,30 +10,25 @@ import type {Continuation, NativeFeatures} from './native.ts';
 
 import {normalize,indexResults,rejectDuplicateCalls,takeActionReply,ArgumentFailure,type ToolCall,type ToolResult,type Tool} from './tool-codec.ts';
 export {normalize,type ToolCall} from './tool-codec.ts';
+import {aggregate,type ToolMetrics,type RequestMetrics} from './tool-metrics.ts';
+export {aggregate,type ToolMetrics} from './tool-metrics.ts';
 import {runPrivateDecision} from './private-decision.ts';
-import type {WorkflowContext} from '../core/workflow-tool.ts';
-const object = z.record(z.string(), z.unknown());
-export type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'> & {singlePass?:boolean;workflow?:WorkflowContext;replyBudget?:AgentBudget;correctArguments?:boolean;replyTool?:string;memoryReference?:boolean;firstReads?:readonly string[];initialPackages?:readonly string[];actionReplies?:readonly string[];describeCapabilities?:(names:string[])=>string};
+import type {WorkflowContext} from '../tools/workflow-tool.ts';
 
-type RequestMetrics = {tools?:string[];status?:number;durationMs:number; usage?:Usage; completed?:boolean};
-export type ToolMetrics = {calls:number; durationMs:number; rounds:RequestMetrics[]; actualUsage?:Usage};
-export function aggregate(rounds: RequestMetrics[]): Usage|undefined {
-  const usage: Usage = {};
-  for (const field of ['input','output','total'] as const) {
-    const sum = rounds.reduce<number|undefined>((total, round) => {
-      const value = round.usage?.[field];
-      return total === undefined || value === undefined ? undefined : total + value;
-    }, 0);
-    if (sum !== undefined && Number.isSafeInteger(sum)) usage[field]=sum;
-  }
-  return rounds.length && Object.keys(usage).length ? usage : undefined;
-}
+type ReplyBudget=NonNullable<Parameters<typeof callModel>[0]['agentBudget']>&{
+  diagnostics():{modelLimit:number};
+  closeToolRounds():void;
+  finishOnly(bytes:number,output:number):boolean;
+  canCorrectClosingReply():boolean;
+  fitsBatch(count:number):boolean;
+};
+export type Request = Omit<Parameters<typeof callModel>[0], 'onToolTurn'|'onDispatch'|'onUsage'|'onHeaders'|'onProgress'|'nativeFeatures'> & {singlePass?:boolean;workflow?:WorkflowContext;replyBudget?:ReplyBudget;correctArguments?:boolean;replyTool?:string;memoryReference?:boolean;firstReads?:readonly string[];initialPackages?:readonly string[];actionReplies?:readonly string[];describeCapabilities?:(names:string[])=>string};
 
-/** The callback is supplied by the caller. This module has no App tools or execution policy. */
+/** The host supplies live grants and dispatch. Only verified results can close a turn. */
 export async function runToolTurns(
   request: Request,
   definitions: readonly Tool[],
-  resolveResults: (calls: readonly ToolCall[], signal: AbortSignal) => Promise<readonly ToolResult[]>,
+  resolveResults: Execute,
   onMetrics: (metrics: ToolMetrics) => void,
   features: Omit<NativeFeatures,'continuation'|'history'|'tools'> = {},
   beforeRound?: () => readonly string[],

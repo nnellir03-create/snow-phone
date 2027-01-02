@@ -1,9 +1,8 @@
 import {z} from 'zod';
 import type {FastifyInstance} from 'fastify';
-import type {BrowserToolBridge} from '../core/browser-tool-bridge.ts';
 import {parse} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
-import {appToolReference} from '../core/app-tool-policy.ts';
+import {appToolReference,type SocialTools} from './tool-contracts.ts';
 import {id,revision,payload as value} from './route-fields.ts';
 import type {SocialRepository} from './social-repository.ts';
 
@@ -20,7 +19,7 @@ export const interaction=operation.extend({id,role:id.nullable(),expectedRevisio
   domain:z.enum(['couple','keepsake','social-settings','reel-save'])});
 
 export function registerSocialRoutes(app:FastifyInstance,access:LocalAccess,
-    repo:SocialRepository,bridge:BrowserToolBridge){
+    repo:SocialRepository,bridge:SocialTools){
   const prefix='/api/v1/business';
   app.get(prefix+'/social',req=>{
     access.authorize(req);

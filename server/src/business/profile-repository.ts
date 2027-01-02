@@ -68,9 +68,9 @@ const migrations=[
 ];
 
 import {settings as accountSettings,confirmed,pending} from './wake-repository.ts';
-import {characterCard,roleProfileFields,wakeContext} from '../core/wake-context.ts';
-import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type AccountLifeClock,type DailyKind} from '../core/daily-input.ts';
-import type {DailyAvailability,DailyProof,DailyScope,DailyState} from '../core/account-daily.ts';
+import {characterCard,roleProfileFields,wakeContext} from './wake-context.ts';
+import {activeSchedule,calendar,conversationDays,dailySource,validSchedule,type AccountLifeClock,type DailyKind} from './daily-input.ts';
+import type {DailyAvailability,DailyProof,DailyScope,DailyState} from './daily-contracts.ts';
 const bookkeeping=new Set<string>([...pluginTables,...amberTables,...managedTables,...wakeTables,...dailyTables,
   ...memoryTables,'note_success','role_game_matches','role_app_defaults','role_app_grants','background_jobs']);
 const grantKey=(role?:string)=>'role-grants:'+(role?createHash('sha256').update(role).digest('hex'):'all');

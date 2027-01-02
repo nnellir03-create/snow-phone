@@ -9,25 +9,32 @@ import {embeddingTimeoutMs} from './cloud.ts';
 import {traceTurn,type TurnTrace,type ToolTrace} from './turn-trace.ts';
 import {memoryPromptsV1,privateMemoryV1} from '../prompts.ts';
 import type {ToolCall} from '../b1/tool-turns.ts';
-import type {TurnReads} from '../core/workflow-reads.ts';
 import {domains} from './jobs.ts';
-import {automaticMemoryBoundary,declinesLookup,localMemoryOnly,profilePrivacyBoundary,notePrivacyBoundary,scopedObject} from '../core/tool-selection.ts';
+import {automaticMemoryBoundary,declinesMemory,localMemoryOnly,profilePrivacyBoundary,notePrivacyBoundary,scopedObject} from '../policy/privacy.ts';
 import {hash,type Bucket,type OBAdapter} from './ob.ts';
 import {currentFiles,qualifierMatch} from './vault-index.ts';
 import {readRoleLetters,writeRoleLetter} from './role-letters.ts';
 import {externalLinks} from './exchange.ts';
 import {sharedSpace,spaceLinks,spaceId} from './spaces.ts';
-import {locked,materialSource,materials,materialRows} from './catalog.ts';
+import {locked,materialSource,materials,materialRows} from './materials.ts';
 import type {MemoryService,memoryTurn} from './service.ts';
 import type {MidtermInput,MidtermRead} from './midterm.ts';
 import {advancedHits,quotedTopic,documentRequest,queryOptions,spaceOptions,type ReadQuery,type Snapshot} from './query.ts';
 
 export {privateDocumentRows} from './query.ts';
 
+type MemoryRead=Pick<ToolCall,'name'|'arguments'>;
+interface PreloadCache {
+  get(read:MemoryRead):unknown;
+  defer(read:MemoryRead):void;
+  remember(read:MemoryRead,value:Record<string,unknown>):void;
+}
+
 const query=z.string().trim().min(1).max(256);
 const ref=z.uuid();
 const note={title:z.string().trim().min(1).max(20),content:z.string().trim().min(1).max(4000)};
-import {isProposal,mayPropose,proposals,propose,sourceAllowed} from './proposals.ts';
+import {isProposal,mayPropose,proposals,propose} from './proposals.ts';
+import {sourceAllowed} from './lookup-policy.ts';
 const spaceTools={
   ...proposals,
   get_memory_by_title:z.strictObject({title:z.string().trim().min(1).max(512),chunk_index:z.int().nonnegative().optional(),
@@ -96,7 +103,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
   if(!source||source.author!=='user')return;
   const policy=writer.permissions(role);
   const accountTurn=writer.account&&!panel;
-  const privateTurn=accountTurn&&(profilePrivacyBoundary(source.text)||declinesLookup({current:{text:source.text},history:[]},['memory']));
+  const privateTurn=accountTurn&&(profilePrivacyBoundary(source.text)||declinesMemory({current:{text:source.text},history:[]}));
   const canRead=allowLookup&&!privateTurn&&policy.read&&policy.value.retrieve;
   const localOnly=accountTurn&&localMemoryOnly(source.text);
   const localTools=localOnly||accountTurn&&'vectorPolicy' in policy.value&&policy.value.vectorPolicy==='off';
@@ -401,7 +408,7 @@ export function openMemoryTools(service:MemoryService,owner:string,binding:z.inf
     // consume a tool result without ever sending another model request.
     pending={rows:used,cost,trace:traceTurn(mode,reason,performance.now()-start,result,used,[...omitted.values()])};
   }
-  async function preload(context:Context,signal:AbortSignal,guard:()=>void=()=>{},cache?:TurnReads){
+  async function preload(context:Context,signal:AbortSignal,guard:()=>void=()=>{},cache?:PreloadCache){
     const loaded:string[]=[];
     if(writer.account||!canRead)return loaded;
     const check=()=>{signal.throwIfAborted();guard();verify()};

@@ -1,5 +1,5 @@
-import {checkContactNote} from '../core/contact-receipt.ts';
-import type {BrowserToolBridge} from '../core/browser-tool-bridge.ts';
+import {checkContactNote} from './contact-receipt.ts';
+import type {RoleToolReceipt} from './role-tool-receipt.ts';
 import type {CheckinSources} from './wake-repository.ts';
 import {createHash} from 'node:crypto';
 import {fingerprint,mediaSlots,prepareCandidate,type MediaCandidate} from './library-import.ts';
@@ -34,6 +34,12 @@ const changes=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('app'),body:appWrite})
 ]);
 export type PageChange=z.infer<typeof changes>;
+type Owner=ReturnType<LocalAccess['authorizedSession']>;
+interface PageTools {
+  stagePage(owner:Owner,id:string,changes:PageChange[]):ReturnType<NonNullable<RoleToolReceipt['stage']>>;
+  allowSignedNote(owner:Owner,turnId:string,note:Record<string,unknown>):boolean;
+}
+
 const envelope=z.strictObject({generation:z.uuid(),sequence:z.number().int().nonnegative(),toolOperation:z.uuid().optional(),gardenVisit:z.uuid().optional(),
   changes:z.array(changes).min(1).max(500)});
 
@@ -61,7 +67,7 @@ function contactWrite(batch:z.infer<typeof envelope>){
   }
 }
 
-export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,bridge:BrowserToolBridge,
+export function registerPageRoutes(app:FastifyInstance,access:LocalAccess,repo:ProfileRepository,bridge:PageTools,
   consumeGarden?:(id:string,session:string,role:string,value:unknown)=>boolean,confirmGarden?:(id:string)=>void){
   const service=new ProfileService(repo);
   const route='/api/v1/business/page';

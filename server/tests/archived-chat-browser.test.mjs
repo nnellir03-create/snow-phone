@@ -415,7 +415,7 @@ async function exerciseAccount(t,promote){
   await page.waitForFunction(()=>globalThis.fixture.sawInterim);
   await thread.getByText('Corrected answer',{exact:true}).waitFor();
   const kept=thread.locator('[data-bubble].char-bubble').filter({hasText:'Corrected answer'});
-  assert.equal(await kept.locator('blockquote').count(),2);
+  assert.equal(await kept.locator('blockquote').count(),1);
   assert.equal(await kept.locator('blockquote').first().innerText(),'Correct the previous answer');
   assert.doesNotMatch(await thread.innerText(),/Temporary bubble/);
   assert.equal(await agentCount(),5);

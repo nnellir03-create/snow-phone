@@ -1,11 +1,11 @@
-import {materialRows,materials} from './catalog.ts';
+import {materialRows,materials} from './materials.ts';
 import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
 import {ContextBuilder} from '../context.ts';
 import {memoryPromptsV1} from '../prompts.ts';
-import {memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {memoryPrivacyBoundary} from '../policy/privacy.ts';
 import {cursorOf,originalInput,sourceWindow,validOriginals,type Cursor,type Original} from './source-window.ts';
 import {hash,type Bucket} from './ob.ts';
 import {detailsFor,evidenceGuard,knownFacts} from './facts.ts';

@@ -1,8 +1,8 @@
 import type {MemoryWriter} from './jobs.ts';
-import {messageParts} from '../business/chat-context.ts';
+import {messageParts} from '../contracts.ts';
 import {sourceWindow} from './source-window.ts';
 import {fallbackTopicKeys,rankMidterm} from './midterm-match.ts';
-import {declinesLookup,memoryPrivacyBoundary} from '../core/tool-selection.ts';
+import {declinesMemory,memoryPrivacyBoundary} from '../policy/privacy.ts';
 import {sceneContextV1} from '../prompts.ts';
 
 export type Scope='moments'|'garden'|'game'|'shopping'|'book'|'invitation';
@@ -162,7 +162,7 @@ export function projectedContext(scope:Scope,recent?:string,memory?:string){
 
 export function declinesActivityLookup(rows:readonly {author:string;text:string}[],query=''){
   const dialogue=rows.map(row=>({role:row.author==='user'?'user' as const:'assistant' as const,text:row.text}));
-  return declinesLookup({current:{text:query},history:dialogue,dialogue},['memory']);
+  return declinesMemory({current:{text:query},history:dialogue,dialogue});
 }
 
 // These are private activities, not public posts. Keep complete sends in chronological

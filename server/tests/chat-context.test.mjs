@@ -96,6 +96,61 @@ function fixture(t,extraArchive=()=>{},stage=true,earlier=true){
   return {put,db,repo};
 }
 const source={role:'r',id:'now'};
+for(const [label,ids,keyword] of [['duplicate',['a','a'],'带伞'],['implicit collision',['part-1'],'带伞'],
+  ['across',['a','b'],'下雨\n记得'],['fallback',['a','b'],'带伞']]){
+  test('archive search resolves the actual source • '+label,async t=>{
+    const {resolveQuote}=await import('../dist/business/chat-actions.js');
+    const text='今天下雨\n记得带伞';
+    const {put,repo,db}=fixture(t,add=>add('old',5,'char',text,{bubbleParts:text.split('\n'),bubbleIds:ids},'r',true));
+    put('now',8,'user','Now',{turnId:'turn'});
+    const hits=repo.conversations.chatContext(source,'turn','Now',1).searchHistory({keyword});
+    assert.equal(hits.length,1);
+    const {ref}=hits[0];
+    assert.equal(ref.bubbleId,label==='fallback'?'b':undefined);
+    assert.equal(ref.preview,label==='fallback'?'记得带伞':text);
+    assert.equal(resolveQuote(db,'r',ref),ref.preview);
+  });
+}
+test('history transcript hits resolve to a stored message, never a synthetic third part',async t=>{
+  const {resolveQuote}=await import('../dist/business/chat-actions.js');
+  const {put,repo,db}=fixture(t);
+  const text='First\nSecond\nSpoken answer';
+  put('voice',7,'user',text,{kind:'voiceMessage',voiceCaption:'First\nSecond',bubbleParts:['First','Second'],bubbleIds:['a','b']});
+  put('now',8,'user','Now',{turnId:'turn'});
+  const chat=repo.conversations.chatContext(source,'turn','Now',1);
+  const [{ref}]=chat.searchHistory({keyword:'Spoken'});
+  assert.equal(resolveQuote(db,'r',ref),text);
+  assert.equal(ref.bubbleId,undefined);
+  assert.equal(ref.preview,text);
+  assert.equal(chat.searchHistory({keyword:'Second'})[0].ref.bubbleId,'b');
+});
+
+test('private history search checks role, time, speaker, source order and invalidation beyond the window',t=>{
+  const {put,repo,db}=fixture(t);
+  put('match',9,'char','Blue Moon',{attemptId:'old-attempt'});
+  put('wrong',10,'user','Blue Moon private',{},'other');
+  put('withdrawn',11,'user','Blue Moon withdrawn',{revoked:true});
+  put('queued',12,'user','first\nBlue Moon again',{bubbleParts:['first','Blue Moon again'],bubbleIds:['p1','p2']});
+  put('recent',13,'user','Unrelated');
+  put('now',14,'user','Now',{turnId:'turn'});
+  put('future',15,'char','Blue Moon future');
+  const read=()=>repo.conversations.chatContext(source,'turn','Now',1);
+  const chat=read();
+  assert.deepEqual(chat.history.map(row=>row.text),['Unrelated']);
+  const hits=chat.searchHistory({keyword:'blue moon'});
+  assert.deepEqual(hits.map(h=>[h.ref.id,h.ref.preview,h.ref.bubbleId,h.ref.attemptId,h.ref.withdrawable]),[
+    ['queued','Blue Moon again','p2',undefined,false],['match','Blue Moon',undefined,'old-attempt',false]
+  ]);
+  assert.deepEqual(read().searchHistory({keyword:'Moon',sender:'character'}).map(h=>h.ref.id),['match']);
+  assert.deepEqual(read().searchHistory({keyword:'Moon',from:10,until:13}).map(h=>h.ref.id),['queued']);
+  assert.deepEqual(read().searchHistory({keyword:'Earlier',sender:'user'}).map(h=>h.ref.archived),[true]);
+  assert.deepEqual(read().searchHistory({keyword:'Hidden text'}),[]);
+  assert.deepEqual(read().searchHistory({keyword:'%'}),[]);
+  assert.equal(chat.verify(),true);
+  db.prepare("UPDATE messages SET revision=revision+1,payload=json_set(payload,'$.revoked',1) WHERE id='match'").run();
+  assert.equal(chat.verify(),false);
+  assert.deepEqual(read().searchHistory({keyword:'Moon',sender:'character'}),[]);
+});
 
 test('account history defaults to 52 requested complete rounds beyond 24000 bytes',t=>{
   const {put,repo}=fixture(t,undefined,true,false);

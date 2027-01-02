@@ -32,7 +32,8 @@ function applyChatQuotes(replies,chatActions,sticker){
   if(replies.length&&stickerAllowed(state.settings,sticker))replies.at(-1).stickerIndex=sticker.index;
   for(const {index,refs} of chatActions?.quotes||[]){
     replies[index].quotes=refs.map(({id,archived,attemptId,bubbleId})=>({id,...(bubbleId&&{bubbleId}),...(archived&&{archived}),...(attemptId&&{attemptId})}));
-    if(refs.some(r=>r.archived))replies[index].quotePreviews=refs.map(r=>r.archived?r.preview:null);
+    if(refs.some(r=>r.archived||legacyStore.hasEarlierMessages?.(replies[index].role)))
+      replies[index].quotePreviews=refs.map(r=>r.preview);
   }
 }
 function refreshRecoveredChat(role){

@@ -3,7 +3,8 @@ import {EndpointPolicy,readBody,type Transport} from '../upstream.ts';
 import {hash} from './ob.ts';
 import type {Encoder} from './encoder.ts';
 
-export const embeddingProvider=(id:string,base:string)=>hash(JSON.stringify([id,new URL('embeddings',base).href]));
+import {embeddingProvider} from '../model-contracts.ts';
+export {embeddingProvider} from '../model-contracts.ts';
 export const embeddingTimeoutMs=15000;
 
 export type EmbeddingSettings={model:string;dimensions:number;provider:string;independent?:boolean;space?:string};

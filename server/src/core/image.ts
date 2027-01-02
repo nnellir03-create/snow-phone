@@ -6,8 +6,8 @@ import {fail,parse,ServiceError} from '../contracts.ts';
 import type {LocalAccess} from '../security.ts';
 import {abortable,EndpointPolicy,httpsTransport,readBody} from '../upstream.ts';
 import type {Transport} from '../upstream.ts';
-import {imageConfig} from './image-repository.ts';
-import type {ImageRepository} from './image-repository.ts';
+import {imageConfig} from '../b2/image-repository.ts';
+import type {ImageRepository} from '../b2/image-repository.ts';
 
 const prefix='/api/v1/b2/image';
 const imageLimit=8*1024*1024;

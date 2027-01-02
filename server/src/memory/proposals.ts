@@ -1,11 +1,13 @@
+import {sourceAllowed} from './lookup-policy.ts';
+export {currentLookup,sourceAllowed} from './lookup-policy.ts';
 import {reviewMaintenance} from './maintenance.ts';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {fail} from '../contracts.ts';
-import {automaticMemoryBoundary,declinesLookup,profilePrivacyBoundary,scopedObject} from '../core/tool-selection.ts';
-import {catalog,materials,materialRows,saveMaterial,setLabel} from './catalog.ts';
+import {profilePrivacyBoundary} from '../policy/privacy.ts';
+import {catalog,materials,materialRows,saveMaterial,setLabel} from './materials.ts';
 import {applySpace,spaceId,spaceLinks,spaceProfile} from './spaces.ts';
-import {folderPath} from './space-graph.ts';
+import {folderPath} from './folder-path.ts';
 import {hash,type Bucket} from './ob.ts';
 import type {MemoryService} from './service.ts';
 import type {MemoryWriter} from './jobs.ts';
@@ -34,22 +36,6 @@ export const reviewActions=[
   z.strictObject({action:z.literal('toolReview'),id:z.uuid(),approve:z.boolean(),confirm:z.literal(true)})
 ] as const;
 
-export function sourceAllowed(w:MemoryWriter,role:string,message:string,permitted?:boolean,scope?:'scoped-read'){
-  const source=w.source(role,message,scope??true);
-  if(!source||source.author!=='user'||automaticMemoryBoundary(source.text)&&!(scope&&scopedObject(source.text)))return false;
-  const space=spaceId(w,role);
-  const origin=w.db.prepare('SELECT space FROM memory_space_sources WHERE role_id=? AND message=?').get(role,message);
-  if((origin?.space??'private:'+role)!==space)return false;
-  return (permitted??currentLookup(w,role))&&!declinesLookup({current:{text:source.text},history:[]},['memory']);
-}
-export function currentLookup(w:MemoryWriter,role:string,empty=false){
-  const history=w.db.prepare(`SELECT id FROM messages WHERE role_id=? AND author='user'
-    AND deleted=0 AND replaced_by_attempt IS NULL ORDER BY ordinal DESC LIMIT 100`).all(role)
-    .map(r=>w.source(role,String(r.id))).filter(s=>s!==undefined);
-  const latest=history.shift();
-  if(!latest)return empty;
-  return !declinesLookup({current:{text:latest.text},history:history.reverse().map(s=>({role:'user',text:s.text}))},['memory']);
-}
 export function mayPropose(w:MemoryWriter,role:string,name:Name){
   if(!w.account)return false;
   const p=w.permissions(role);

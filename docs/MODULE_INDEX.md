@@ -2,7 +2,7 @@
 
 [当前状态](../STATUS.md) · [API](API.md) · [Agent](ACCOUNT_AGENT_TOOLS.md) · [记忆](MEMORY.md) · [日历](CALENDAR.md) · [感知](REALITY_SENSE.md) · [部署](DEPLOYMENT.md)
 
-按关键词检索一行。先定位符号，再按调用关系扩展。启动、权限与回滚见[移交说明](PROJECT_HANDOFF.md)。
+跨模块改动先看[依赖与分层](DEPENDENCIES.md)。按关键词检索一行，先定位符号，再按调用关系扩展。启动、权限与回滚见[移交说明](PROJECT_HANDOFF.md)。
 
 | 范围 | 入口 |
 | --- | --- |
@@ -24,11 +24,14 @@
 | 角色运行与事件 | [事件和状态复核](../server/src/core/agent-runtime.ts) · [并发与预算](../server/src/core/agent-resources.ts) · [主动联系](../server/src/core/account-jobs.ts) · [日程领取](../server/src/core/account-daily.ts) |
 | 账号页面生命周期 | [页面会话](../server/src/core/account-page.ts) · [请求队列](../server/src/core/account-gateway.ts) · [验收记录](AGENT_ACCEPTANCE.md) |
 | 私聊、语言模型请求及上下文 | [private-chat.ts](../server/src/core/private-chat.ts) · [context.ts](../server/src/context.ts) · [prompts.ts](../server/src/prompts.ts) |
-| [私聊工作流](ACCOUNT_AGENT_TOOLS.md#私聊工作流) | [单次决策](../server/src/b1/private-decision.ts) · [工作流协议](../server/src/core/workflow-tool.ts) · [执行器](../server/src/core/private-workflow.ts) · [取数与缓存](../server/src/core/workflow-reads.ts) · [结果展示](../server/src/core/app-result-view.ts) |
-| 私聊单次决策、应用预读和回执 | [app-snapshot.ts](../server/src/core/app-snapshot.ts) · [app-replies.ts](../server/src/core/app-replies.ts) · [outreach-plan.ts](../server/src/core/outreach-plan.ts) · [故障复现](../server/tests/app-snapshot.test.mjs) · [记忆测试](../server/tests/memory-preload.test.mjs) · [主动测试](../server/tests/outreach-single.test.mjs) |
-| App 工具首轮路由、单次操作与回执回复 | [tool-selection.ts](../server/src/core/tool-selection.ts) · [tool-turns.ts](../server/src/b1/tool-turns.ts) · [app-mcp.ts](../server/src/core/app-mcp.ts) · [direct-app-turn.test.mjs](../server/tests/direct-app-turn.test.mjs) |
-| 定位、天气查询与缓存 | [location.ts](../server/src/core/location.ts) · [weather.ts](../server/src/core/weather.ts) · [定位测试](../server/tests/location.test.mjs) |
-| SQLite 打开、数据路径与配置 | [repository.ts](../server/src/b2/repository.ts) · [location.ts](../server/src/b2/location.ts) |
+| [私聊历史检索](ACCOUNT_AGENT_TOOLS.md#私聊历史检索) | [工具参数](../server/src/tools/chat-history.ts) · [来源与复核](../server/src/business/chat-context.ts) · [续答](../server/src/b1/private-decision.ts) · [点击定位](../frontend/chat-history.js) · [账号测试](../server/tests/chat-history-search.test.mjs) |
+| [私聊工作流](ACCOUNT_AGENT_TOOLS.md#私聊工作流) | [单次决策](../server/src/b1/private-decision.ts) · [工作流协议](../server/src/tools/workflow-tool.ts) · [执行器](../server/src/tools/private-workflow.ts) · [取数与缓存](../server/src/tools/workflow-reads.ts) · [结果展示](../server/src/tools/app-result-view.ts) |
+| 私聊单次决策、应用预读和回执 | [app-snapshot.ts](../server/src/core/app-snapshot.ts) · [app-replies.ts](../server/src/tools/app-replies.ts) · [outreach-plan.ts](../server/src/core/outreach-plan.ts) · [故障复现](../server/tests/app-snapshot.test.mjs) · [记忆测试](../server/tests/memory-preload.test.mjs) · [主动测试](../server/tests/outreach-single.test.mjs) |
+| App 工具首轮路由、单次操作与回执回复 | [tool-selection.ts](../server/src/core/tool-selection.ts) · [tool-turns.ts](../server/src/b1/tool-turns.ts) · [app-mcp.ts](../server/src/tools/app-mcp.ts) · [direct-app-turn.test.mjs](../server/tests/direct-app-turn.test.mjs) |
+| 定位、天气查询与缓存 | [定位接口](../server/src/core/location.ts) · [位置记录](../server/src/b2/location-service.ts) · [天气](../server/src/core/weather.ts) · [定位测试](../server/tests/location.test.mjs) |
+| B2 模型设置、SQLite 配置与数据路径 | [设置与连接测试](../server/src/b2/app.ts) · [配置仓库](../server/src/b2/repository.ts) · [私有路径](../server/src/b2/location.ts) · [设置测试](../server/tests/b2.test.mjs) |
+| 设备密钥、语音与图像配置 | [密钥](../server/src/b2/device-keys.ts) · [语音配置](../server/src/b2/voice-repository.ts) · [图像配置](../server/src/b2/image-repository.ts) |
+| 模型用量与账单回执 | [账单接口](../server/src/core/token-bill.ts) · [计量与存储](../server/src/b2/token-bill.ts) · [账单测试](../server/tests/token-bill.test.mjs) |
 | 浏览器存档与备份 | [storage](../storage/) · [存储方式](../README.md#存储方式) |
 | 数据管理、完整存档和角色清空 | [设置](API.md#数据管理) · [转移服务](../server/src/core/account-archives.ts) · [角色历史](../server/src/core/clear-interactions.ts) |
 | 账号与会话 | [accounts.ts](../server/src/core/accounts.ts) · [账号测试](../server/tests/accounts.test.mjs) |
@@ -41,7 +44,7 @@
 | 私聊中期记忆 | [读取规则](MEMORY.md#私聊中期记忆) · [来源和复核](../server/src/memory/midterm.ts) · [本地匹配](../server/src/memory/midterm-match.ts) · [私聊验证](../server/tests/midterm-private-chat.test.mjs) |
 | 中长期混合检索 | [可用通道](MEMORY.md#混合检索) · [无模型回归](../server/tests/recall-without-e5.test.mjs) · [索引与排名](../server/src/memory/hybrid.ts) · [权限与降级](../server/tests/memory-hybrid.test.mjs) |
 | 现实感知与安卓 | [感知说明](REALITY_SENSE.md) · [决策](../server/src/core/sense-decision.ts) · [安卓助手](../android/README.md) |
-| 音乐、语音、生图 | [音乐工具](../server/src/core/music-chat-tools.ts) · [语音](../server/src/core/voice.ts) · [生图](../server/src/core/image.ts) |
+| 音乐、语音、生图 | [音乐工具](../server/src/tools/music-chat-tools.ts) · [语音](../server/src/core/voice.ts) · [生图](../server/src/core/image.ts) |
 | Amber | [说明](AMBER.md) · [模型](../server/src/core/amber-model.ts) |
 | 业务存储与配置 | [业务资料](../server/src/business/profile-repository.ts) · [配置](../server/src/b2/repository.ts) · [存储说明](../README.md#存储方式) |
 | 部署与版本追溯 | [G2](G2_INDEX.md) · [F3 历史](archive/f3/README.md) · [F4 本地交接](F4_LOCAL_HANDOFF.md) |

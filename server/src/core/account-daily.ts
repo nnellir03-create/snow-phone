@@ -1,21 +1,10 @@
 import {randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {z} from 'zod';
+import type {DailyProof,DailyState,Task} from '../business/daily-contracts.ts';
+export {dailyProof,dailyTask,type DailyAvailability,type DailyProof,type DailyScope,type DailyState} from '../business/daily-contracts.ts';
 import {calendar,type DailyKind} from './daily-input.ts';
 
-export const dailyTask=z.strictObject({
-  role:z.string().min(1).max(128),kind:z.enum(['diary','schedule']),time:z.int(),
-  day:z.iso.date().optional(),zone:z.string().min(1).max(80).optional(),
-  manual:z.boolean().optional(),mcp:z.boolean().optional(),confirmUnknown:z.boolean().optional(),
-  token:z.uuid().optional(),result:z.enum(['saved','failed','unknown','check']).optional()
-});
-type Task=z.infer<typeof dailyTask>&{day:string};
-export const dailyProof=dailyTask.omit({result:true,confirmUnknown:true}).required({day:true,token:true,zone:true});
-export type DailyProof=z.infer<typeof dailyProof>;
 const sourceOf=(task:Task)=>task.manual?'manual':task.mcp?'mcp':'auto';
-export type DailyScope={now:number;zone?:string;mcp:boolean};
-export type DailyState='saved'|'disabled'|'no_history'|'missing';
-export type DailyAvailability=(role:string,kind:DailyKind,day:string,today:string,regular:string)=>boolean;
 const keyOf=(role:string,kind:DailyKind,day:string)=>JSON.stringify([kind,role,day]);
 const retryDelay=600000;
 const lease=120000;

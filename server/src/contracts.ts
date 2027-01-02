@@ -34,6 +34,15 @@ export function userBubbles(text:string,parts:unknown):string[]{
   return Array.isArray(parts)&&parts.length>1&&parts.length<=text.length&&
     parts.every(value=>typeof value==='string'&&value.length>0)&&parts.join('\n')===text?parts:[text];
 }
+export function messageParts(item:{text:string;bubbleParts?:unknown;kind?:string;voiceCaption?:string}){
+  const {text,bubbleParts,voiceCaption}=item;
+  if(item.kind==='voiceMessage'&&voiceCaption&&text.startsWith(voiceCaption+'\n')){
+    const parts=userBubbles(voiceCaption,bubbleParts);
+    if(parts.length>1)return [...parts,text.slice(voiceCaption.length+1)];
+  }
+  return userBubbles(text,bubbleParts);
+}
+
 const bubbleParts=z.array(section.min(1)).max(8000).optional();
 export const textInput = z.strictObject({
   current: z.strictObject({id: id.optional(), text: section.min(1), bubbleParts}),

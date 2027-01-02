@@ -9,7 +9,7 @@ import {accountAgents,contactText,skipContact} from './agent-runtime.ts';
 import {localClock} from './daily-input.ts';
 import {independentGarden} from './dream-garden.ts';
 import {decideOutreach} from './sense-tool.ts';
-import {boardPrivacyBoundary} from './tool-selection.ts';
+import {boardPrivacyBoundary} from '../policy/privacy.ts';
 import {wakeService} from './wake-service.ts';
 
 const kinds=['desktop-note-evaluate','garden-note-evaluate'] as const;

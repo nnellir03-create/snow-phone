@@ -1,20 +1,11 @@
 import {isDeepStrictEqual} from 'node:util';
-import {replyField} from '../core/app-replies.ts';
+import {replyField} from '../tools/app-replies.ts';
 import type {Rejection} from './round-trace.ts';
-import type {Continuation, NativeFeatures, Protocol} from './native.ts';
+import type {Continuation, Protocol} from './native.ts';
 import {DirectFailure} from './client.ts';
 import {z} from 'zod';
-
-const object = z.record(z.string(), z.unknown());
-const callShape = z.object({
-  id: z.string().min(1).max(256).optional(),
-  name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/),
-  arguments: object
-});
-export type ToolCall = z.infer<typeof callShape> & {callId: string};
-export type ToolResult = {callId: string; value: z.infer<typeof object>};
-export type Tool = NonNullable<NativeFeatures['tools']>[number] & {validateArguments: (value: unknown) => boolean};
-
+import {toolObject as object,callShape,type Tool,type ToolCall,type ToolResult} from '../tools/contracts.ts';
+export type {Tool,ToolCall,ToolResult} from '../tools/contracts.ts';
 
 // Projected tools use action as a permission boundary. Never coach a model
 // past an unavailable operation, even when it fails as a schema mismatch.

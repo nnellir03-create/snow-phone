@@ -47,12 +47,13 @@ import {dailyKind,singleDailyTool} from './daily-tools.ts';
 import {canOffer,chatTasks,turnLocks,type PageAction} from './role-state.ts';
 import {acquireChatRole,waitForDaily} from './account-jobs.ts';
 import {privateWakeText,requestsWakeCancellation,wakeTurn,type WakeTurn} from './wake-service.ts';
-import {desktopChatNoteV1,chatPicturesV1,chatDocumentsV1} from '../prompts.ts';
+import {desktopChatNoteV1,chatPicturesV1,chatDocumentsV1,chatHistoryV1} from '../prompts.ts';
 import {plainWakeReply,wakeGuidance,wakeSchema} from './wake-model.ts';
 import type {WakeCommand} from './wake-policy.ts';
 import {packageTool} from './account-package-tools.ts';
 import {voiceInvitation,pendingCall,reactionChoices,chatSelections} from './app-mcp.ts';
 import type {ChatContext,ChatRef} from '../business/chat-context.ts';
+import {historySearch,historyQuery} from '../tools/chat-history.ts';
 import type {ConversationRepository} from '../business/conversation-repository.ts';
 import {chatZone,sparkFact,standaloneSpark} from '../business/chat-spark.ts';
 import {issueChatReceipt} from '../business/chat-actions.ts';
@@ -210,16 +211,24 @@ function visibleReply(parsed:z.infer<typeof replySchema>,body:z.infer<typeof sub
     lastVisible:bubbles.length>0&&!retracted.includes(bubbles.length-1)};
 }
 
-function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,chat:ChatContext){
+function resolveChatActions(refs:Map<string,ChatRef>,selection:ChatSelection,chat:ChatContext,single:boolean,found:readonly ChatRef[]){
   // Only the budgeted reference map may supply earlier user messages.
   // Read-only archives still require an explicit quote or a correction.
-  const sources=new Set([chat.current,...chat.quotes]);
+  const sources=new Set([chat.current,...chat.quotes,...found]);
   for(const ref of refs.values())if(ref.author==='user'&&!ref.archived)sources.add(ref);
   const correcting=!!selection.withdraw?.length;
-  const quotes=(selection.quotes??[]).map(({index,refs:keys})=>({index,refs:keys.filter(key=>correcting||sources.has(refs.get(key)!)).map(key=>{
+  // Match visibleReply's merge order before signing the delivery receipt.
+  const quotes=[];
+  let lastIndex=-1;
+  for(const item of (selection.quotes??[]).toSorted((a,b)=>a.index-b.index)){
+    const index=single?0:item.index;
+    if(lastIndex===index)continue;
+    const key=item.refs.find(key=>refs.has(key)&&(correcting||sources.has(refs.get(key)!)));
+    if(!key)continue;
+    lastIndex=index;
     const {id,archived,attemptId,preview,bubbleId}=refs.get(key)!;
-    return {id,...(archived&&{archived}),...(attemptId&&{attemptId}),...(bubbleId&&{bubbleId}),preview};
-  })})).filter(q=>q.refs.length).sort((a,b)=>a.index-b.index);
+    quotes.push({index,refs:[{id,...(archived&&{archived}),...(attemptId&&{attemptId}),...(bubbleId&&{bubbleId}),preview}]});
+  }
   const withdraw=(selection.withdraw??[]).map(key=>{
     const {id,revision}=refs.get(key)!;
     return {id,revision};
@@ -246,7 +255,7 @@ function finalReplyFields(value:unknown,wake:WakeTurn|undefined,choices:string[]
   // but never reinterpret a known reaction withheld on this turn.
   return !reactionChoices(key+' '+key+'\uFE0F').length&&emoji(text)?rest:reply;
 }
-function replyTool(reactions:string|undefined,formats:readonly {name:string}[],limit:number,suggest:boolean,stickers:Map<number,string>,refs?:Map<string,ChatRef>,wake?:WakeTurn,board=false,trace?:ModelTrace){
+function replyTool(reactions:string|undefined,formats:readonly {name:string}[],limit:number,suggest:boolean,stickers:Map<number,string>,refs?:Map<string,ChatRef>,wake?:WakeTurn,board=false,trace?:ModelTrace,single=false,readOnly=false){
   const choices=reactionChoices(reactions);
   const control=wakeSchema(wake);
   if(!choices.length&&!formats.length&&!suggest&&!refs?.size&&!stickers.size&&!control&&!board)return;
@@ -258,7 +267,7 @@ function replyTool(reactions:string|undefined,formats:readonly {name:string}[],l
     const ref=refs!.get(key)!;
     return ref.id===current?.id&&ref.author==='user'&&!ref.archived;
   });
-  const withdrawable=available.filter(key=>{
+  const withdrawable=readOnly?[]:available.filter(key=>{
     const ref=refs!.get(key)!;
     return ref.author==='char'&&!ref.archived&&ref.withdrawable;
   });
@@ -270,15 +279,18 @@ function replyTool(reactions:string|undefined,formats:readonly {name:string}[],l
     ...(kinds.includes('image')&&{description:z.string().trim().min(1).max(1600).refine(safeSceneDescription).describe(imageReplyV1.scene).optional()})
   }).refine(m=>(m.kind==='image')===(m.description!==undefined)).describe(packagePromptsV1.finishMedia);
   const field=insightText.nullable().optional();
-  const schema=z.strictObject({
-    reply:z.array(bubble).min(withdrawable.length?0:1).max(limit),
+  const makeSchema=(advertised:boolean)=>z.strictObject({
+    reply:z.array(bubble).min(withdrawable.length?0:1).max(!advertised&&single&&available.length?100:limit),
     ...(available.length&&{
-      quotes:z.array(z.strictObject({index,refs:z.array(z.enum(available)).min(1).refine(distinct)}))
-        .max(limit).describe(privateChatActionsV1.quotes+privateChatActionsV1.currentSources(currentKeys,limit)).optional(),
-      retract:z.array(index).max(limit).refine(distinct).describe(privateChatActionsV1.retract).optional()
+      quotes:z.array(z.strictObject({index:!advertised&&single?z.int().nonnegative():index,
+        refs:advertised?z.array(z.enum(available)).length(1):z.array(z.string().min(1).max(64)).min(1)}))
+        .refine(items=>!items.length||items.some(item=>item.refs.some(key=>refs?.has(key))))
+        .describe(privateChatActionsV1.quotes+privateChatActionsV1.currentSources(currentKeys,limit)+
+          (readOnly&&available.includes('h1')?chatHistoryV1.quotes:'')).optional(),
+      ...(!readOnly&&{retract:z.array(index).max(limit).refine(distinct).describe(privateChatActionsV1.retract).optional()})
     }),
     ...(withdrawable.length&&{withdraw:z.array(z.enum(withdrawable)).refine(distinct).describe(privateChatActionsV1.withdraw).optional()}),
-    insights:z.strictObject({thought:field,perspective:field,wish:field}).optional(),
+    ...(!readOnly&&{insights:z.strictObject({thought:field,perspective:field,wish:field}).optional()}),
     ...(board&&{desktopNote:z.string().trim().min(1).max(120).describe(desktopChatNoteV1.trim()).optional()}),
     ...(stickers.size&&{stickerIndex:z.int().nonnegative().refine(i=>stickers.has(i)).describe('Send one fitting sticker by its listed index.').optional()}),
     ...(choices.length&&{reaction:z.enum(choices).describe(packagePromptsV1.emoji).optional()}),
@@ -286,8 +298,10 @@ function replyTool(reactions:string|undefined,formats:readonly {name:string}[],l
     ...(control&&{wakeControl:control.optional()}),
     ...(kinds.length&&{media:media.optional()})
   });
-  const {$schema,...inputSchema}=z.toJSONSchema(schema,{io:'input'});
-  return {name:'finish_private_reply',description:available.length?privateChatActionsV1.finish:packagePromptsV1.finish,inputSchema,
+  // Ask for one source. Accept redundant selections without a correction round.
+  const schema=makeSchema(false);
+  const {$schema,...inputSchema}=z.toJSONSchema(makeSchema(true),{io:'input'});
+  return {name:'finish_private_reply',description:readOnly?chatHistoryV1.finish:available.length?privateChatActionsV1.finish:packagePromptsV1.finish,inputSchema,
     validateArguments(value:unknown){
       const result=schema.safeParse(finalReplyFields(value,wake,choices));
       const round=trace?.rounds.at(-1);
@@ -303,7 +317,7 @@ function replyTool(reactions:string|undefined,formats:readonly {name:string}[],l
       const {reply,quotes=[],withdraw=[],retract=[],media}=result.data as ChatSelection&{reply:string[];media?:unknown};
       const unavailable=new Set(withdraw);
       const valid=!reply.length?withdraw.length>0&&Object.keys(result.data).every(k=>k==='reply'||k==='withdraw'):
-        distinct(quotes.map(item=>item.index))&&
+        !(single&&reply.length>1&&(retract.length||reply.join('').length>16000))&&
         quotes.every(item=>item.index<reply.length&&item.refs.every(key=>!unavailable.has(key)))&&
         retract.every(i=>i<reply.length)&&!(media&&retract.includes(0));
       if(!valid&&round)round.replyIssue='combination';
@@ -1042,10 +1056,15 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       memoryTools?.available().includes('recall_character_memory')&&agents.limits.modelCalls>1&&canReadAppSnapshot(policyInput,['memory']));
     const adaptive=!!(body.adaptive&&accountRepo&&origin&&chatContext&&workflowEnabled&&contextEligible&&isChat&&
       !priorLookup(policyInput)&&!task&&!generation&&agents.limits.modelCalls>1);
+    // Chat history is scoped by account and source. The character decides
+    // whether to search. Memory and app reads keep their own consent checks.
+    const historyAllowed=!!(accountRepo&&accountActive?.(req)&&origin&&chatContext?.searchHistory&&built.chatRefs?.size&&
+      workflowEnabled&&contextEligible&&chatActionsEnabled&&!restricted&&!generation&&!musicListOnly&&!recall&&
+      !priorLookup(policyInput)&&body.context.history!==0&&agents.limits.modelCalls>1&&agents.limits.toolCalls>1);
     const budget=connection||serverTools?AgentBudget.forChat(agents.limits,controller,{
       mcp,explicitModelLimit:agentLimits?.modelCalls!==undefined,task:!!task,generation,
       singleAction:!!(roleRead||notes||serverCalendar||localAction),
-      singlePass,memoryDialogue,adaptive,allowNested:!strict&&!syntheticCalendarPilot,waitForReply
+      singlePass,memoryDialogue,adaptive,historySearch:historyAllowed,allowNested:!strict&&!syntheticCalendarPilot,waitForReply
     }):undefined;
     let accounting:GenerationRun|undefined;
     let succeeded=false,clarify=false;
@@ -1323,6 +1342,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
       const features=pictures.length?{images:pictures.map(base64=>({messageIndex,mimeType:'image/jpeg' as const,base64}))}:undefined;
       let output:string,switchedMusic=false;
       let messageActions:ReturnType<typeof resolveChatActions>;
+      let historySources:ChatRef[]|undefined;
       if(toolTurn||serverTools){
         clearTimeout(idle);
         const system=built.messages.find(message=>message.role==='system');
@@ -1390,10 +1410,11 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         const formats=(toolTurn||mediaOnlyTurn)&&flexible?[
           ...(mediaKinds.has('voice')?[voiceSelection]:[]),...(mediaKinds.has('image')?[imageSelection]:[])
         ]:[];
+        const singleBubble=body.input.app?.singleBubble==='enabled';
         const final=(mcp||chatActionsEnabled||board)&&!draftOnly&&!describeCapabilities&&!priceOnly?replyTool(body.input.app?.reactions,formats,
-          body.input.app?.singleBubble==='enabled'?1:body.context.maxReplies??3,
+          singleBubble?1:body.context.maxReplies??3,
           !!memoryTools?.canSuggest()&&!policyInput.history.some(m=>m.role==='user'&&notePrivacyBoundary(m.text)),
-          stickers,chatActionsEnabled?built.chatRefs:undefined,wake,board,singlePass?trace:undefined):undefined;
+          stickers,chatActionsEnabled?built.chatRefs:undefined,wake,board,singlePass?trace:undefined,singleBubble):undefined;
         // Snapshot selection never grants tools. Keep the live catalog separate from provider actions.
         const catalogTools:PrivateTool[]=priceOnly?[]:[...reads];
         if(canRecall)catalogTools.push(noArgumentTool(recallName,'Recall relevant memories of this character for the current message. No arguments are needed.'));
@@ -1424,7 +1445,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         if(system&&!priceOnly&&!definitions.length&&!dialogue)system.content+=' '+noToolsV1;
         if(system&&(definitions.length||dialogue)&&!describeCapabilities){
           let guidance;
-          if(singlePass)guidance=(adaptive?singlePrivateV1.adaptive:dialogue?singlePrivateV1.recallDecision:singlePrivateV1.decision)+(offersNote?singlePrivateV1.note:'');
+          if(singlePass)guidance=(adaptive?singlePrivateV1.adaptive:dialogue?singlePrivateV1.recallDecision:historyAllowed?singlePrivateV1.adaptive:singlePrivateV1.decision)+(offersNote?singlePrivateV1.note:'');
           else if(task)guidance=taskPromptsV1[task.workflow!];
           else if(localAction){
             guidance=localWriteInstruction;
@@ -1522,6 +1543,9 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
         }
         if(singlePass&&!paymentRef)definitions=definitions.filter(tool=>tool.name!=='respond_takeout_proxy');
         const workflow:WorkflowContext|undefined=workflowEnabled&&budget?{
+          ...(historyAllowed&&final&&budget.canReadAhead()&&{historySearch:{tool:historySearch,
+            finish:()=>replyTool(body.input.app?.reactions,formats,singleBubble?1:body.context.maxReplies??3,
+              false,stickers,built.chatRefs,undefined,false,trace,singleBubble,true)!}}),
           turn:agent,adaptive,memoryDialogue:dialogue,requireGiftReply:!!accountRepo||!!chatContext,
           report:summary=>{workflowSummary=summary;},cache:readCache,budget,locks:turnLocks,beginWrites:work?.beginWrites,
           // Do not replace the character's answer with a redundant local report.
@@ -1578,12 +1602,37 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             throw error;
           }
           for(const call of calls)if(!toolTurn?.definitions.some(t=>t.name===call.name))agent.dispatch(call.callId);
+          if(workflow?.historySearch&&calls[0]?.name===historySearch.name){
+            if(calls.length!==1||historySources||!chatContext?.searchHistory||!built.chatRefs)
+              throw new DirectFailure('invalid_tool_arguments',400);
+            validateMemory();
+            toolTurn?.beforeRound();
+            historySources=[];
+            const query=historyQuery(calls[0].arguments);
+            const matches:{ref:string;sender:string;time:string|null;text:string;excerpt?:boolean}[]=[];
+            for(const {ref,time,offset} of chatContext.searchHistory(query)){
+              const key='h'+(matches.length+1);
+              const hit:typeof matches[number]={ref:key,sender:ref.author==='user'?'user':'character',time,text:ref.preview};
+              if(Buffer.byteLength(JSON.stringify(hit.text))>660){
+                // Keep the original source intact for display and receipt verification.
+                const start=Math.max(0,offset-64),end=offset+query.keyword.length+64;
+                hit.text=ref.preview.slice(start,end).replace(/^\p{Surrogate}|\p{Surrogate}$/gu,'');
+                hit.excerpt=true;
+              }
+              if(Buffer.byteLength(JSON.stringify([...matches,hit]))>3200)continue;
+              built.chatRefs.set(key,ref);
+              historySources.push(ref);
+              matches.push(hit);
+            }
+            return [receipt(calls[0],{matches})];
+          }
           if(final&&calls[0]?.name===final.name){
             if(calls.length!==1||chosenMedia||reserved.size||finishedWithTool)throw new DirectFailure('invalid_tool_arguments',400);
             validateMemory();
             toolTurn?.beforeRound();
             const accepted=receipt(calls[0],{status:'accepted'});
-            if(chatActionsEnabled&&built.chatRefs&&chatContext)messageActions=resolveChatActions(built.chatRefs,calls[0].arguments,chatContext);
+            if(chatActionsEnabled&&built.chatRefs&&chatContext)
+              messageActions=resolveChatActions(built.chatRefs,calls[0].arguments,chatContext,singleBubble,historySources??[]);
             finishedWithTool=true;
             return [accepted];
           }
@@ -1651,6 +1700,7 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
           if(pluginTurn?.done())return [];
           const unlocked=(name:string)=>!mcp||work?.available(name)!==false&&canOffer(name,reserved);
           return canRecall?[...available,recallName]:[...available.filter(unlocked),...selections.map(t=>t.name).filter(unlocked),...(chosenMedia?[]:formats.map(f=>f.name)),...(final&&!chosenMedia&&!reserved.size?[final.name]:[]),...memoryTools?.available()??[],...contextReads.names,...pluginTurn?.definitions.map(t=>t.name)??[],
+            ...(workflow?.historySearch?[historySearch.name]:[]),
             ...(callAvailable&&!inviteCall&&unlocked(voiceInvitation.name)?[voiceInvitation.name]:[])];
         },activePackages,(calls,results)=>{
           budget!.batch(calls);
@@ -1704,11 +1754,18 @@ export function registerPrivateChat(app:FastifyInstance,access:LocalAccess,repos
             if(memoryCandidate==='fact'||memoryCandidate==='preference')suggestion=memoryCandidate;
             parsed=messageActions?.withdraw.length&&!visible.reply.length?
               replySchema.extend({reply:z.array(bubble).length(0)}).parse(visible):replySchema.parse(visible);
+            // Keep every character when the usual paragraph separators alone
+            // would push a merged tool reply past the next history item's limit.
+            if(body.input.app?.singleBubble==='enabled'&&Array.isArray(parsed.reply)&&parsed.reply.length>1){
+              const parts=parsed.reply;
+              const room=16000-parts.join('').length;
+              parsed.reply=[parts.join(room>=2*(parts.length-1)?'\n\n':room>=parts.length-1?'\n':'')];
+            }
           }else{
             const visible=parsePrivateReply(output,compatibleAIS);
             parsed=priceOnly?replySchema.parse({reply:orderPriceReply(visible.reply,paidYuan)}):
               // A memory continuation may supply speech only, never inline app actions or profile updates.
-              blockedTool||draftOnly||describeCapabilities||(memoryDialogue||adaptive)&&calls>1?replySchema.parse({reply:visible.reply}):visible;
+              blockedTool||draftOnly||describeCapabilities||historySources||(memoryDialogue||adaptive)&&calls>1?replySchema.parse({reply:visible.reply}):visible;
           }
         }
         catch{return fail(502,'invalid_structured_output');}
