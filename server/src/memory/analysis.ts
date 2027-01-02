@@ -18,13 +18,14 @@ const plan=z.strictObject({
   merge:z.array(entity.extend({merge:z.array(prior).min(2).max(15),reason:text(300)})).max(6),
   update:z.array(entity.extend({update:prior,reason:text(300)})).max(6),
   links:z.array(edge).max(24),
+  profile_markdown:text(12000).nullable().optional(),
   profile:z.array(z.string().regex(/^(?:new|update|merge)[1-6]$/)).max(6).optional()
 }).refine(p=>p.merge.length+p.update.length+p.new.length+Number(!!p.main)<=6);
 export const analysis=z.union([plan,z.strictObject({}).transform(()=>({main:null,new:[],merge:[],update:[],links:[]}))]);
 export type BoundEdge=Omit<z.infer<typeof edge>,'source'|'target'>&{source:string;target:string;refs:{id:string;digest:string}[]};
 export const decision=z.union([analysis,z.strictObject({lookup:text(80).refine(q=>q.trim().length>=2&&!/[|*\x00-\x1f]/.test(q))})]);
-export type Batch={proposed:number;written:number;reused:number;links:number;lookups:number;examined:number};
-export type Extras={sensitive?:boolean;batch?:Batch;cursor?:string;semanticUnavailable?:boolean;links:BoundEdge[];profile?:number[];revision?:number};
+export type Batch={profileStatus?:'off'|'locked'|'budget'|'unavailable'|'unchanged'|'review'|'appended'|'updated'|'stale'|'full';related?:number;candidates?:number;background?:number;proposed:number;written:number;reused:number;links:number;lookups:number;examined:number};
+export type Extras={sensitive?:boolean;batch?:Batch;cursor?:string;semanticUnavailable?:boolean;links:BoundEdge[];profile?:number[];profileDraft?:string;revision?:number};
 
 // References are local to their group. Persist positions only after ordering the entire batch.
 export function unpack(raw:unknown,revision:number){
@@ -39,7 +40,7 @@ export function unpack(raw:unknown,revision:number){
   }
   const resolve=(name:string)=>name.startsWith('prior')?name:'new'+(index(name)+1);
   const extras:Extras={links:p.links.map(e=>({...e,source:resolve(e.source),target:resolve(e.target),refs:[]})),
-    profile:(p.profile??[]).map(index),revision};
+    profile:(p.profile??[]).map(index),...(p.profile_markdown&&{profileDraft:p.profile_markdown}),revision};
   for(const item of p.new)if(item.aliasFor)item.aliasFor=resolve(item.aliasFor);
   return {items,extras};
 }

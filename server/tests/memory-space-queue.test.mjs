@@ -31,6 +31,28 @@ function setup(t){
   return {...f,packets,backgrounds,add,pair,due,poll};
 }
 
+test('Automatic agent retries a failed sub-batch without taking fresh messages below five',async t=>{
+  const f=setup(t);
+  f.configure({retry:true});
+  const ids=Array.from({length:4},(_,i)=>f.pair(i));
+  const id=f.add('Manual train note');
+  await f.action({action:'spaceQueue',space:'private:A',selection:[{id,revision:1}]});
+  await f.poll();f.due();
+  const jobs=f.writer.claimSpace('A');
+  assert.equal(jobs.length,2);
+  const failed=jobs.find(j=>!j.selected);
+  await f.writer.execute('A',jobs.find(j=>j.selected).job,false);
+  f.db.prepare("UPDATE memory_jobs SET state='failed',attempts=1,retry_at=0 WHERE id=?").run(failed.job);
+  const status=await f.action({action:'view',section:'organizer'});
+  assert.equal(status.spaceSchedule.retrying,true);
+  assert.equal(status.spaceQueued,4);
+  f.due();await f.poll();
+  assert.deepEqual(f.packets,[[id],ids]);
+  assert.equal(f.writer.candidatesFor('A',true).length,0);
+  f.pair(8);f.due();await f.poll();
+  assert.equal(f.packets.length,2);
+});
+
 test('One shared clock reschedules both members while each private conversation keeps its own five sources',async t=>{
   const f=setup(t);
   const space=(await f.action({action:'spaceCreate',name:'Team'})).spaces.choices[0].id;

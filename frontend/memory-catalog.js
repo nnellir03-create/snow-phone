@@ -142,8 +142,9 @@ function createMemoryCatalog({modelClient,vectorBinding,glass,tr,view,esc,btn,gr
       btn('catInterval',tr('保存空间计划','Save schedule'))+btn('catCheck',tr('立即检查空间','Check space now')));
     if(glass&&s.screen.key==='schedule')return group(memoryField(policy?'interval':'privateInterval',tr('自动检查间隔（分钟）','Check interval (minutes)'),schedule.interval,'number','min="1" max="1440" required')+
       glass.sub(tr('空间满 5 条后按会话提取。每个会话最多取 20 条。','At five messages, process up to 20 per chat.'))+btn('catInterval',tr('保存空间计划','Save schedule'),'primary'))+
-      group(row(tr('当前空间','Current space'),glass.space(s))+row(tr('候选消息','Candidates'),(s.spaceQueued===5?'5+':s.spaceQueued??0)+tr(' 条',' entries'))+
-        row(tr('下次检查','Next check'),x.due?esc(new Date(x.due).toLocaleString()):tr('等待首次调度','Not yet scheduled')));
+      group(row(tr('当前空间','Current space'),glass.space(s))+row(tr('候选消息','Candidates'),s.spaceQueued==null?'—':(s.spaceQueued===5?'5+':s.spaceQueued)+tr(' 条',' entries'))+
+        row(tr('下次检查','Next check'),x.due?esc(new Date(x.due).toLocaleString()):tr('等待首次调度','Not yet scheduled'))+
+        glass.sub(tr('账号页面需在线并可使用整理模型密钥。到期时不足 5 条会顺延。','Keep the account page online with an available organizer key. Fewer than five candidates carry over.')));
     if(s.screen.key==='schedule')return plan;
     if(s.screen.key!=='vector')return group(link('ranking')+(policy?link('captureRules'):''))+plan;
     const embedding=schedule.embedding??policy?.embedding,provider=x.provider;
@@ -258,12 +259,19 @@ function createMemoryCatalog({modelClient,vectorBinding,glass,tr,view,esc,btn,gr
     const header=group(row(tr('当前角色','Character'),'<span data-keep-language>'+esc(name(role()))+'</span>')+
       '<p class="mem-hint">'+tr('这里列出由你亲口说明的偏好和事实。锁定后，角色不能自动改写这条记忆。来源撤回后会停用。','Preferences and facts based on your messages. A lock blocks automatic edits. Withdrawing evidence disables the entry.')+'</p>');
     const x=s.spaces;
-    const editor=x?group(memoryField('markdown',glass?tr('空间档案','Space profile'):'user.md · '+esc(x.choices.find(c=>c.id===x.space)?.name??tr('角色私有','Private')),
+    const mode=!x?.automatic?tr('手动维护，开启下方开关并保存后才会自动更新。','Manual. Enable updates below and save to allow automatic updates.'):
+      x.locked?tr('档案已锁定，整理不会修改它。','Locked. Automatic changes are paused.'):
+      disabled||!s.effective.auto||s.settings.structure===false?tr('需开启角色读取、自动整理、扩展检索和结构化整理。','Enable reading, auto organization, extended search and structured extraction.'):
+      !s.settings.organizerAgent?tr('仅按依据追加。开启「自动查证与维护」后，Agent 可对照原档案整理。','Append only. Enable Check and maintain memories for profile comparison.'):
+      new TextEncoder().encode(x.markdown).length>s.settings.budget?tr('档案超过角色的读取预算，无法交给整理模型。','The profile exceeds the character’s reading budget.'):
+      s.settings.review||!s.settings.write?tr('当前设置要求审核，档案更新会送审。','Your settings require review before profile updates.'):
+      tr('Agent 会对照原档案自动整理并保存。','The agent uses the current profile and saves updates automatically.');
+    const editor=x?group((glass?glass.sub(mode):'')+memoryField('markdown',glass?tr('空间档案','Space profile'):'user.md · '+esc(x.choices.find(c=>c.id===x.space)?.name??tr('角色私有','Private')),
       x.markdown,'textarea','maxlength="12000" rows="7"')+
-      (glass?'':'<p class="mem-hint">'+tr('开启后，新整理的事实和偏好会追加到此档案。共享空间内的角色可读取档案。锁定只阻止自动更新。',
-      'Automatic updates append newly accepted facts and preferences. Characters bound to this space can read this profile. Locking stops automatic changes.')+'</p>')+
-      (glass?['profileAuto','profileLock'].map((key,i)=>'<label class="row"><span class="grow">'+(i?tr('锁定档案','Lock profile'):tr('按依据自动追加','Append from evidence'))+
-        glass.sub(i?tr('锁定后仍可手动修改。','Manual edits are still available.'):tr('只追加已采纳、有本人陈述依据的事实和偏好。','Only accepted facts and preferences backed by your own words.'))+'</span><input role="switch" type="checkbox" data-fact="'+key+'" '+((i?x.locked:x.automatic)?'checked':'')+'></label>').join(''):
+      (glass?'':'<p class="mem-hint">'+tr('开启后可追加事实和偏好。打开自动查证与维护后，整理模型可按写入设置更新全文。共享空间内的角色可读取档案。锁定只阻止自动更新。',
+      'Updates append supported facts and preferences. Agent maintenance can revise the full profile under your write policy. Characters bound to this space can read this profile. Locking stops automatic changes.')+'</p>')+
+      (glass?['profileAuto','profileLock'].map((key,i)=>'<label class="row"><span class="grow">'+(i?tr('锁定档案','Lock profile'):tr('自动维护档案','Maintain profile automatically'))+
+        glass.sub(i?tr('锁定后仍可手动修改。','Manual edits are still available.'):tr('按你的陈述追加事实和偏好。启用自动查证后，整理模型会读取档案，并按写入设置整理全文。','Append supported facts and preferences. Agent checks send this profile to the organizer model for full updates under your write policy.'))+'</span><input role="switch" type="checkbox" data-fact="'+key+'" '+((i?x.locked:x.automatic)?'checked':'')+'></label>').join(''):
         memoryChoice('profileAuto',tr('自动更新','Auto-update'),String(x.automatic),{false:tr('关闭','Off'),true:tr('开启','On')})+memoryChoice('profileLock',tr('锁定','Lock'),String(x.locked),{false:tr('未锁定','Unlocked'),true:tr('锁定','Locked')}))+
       btn('catProfile',tr('保存档案','Save profile'),'primary')):'';
     return (glass?glass.cap('user.md · '+glass.space(s))+editor+glass.sub(tr('同空间角色可按授权读取档案。原话仅限来源角色查看。','Authorized members may read the profile. Quotes remain private.'))+glass.cap(tr('本人陈述 · ','Your statements · ')+esc(name(role()))):editor+header)+(disabled?status(tr('请先开启读取和扩展检索。','Enable reading and extended search first.')):s.profile.length?

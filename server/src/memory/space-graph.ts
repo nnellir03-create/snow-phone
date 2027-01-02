@@ -193,14 +193,21 @@ export function reviewGraph(w:MemoryWriter,role:string){
 
 // Only temporary references leave the process. Recheck the exact records at dispatch
 // and again after the response, including edits by a different bound character.
-export function graphContext(w:MemoryWriter,role:string,space:string,messages:Evidence[],budget:number,selected=false){
+function explicitFolders(w:MemoryWriter,role:string,space:string){
+  return w.db.prepare('SELECT path FROM memory_folders WHERE space=? AND (role_id IS NULL OR role_id=?) ORDER BY path')
+    .all(space,role).map(row=>String(row.path)).filter(path=>path&&!memoryPrivacyBoundary(path));
+}
+
+export function graphContext(w:MemoryWriter,role:string,space:string,messages:Evidence[],budget:number,selected=false,batch:Evidence[]=[]){
   const policy=w.permissions(role).value;
   const configured=policy.hybrid??spaceDefaults;
   const question=messages.findLast(m=>m.author==='user')?.text??'';
   const reply=messages.findLast(m=>m.author==='char'||m.author==='assistant')?.text??'';
   const searchText=[question.slice(0,800),reply.slice(0,180),
     messages.slice(-12).map(m=>m.text).join('\n').slice(-1200)].filter(Boolean).join('|');
-  const query=normal(searchText);
+  // Account batches can span more than the recent chat window. Check older
+  // candidate names locally without widening the query sent to an encoder.
+  const query=normal([searchText,...batch.filter(m=>m.author==='user').map(m=>m.text)].join('|'));
   const pool=nodes(w,role,space);
   const counts=new Map<string,number>();
   for(const n of pool)counts.set(normal(n.title),(counts.get(normal(n.title))??0)+1);
@@ -250,7 +257,20 @@ export function graphContext(w:MemoryWriter,role:string,space:string,messages:Ev
     if(hits?.length)rank(hits);
     return !!hits;
   };
+  let paths:string[]|undefined;
+  const folders=(limit:number)=>{
+    paths=explicitFolders(w,role,space);
+    const names=[...new Set([...refs.values()].map(n=>n.folder).filter(Boolean).concat(paths))];
+    const result:string[]=[];
+    for(const path of names){
+      if(result.length===32)break;
+      if(Buffer.byteLength(JSON.stringify({folders:[...result,path]}))-1<=limit)result.push(path);
+    }
+    if(result.length)budget-=Buffer.byteLength(JSON.stringify({folders:result}))-1;
+    return result;
+  };
   const verify=()=>{
+    if(paths&&JSON.stringify(paths)!==JSON.stringify(explicitFolders(w,role,space)))invalid();
     if(JSON.stringify(policy)!==JSON.stringify(w.permissions(role).value))invalid();
     if(!refs.size)return;
     const fresh=new Map(nodes(w,role,space).map(n=>[n.id,digest(n)]));
@@ -282,7 +302,7 @@ export function graphContext(w:MemoryWriter,role:string,space:string,messages:Ev
     if(terms.size)lookup([...terms].join('|'));
     return {examined:page.length,cursor:page.at(-1)?.id};
   }
-  return {related,refs,verify,semantic,lookup,maintain};
+  return {related,refs,verify,semantic,lookup,maintain,folders};
 }
 
 export function folderPath(raw:string){
@@ -299,7 +319,7 @@ export const categoryResult=z.array(z.strictObject({reference:z.string().regex(/
 export type CategoryInput={folders:string[];entries:{reference:string;title:string;excerpt:string}[]};
 export function categoryBatch(w:MemoryWriter,role:string,space:string){
   const all=nodes(w,role,space);
-  const folders=[...new Set(all.map(n=>n.folder).filter(Boolean))].sort();
+  const folders=[...new Set([...all.map(n=>n.folder).filter(Boolean),...explicitFolders(w,role,space)])].sort();
   const batch=all.filter(n=>!n.folder).sort((a,b)=>a.created-b.created||a.id.localeCompare(b.id)).slice(0,10);
   const input:CategoryInput={folders:[],entries:[]};
   const budget=w.permissions(role).value.budget;

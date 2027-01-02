@@ -91,7 +91,8 @@ test('Account memory agent • saved private turns → scheduled lookup → veri
     const api=globalThis.SnowPhoneModelClient;
     const ref=await api.memoryRequest('bind',{role,channel:crypto.randomUUID(),order:1});
     const action=operation=>api.memoryRequest('action',{ref,operation});
-    const {settings}=await action({action:'view'});
+    const {settings,spaces}=await action({action:'view'});
+    if(role==='a')await action({action:'spaceProfile',space:spaces.space,revision:spaces.revision,automatic:true,locked:false,markdown:'# Trips'});
     return (await action({action:'settings',value:{...settings,read:true,retrieve:true,recallRole:true,
       writeRole:true,write:true,organize:true,structure:true,review:false,automaticRecall:true,organizerAgent:true}})).effective;
   },role);
@@ -131,6 +132,8 @@ test('Account memory agent • saved private turns → scheduled lookup → veri
   assert.ok(organize[0].messages.some(m=>m.id===source&&m.text===fact));
   assert.equal(organize.length,2,'the organizer must execute its follow-up lookup before proposing');
   assert.equal(organize[1].lookup.query,'Cedar');
+  assert.equal(organize[0].profile_markdown,'# Trips');
+  assert.equal(organize[1].profile_markdown,'# Trips');
   const jobs=db.prepare("SELECT id,state,candidates FROM memory_jobs WHERE role_id='a' AND mode='auto'").all();
   assert.equal(jobs.length,1);
   assert.equal(jobs[0].state,'done');
@@ -146,6 +149,10 @@ test('Account memory agent • saved private turns → scheduled lookup → veri
   await batch.waitFor();
   assert.match(await batch.innerText(),/记忆提案 1 · 关系提案 0 · 写入 1 · 复用 0/);
   assert.match(await batch.innerText(),/追加查询 1/);
+  assert.match(await batch.innerText(),/user.md · 没有新内容/);
+  assert.match(await batch.innerText(),/本批候选 5 · 背景消息 /);
+  assert.deepEqual(organize[0].recent,organize[1].recent);
+  assert.ok(organize[0].recent.some(ref=>ref.startsWith('b')));
   if(out)await page.screenshot({path:join(out,'batch.png')});
   await open('a');
   const saved=await send(query);

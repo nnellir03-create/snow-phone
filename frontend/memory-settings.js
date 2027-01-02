@@ -122,7 +122,7 @@ function createMemorySettings({glass,tr,group,row,esc,toggle,btn,status,nativeSt
       '<label class="mem-row">'+tr('记忆预算（字节，含格式）','Memory budget (bytes including formatting)')+'<input type="number" required min="1" max="8000" data-mem-field="budget" value="'+d.budget+'"></label>'+
       '<p class="mem-hint">'+tr('可设为 1–8000 字节。即使条数未满，放不下的整条记忆也会跳过。','Set 1–8,000 bytes. Entries that do not fit are skipped even if the item limit has not been reached.')+'</p>'+
       toggle('retry',tr('失败重试','Retry failures'),d.retry))+saveButton;
-    return group(toggle('read',s.replyQueue?tr('允许读取','Allow reading'):tr('自动读取','Auto read'),d.read,s.replyQueue?tr('角色可按需查证。普通私聊不会每轮自动检索。','Allows on-demand lookups in private chats.'):tr('回复前查找相关记忆','Find memories before replying'))+
+    return group(toggle('read',s.replyQueue?tr('允许读取','Allow reading'):tr('自动读取','Auto read'),d.read,s.replyQueue?tr('角色可按需查证。自动检索由「私聊每轮召回」控制。','Allows on-demand lookups. Automatic searches use the Recall on each private turn setting.'):tr('回复前查找相关记忆','Find memories before replying'))+
       toggle('organize',tr('自动整理','Auto organize'),d.organize,
         /* standalone */s.replyQueue?/* end standalone */tr('按空间计划整理。是否直接入库由高级设置单独控制。','Runs on the space schedule. Direct saving is controlled separately in Advanced settings.')/* standalone */:
         s.settings.organize&&(!s.settings.write||s.settings.review)?tr('原有审核设置已保留，可在高级设置中开启直接入库。','Review is still on. Enable direct saving in Advanced settings.'):
@@ -286,7 +286,7 @@ function createMemorySettings({glass,tr,group,row,esc,toggle,btn,status,nativeSt
         if(glass&&s.screen.key==='organizer'){
           const first=log.review?.[0],count=log.review?.length||0;
           return btn('proposal:'+esc(log.job),'<span class="orange">'+(log.history?tr('历史重整','History'):log.selected?tr('手选提取','Selected messages'):tr('自动提取','Automatic extraction'))+'</span>'+
-            '<div class="summaryRow"><div class="grow"><strong data-keep-language>'+esc(first?.unavailable?tr('依据不可用','Evidence unavailable'):first?.title||tr('待审核记忆','Review memory'))+'</strong>'+
+            '<div class="summaryRow"><div class="grow"><strong data-keep-language>'+esc(first?.unavailable?tr('依据不可用','Evidence unavailable'):first?.title||(log.profileDraft?tr('更新空间档案 user.md','Update user.md'):tr('待审核记忆','Review memory')))+'</strong>'+
             glass.sub(count+tr(' 条记忆',' memories')+(log.reviewLinks?.length?' · '+log.reviewLinks.length+tr(' 条关系',' links'):'')+
               (first?.merge?' · '+first.merge.length+tr(' 条合并为 1 条',' into 1'):''))+'</div></div>','box reviewcard');
         }
@@ -315,12 +315,12 @@ function createMemorySettings({glass,tr,group,row,esc,toggle,btn,status,nativeSt
           (s.settings.retrieve===false||s.settings.structure===false));
         if(restricted)return group(status(tr('权限或结构化设置已变化，本批内容暂不可用。','Permissions or structure settings changed. This batch is unavailable.'))+
           btn('approve:'+i,tr('确认整批写入','Approve batch'),'soft','disabled')+btn('reject:'+i,tr('忽略','Dismiss'),'soft',disabled));
-        const locked=relations.some(r=>!r)||log.review.some(m=>m.unavailable||m.graph?.refs.some(r=>!mergeRecord(r.id))||
+        const locked=log.profileDraftBlocked||relations.some(r=>!r)||log.review.some(m=>m.unavailable||m.graph?.refs.some(r=>!mergeRecord(r.id))||
           m.merge?.some(id=>!mergeRecord(id)||mergeRecord(id).locked)||m.link&&['corrects','conflict','duplicate'].includes(m.link.type)&&s.items.some(i=>i.id===m.link.target&&i.locked));
         const plan=glass&&log.review.length===1&&log.review[0].merge?.length?log.review[0]:null;
         const footer=glass?'<div class="shortActions"><div class="pair">'+btn('reject:'+i,tr('忽略整批','Dismiss batch'),'soft',disabled)+
           btn('approve:'+i,tr('确认写入','Approve batch'),'primary',locked?'disabled':disabled)+'</div></div>':'';
-        if(plan&&!locked&&!log.reviewLinks?.length&&!log.profileEntries?.length&&!log.profileSkipped){
+        if(plan&&!log.profileDraft&&!locked&&!log.reviewLinks?.length&&!log.profileEntries?.length&&!log.profileSkipped){
           const originals=plan.merge.map(mergeRecord);
           const edges=(s.facts?.edges||[]).filter(e=>plan.merge.includes(e.source)||plan.merge.includes(e.target));
           return glass.cap((log.history?tr('历史重整','History'):log.selected?tr('手选提取','Selected'):tr('自动提取','Auto'))+tr(' · 整批审核',' · Batch review'),
@@ -373,7 +373,9 @@ function createMemorySettings({glass,tr,group,row,esc,toggle,btn,status,nativeSt
             (prior?'<span data-keep-language>'+esc(prior.text)+'</span>':tr('旧记录不可用','Prior record unavailable'))):'');
         }).join('')+
         relations.map(r=>r||status(tr('无法核对关系两端，请重新整理。','The endpoints cannot be verified. Run organization again.'))).join('')+
-        (log.profileSkipped?status(tr('档案授权、锁或版本已变化，本批不会追加档案。','Profile access, lock or revision changed. This batch will not append to the profile.')):'')+
+        (log.profileDraft?'<strong>'+tr('当前档案','Current profile')+'</strong><p style="white-space:pre-wrap;overflow-wrap:anywhere" data-keep-language>'+esc(log.profileBefore||'—')+'</p>'+
+          '<strong>'+tr('待确认的完整档案','Proposed full profile')+'</strong><p style="white-space:pre-wrap;overflow-wrap:anywhere" data-keep-language>'+esc(log.profileDraft)+'</p>':'')+
+        (log.profileSkipped?status(tr('档案授权、锁或版本已变化，无法应用原档案提案。','Profile access, lock or revision changed. The previous profile proposal cannot be applied.')):'')+
         (log.profileEntries||[]).map(j=>status(tr('追加到档案','Append to profile')+' · '+esc(log.review[j].content))).join('')+
         (locked?status(tr('关联的档案已锁定或不可用。请核对原记录。','A related record is locked or unavailable. Check the original records.')):'')+
         (glass?'':btn('approve:'+i,s.replyQueue?tr('确认整批写入','Approve batch'):tr('确认写入','Approve'),'soft',locked?'disabled':disabled)+btn('reject:'+i,tr('忽略','Dismiss'),'soft',disabled)))+footer;

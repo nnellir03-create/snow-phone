@@ -32,7 +32,7 @@ import {currentFiles,qualifierMatch} from './vault-index.ts';
 import {fuse,LocalIndex,standardWeights,topical,spaceWeightsSchema,weightsSchema} from './hybrid.ts';
 import {factStamp,editFacts,evidenceGuard,factActions,factQuery,factRows,factView,groupSources,hasFacts,rankFacts,saveVersion,
   snapshotEvidence,type SnapshotEvidence} from './facts.ts';
-import {automaticWeights,applySpace,members,resolveBinding,sharedSpace,spaceActions,spaceId,spaceLinks,spaceOptions,spacePolicy,spaceProfile,spaceView,vectorStore} from './spaces.ts';
+import {automaticWeights,applySpace,members,resolveBinding,sharedSpace,spaceActions,spaceClock,spaceId,spaceLinks,spaceOptions,spacePolicy,spaceProfile,spaceView,vectorStore} from './spaces.ts';
 import {applyCatalog,editStamps,catalog,catalogActions,checkMaterials,documentInfo,materialMatches,materialRows,
   materials,materialSource,profile,receiptScope,saveMaterial,tagged} from './catalog.ts';
 
@@ -75,7 +75,8 @@ const operation=z.discriminatedUnion('action',[
     .refine(op=>!op.summary||!op.section),
   z.strictObject({action:z.literal('run'),selection:z.array(z.strictObject({id:key,revision:z.int().nonnegative()})).min(1).max(20).optional()}),
   z.strictObject({action:z.enum(['backup','archiveRole'])}),
-  z.strictObject({action:z.enum(['approve','retry','reject','splitFailed']),job:z.uuid()}),
+  z.strictObject({action:z.literal('approve'),job:z.uuid(),profileRevision:z.int().nonnegative().optional()}),
+  z.strictObject({action:z.enum(['retry','reject','splitFailed']),job:z.uuid()}),
   z.strictObject({action:z.literal('settings'),value:spaceSettings.partial({idle:true,interval:true})}),
   z.strictObject({action:z.literal('turn'),message:key}),
   z.strictObject({action:z.literal('save'),message:key}),
@@ -953,7 +954,7 @@ export class MemoryService{
       .get(role,attempt,spaceId(w,role));
     if(row)return turnTrace.safeParse(JSON.parse(String(row.data))).data;
   }
-  recordSkippedRecall(role:string,turn:string,attempt:string,message:string,reason:'privacy'|'disabled'){
+  recordSkippedRecall(role:string,turn:string,attempt:string,message:string,reason:'privacy'|'skipped'){
     const w=this.writer;
     if(!w.account)return;
     const {read,value}=w.permissions(role);
@@ -1273,7 +1274,16 @@ export class MemoryService{
         {title:m.title,space:m.space,updated:m.updated,...meta.get(m.id)}}:documentInfo(m,meta));
     const library={...common,items,documents,...w.account&&{currentSpace:spaceId(w,role),
       ...part==='library'&&{libraryFolders:spaceView(w,role,all).folders}}};
-    const management=()=>({...w.account&&{spaces:{...spaceView(w,role,all),stamp:factStamp(w,role,stamps),provider:this.cloud?.available()??null,embeddingSlot:hash(spaceId(w,role)),independent:this.cloud?.available(true,hash(spaceId(w,role)))??null,configRevision:this.cloud?.revision?.()}},profile:profile(w,role,ownerRows,meta,checks),rebuilds:rebuildView(w,role),transfers:transfers(w,role,all)});
+    const scheduleState=()=>{
+      if(!w.account)return {};
+      const space=spaceId(w,role),allowed=this.deviceAllowed??(()=>true);
+      const {count:spaceQueued,retrying}=w.queueState(role,allowed);
+      const due=spaceClock(w,space).due;
+      const status=!auto?'paused':!allowed(role)||!w.mayExtract(role)||!w.mayAutoWrite(role)?'permission':
+        !w.modelReady('memory-organize')?'model':spaceQueued<5&&!retrying?'collecting':due===undefined?'pending':due>Date.now()?'scheduled':'due';
+      return {spaceQueued,spaceSchedule:{status,due,...retrying&&{retrying}}};
+    };
+    const management=()=>({...w.account&&{...scheduleState(),spaces:{...spaceView(w,role,all),stamp:factStamp(w,role,stamps),provider:this.cloud?.available()??null,embeddingSlot:hash(spaceId(w,role)),independent:this.cloud?.available(true,hash(spaceId(w,role)))??null,configRevision:this.cloud?.revision?.()}},profile:profile(w,role,ownerRows,meta,checks),rebuilds:rebuildView(w,role),transfers:transfers(w,role,all)});
     if(part==='library'||part==='manage'){
       const factIds=read&&value.retrieve?factRows(w,role,ownerRows,true,checks).map(r=>r.id):[];
       return {...library,factIds,...(part==='manage'&&management())};
@@ -1304,8 +1314,9 @@ export class MemoryService{
       const stale=w.account&&review&&(!sources.length||sources.some(s=>
         w.source(role,String(s.message),j.mode==='auto'||j.mode==='selected')?.revision!==s.revision));
       const blocked=stale||w.account&&review&&(j.reviewSpace!==currentProfile?.space||j.mode==='selected'&&!read);
-      const profileSkipped=!!(currentProfile&&draft?.extras?.profile?.length&&
-        (!read||!value.retrieve||value.structure===false||!currentProfile.automatic||currentProfile.locked||
+      const profileSkipped=!!(currentProfile&&(draft?.extras?.profile?.length||draft?.extras?.profileDraft)&&
+        (blocked||!read||!value.retrieve||value.structure===false||!currentProfile.automatic||currentProfile.locked||
+          draft.extras.profileDraft&&(!auto||!value.write||!('organizerAgent' in value&&value.organizerAgent))||
           draft.extras.revision!==currentProfile.revision));
       const entries=profileSkipped?[]:draft?.extras?.profile;
       const projection=graph||blocked?projectGraph(blocked?undefined:j.reviewSpace,review,draft.extras?.links??[],entries):
@@ -1316,17 +1327,18 @@ export class MemoryService{
         ...(w.canSplit(j)&&{canSplit:true}),
         ...(j.semanticUnavailable&&{semanticUnavailable:true}),
         ...w.account&&j.batch&&{batch:JSON.parse(String(j.batch))},
-        ...profileSkipped&&{profileSkipped},...projection};
+        ...profileSkipped&&{profileSkipped,...draft?.extras?.profileDraft&&{profileDraftBlocked:true}},...draft?.extras?.profileDraft&&!profileSkipped&&!projection.review.some((item:{unavailable?:boolean})=>item.unavailable)&&{
+          profileDraft:draft.extras.profileDraft,profileRevision:draft.extras.revision,profileBefore:currentProfile?.markdown},...projection};
     }),
       ...recalls.map(r=>({time:Number(r.created),type:'recall',tokens:r.tokens,...(r.toolOnly?{toolOnly:true}:{}),...(r.diagnostics?{diagnostics:r.diagnostics}:{}),reason:last&&last.attempt===r.attempt?last.reason:undefined,injected:w.account?r.injected:JSON.parse(String(r.injected))}))].sort((a,b)=>b.time-a.time);
     const queued=w.account?w.candidatesFor(role,true).length:0;
     const pending=Number(w.pending(role,true)[0]?.total);
     if(part==='organizer')return {...common,items:items.filter(i=>!i.material?.space||i.readable&&!i.hidden&&!i.archived),
       logs,facts,pending,queued,
-      ...w.account&&{organizerSpace:spaceId(w,role),spaceQueued:w.spaceProgress(role,this.deviceAllowed??(()=>true))},
+      ...w.account&&{organizerSpace:spaceId(w,role),...scheduleState()},
       selectable:w.account&&auto&&read?w.candidatesFor(role).map(({id,revision,text})=>({id,revision,preview:Array.from(text).slice(0,100).join('')})):[]};
     return {...library,...indexInfo(allowed),...management(),logs,facts,pending,...w.account&&{
-      queued,organizerSpace:spaceId(w,role),spaceQueued:w.spaceProgress(role,this.deviceAllowed??(()=>true))}};
+      queued,organizerSpace:spaceId(w,role)}};
   }
   private async savedResult(role:string,job:string,check:()=>string){
     const w=this.writer;
@@ -1607,6 +1619,14 @@ export class MemoryService{
         return fail(409,'memory_job_state');
       if(!job||w.jobState(job)!==(op.action==='approve'?'review':'failed'))return fail(409,'memory_job_state');
       w.prepareWrite();
+      if(op.action==='approve'&&w.account&&job.candidates){
+        const extras=JSON.parse(String(job.candidates))?.extras;
+        if(extras?.profileDraft){
+          const current=spaceProfile(w,role);
+          if(op.profileRevision!==extras.revision)return fail(409,'memory_change_unconfirmed');
+          if(current.revision!==op.profileRevision||!current.automatic||current.locked)return fail(409,'memory_stale');
+        }
+      }
       const extraction=job.mode!=='manual'&&job.candidates===null;
       if(await w.execute(role,op.job,op.action==='approve',check,extraction?signal:undefined)==='renewed')this.forRole(role).invalidate(role);
       if(op.action==='retry'&&job.mode==='manual')return saved(op.job);

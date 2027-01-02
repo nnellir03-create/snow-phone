@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {MemoryExtractor} from '../dist/memory/jobs.js';
+import {MemoryExtractor,MemoryScheduler} from '../dist/memory/jobs.js';
 import {memoryFixture,extractClaim} from './memory-15-fixture.mjs';
 import {materials} from '../dist/memory/catalog.js';
 
@@ -23,8 +23,175 @@ function fixture(t){
   const f=memoryFixture(t,{account:true,extractor});
   f.configure({organize:true,structure:true,budget:8000,organizerAgent:true});
   async function run(text,fn){reply=fn;f.add(text);return extractClaim(f)}
-  return {...f,calls,run};
+  return {...f,calls,run,respond:fn=>{reply=fn}};
 }
+const profileAction=(revision,markdown,locked=false,automatic=true)=>({
+  action:'spaceProfile',space:'private:A',revision,markdown,locked,automatic
+});
+const manage=f=>f.action({action:'view',section:'manage'});
+test('Space agent reads the authorized Markdown, appends a cited preference once and reports the outcome',async t=>{
+  const f=fixture(t);
+  await f.action(profileAction(0,'# Notes\nKeep this text.'));
+  const text='I prefer jasmine tea.';
+  const run=()=>f.run(text,({messages})=>({...plan,new:[{...claim(messages.at(-1),'Tea').new[0],domain:'preference'}]}));
+  const first=await run();
+  assert.equal(f.calls[0].input.profile_markdown,'# Notes\nKeep this text.');
+  assert.equal(first.logs[0].batch.profileStatus,'appended');
+  assert.equal((await manage(f)).spaces.markdown,'# Notes\nKeep this text.\n- '+text);
+  const second=await run();
+  assert.equal(second.logs[0].batch.profileStatus,'unchanged');
+  assert.equal((await manage(f)).spaces.revision,2);
+});
+test('Automatic agent saves a full profile without a review click and uses it in the next batch',async t=>{
+  const f=fixture(t);
+  f.configure({write:true,review:false});
+  await f.action(profileAction(0,'# Drinks'));
+  const next='# Drinks\nI prefer green tea.';
+  const result=await f.run('I prefer green tea.',()=>({...plan,profile_markdown:next}));
+  assert.equal(result.logs[0].type,'done');
+  assert.equal(result.logs[0].batch.profileStatus,'updated');
+  assert.equal((await manage(f)).spaces.markdown,next);
+  await f.run('I still prefer green tea.',()=>({...plan,profile_markdown:next}));
+  assert.equal(f.calls.at(-1).input.profile_markdown,next);
+  assert.equal((await manage(f)).spaces.revision,2);
+});
+for(const [label,user,change] of [
+  ['unrelated source','I prefer green tea.','Alex is my spouse.'],
+  ['only character background','I prefer green tea.','I like coffee.'],
+  ['relationship supplied by user','Alex is my spouse.','Alex is my spouse.'],
+  ['sensitive statement in a preference','I like my spouse Alex.','I like my spouse Alex.'],
+  ['second relationship in Chinese','我喜欢喝茶。小林是我哥。','我喜欢喝茶。小林是我哥。'],
+  ['second relationship in English','I prefer tea. Alex is my dad.','I prefer tea. Alex is my dad.'],
+  ['second fact','我喜欢喝茶。我住在杭州。','我喜欢喝茶。我住在杭州。'],
+  ['joined facts','I prefer tea and I live in Paris.','I prefer tea and I live in Paris.'],
+  ['joined Chinese facts','我喜欢喝茶而且住在杭州。','我喜欢喝茶而且住在杭州。'],
+  ['lost existing notes','I like tea.','I like tea.']
+])test('Automatic profile checks '+label,async t=>{
+  const f=fixture(t);
+  f.configure({write:true,review:false});
+  const before='# Drinks\nKeep my notes.';
+  await f.action(profileAction(0,before));
+  if(label==='only character background')f.add(change,{author:'char',extra:{author:'char'}});
+  const result=await f.run(user,()=>({...plan,profile_markdown:label==='lost existing notes'?change:before+'\n- '+change}));
+  if(label==='only character background')assert.ok(f.calls[0].input.background.some(r=>r.text===change&&r.author==='char'));
+  assert.equal((await manage(f)).spaces.markdown,before);
+  assert.equal(result.logs[0].type,'review');
+});
+test('Space agent sends independent Markdown changes to explicit user review',async t=>{
+  const f=fixture(t);
+  f.configure({review:true});
+  await f.action(profileAction(0,'# Original'));
+  const next='# Original\n\n## Tea\nI prefer green tea.';
+  const result=await f.run('I prefer green tea.',()=>({...plan,profile_markdown:next}));
+  const draft=result.logs.find(l=>l.type==='review');
+  assert.equal(draft?.profileDraft,next);
+  assert.equal((await manage(f)).spaces.markdown,'# Original');
+  await assert.rejects(f.action({action:'approve',job:draft.job}),/memory_change_unconfirmed/);
+  await f.action({action:'approve',job:draft.job,profileRevision:draft.profileRevision});
+  assert.equal((await manage(f)).spaces.markdown,next);
+  assert.equal(materials(f.writer,'A').length,0);
+});
+test('Space agent never transmits a locked, disabled or over-budget profile',async t=>{
+  for(const [locked,automatic,budget] of [[true,true,8000],[false,false,8000],[false,true,4]]){
+    const f=fixture(t);
+    f.configure({budget});
+    await f.action(profileAction(0,'Secret profile',locked,automatic));
+    await f.run('A normal conversation.',()=>({}));
+    assert.doesNotMatch(JSON.stringify(f.calls[0].input),/Secret profile/);
+    assert.equal((await manage(f)).spaces.markdown,'Secret profile');
+  }
+});
+test('Space agent ignores stale drafts and strips old profile text from review after a lock',async t=>{
+  const f=fixture(t);
+  await f.action(profileAction(0,'Original'));
+  f.configure({review:true});
+  const result=await f.run('Tea is my favorite.',()=>({...plan,profile_markdown:'Private new proposal'}));
+  const draft=result.logs.find(l=>l.type==='review');
+  await f.action(profileAction(1,'Manual content',true));
+  const view=await f.action({action:'view',section:'organizer'});
+  assert.doesNotMatch(JSON.stringify(view),/Private new proposal|Original/);
+  await assert.rejects(f.action({action:'approve',job:draft.job,profileRevision:1}),/memory_stale/);
+  await f.action({action:'reject',job:draft.job});
+  assert.equal((await manage(f)).spaces.markdown,'Manual content');
+});
+test('Space agent keeps the current profile private across bindings and preserves explicit opt-outs',async t=>{
+  const f=fixture(t);
+  await f.action(profileAction(0,'Private notes'));
+  const shared=(await f.action({action:'spaceCreate',name:'Tea room'})).spaces.choices[0].id;
+  await f.action({action:'spaceBind',target:shared});
+  await f.action({...profileAction(0,'Shared notes'),space:shared});
+  await f.run('I like mint.',({messages})=>({...plan,new:[{...claim(messages[0],'Mint').new[0],domain:'preference'}],profile:[]}));
+  assert.equal(f.calls[0].input.profile_markdown,'Shared notes');
+  assert.doesNotMatch(JSON.stringify(f.calls),/Private notes/);
+  assert.equal((await manage(f)).spaces.markdown,'Shared notes');
+  await f.action({action:'spaceBind',target:'private'});
+  assert.equal((await manage(f)).spaces.markdown,'Private notes');
+});
+test('Space agent considers early candidates and private folders without leaking other spaces',async t=>{
+  const f=fixture(t);
+  await f.run('Juniper meets on Fridays.',({messages})=>claim(messages[0],'Juniper'));
+  const id=(await f.action({action:'spaceCreate',name:'Other'})).spaces.choices[0].id;
+  await f.action({action:'spaceBind',target:id});
+  await f.action({action:'spaceFolder',space:id,path:'Other space'});
+  await f.action({action:'spaceBind',target:'private'});
+  await f.action({action:'spaceFolder',space:'private:A',path:'Trips/Family'});
+  f.add('Juniper now meets on Mondays.');
+  for(let i=0;i<13;i++)f.add('Coffee with milk '+i);
+  await f.run('Sunny day.',()=>({}));
+  const packet=f.calls.at(-1).input;
+  assert.ok(packet.related?.some(r=>r.title==='Juniper'));
+  assert.ok(packet.folders.includes('Trips/Family'));
+  assert.ok(!packet.folders.includes('Other space'));
+});
+test('Space agent rechecks profile edits during model work and does not infer another person’s preferences',async t=>{
+  const f=fixture(t);
+  await f.action(profileAction(0,'Original'));
+  await f.run('My sister likes tea.',({messages})=>({...plan,new:[{...claim(messages[0],'Tea').new[0],domain:'preference'}]}));
+  assert.equal((await manage(f)).spaces.markdown,'Original');
+  await assert.rejects(f.run('I like plums.',async({messages})=>{
+    // Simulate a separate writer without waiting on the active extraction's action queue.
+    assert.equal(f.db.prepare('UPDATE memory_spaces SET markdown=?, locked=1, revision=revision+1 WHERE id=? AND revision=1')
+      .run('New manual profile','private:A').changes,1);
+    return {...claim(messages.at(-1),'Plums'),profile:['new1']};
+  }));
+  assert.equal((await manage(f)).spaces.markdown,'New manual profile');
+  assert.ok(!materials(f.writer,'A').some(n=>n.title==='Plums'));
+});
+test('Scheduled organizer reconstructs the last ten messages in order and saves a shared event',async t=>{
+  const f=fixture(t);
+  f.configure({review:false,write:true,automaticRecall:true});
+  const scheduler=new MemoryScheduler(f.writer);
+  await f.action(profileAction(0,'# Trips'));
+  const history=[];
+  for(let i=0;i<6;i++){
+    const text='I watched the Cedar sunset '+i;
+    const turn=f.add(text,{hours:0,extra:{author:'user'}});
+    f.add('I remember '+i,{hours:0,author:'char',turn,extra:{author:'char'}});
+    history.push(text,'I remember '+i);
+  }
+  f.respond(({messages})=>({...plan,profile_markdown:'# Trips\nI watched the Cedar sunset 5.',main:{...claim(messages.at(-1),'Cedar sunset').new[0],domain:'event'}}));
+  await scheduler.tick(r=>r==='A');
+  assert.equal(f.calls.length,0);
+  assert.equal((await manage(f)).spaceQueued,5);
+  assert.equal((await manage(f)).spaceSchedule.status,'scheduled');
+  f.db.prepare("UPDATE memory_space_clock SET due=0 WHERE space='private:A'").run();
+  await scheduler.tick(r=>r==='A');
+  assert.equal(f.calls.length,1);
+  const {body,input}=f.calls[0];
+  assert.equal(input.messages.length,6);
+  assert.deepEqual(input.recent.map(ref=>(ref[0]==='m'?input.messages:input.background)[Number(ref.slice(1))-1].text),history.slice(-10));
+  assert.match(body.messages[0].content,/shared experience/i);
+  const view=await f.action({action:'view'});
+  assert.equal(view.logs[0].batch.written,1);
+  assert.equal(view.logs[0].batch.candidates,6);
+  assert.equal(view.logs[0].batch.profileStatus,'updated');
+  assert.equal(view.spaces.markdown,'# Trips\nI watched the Cedar sunset 5.');
+  assert.equal(view.logs[0].batch.background,6);
+  assert.equal(materials(f.writer,'A').length,1);
+  await scheduler.tick(r=>r==='A');
+  assert.equal(f.calls.length,1);
+});
+
 test('Account organizer can request additional evidence, then stop with a batch-specific receipt',async t=>{
   const f=fixture(t);
   const view=await f.run('Cedar opens at noon',({messages,lookup})=>{

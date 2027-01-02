@@ -12,7 +12,7 @@ import {automaticMemoryBoundary,notePrivacyBoundary,memoryPrivacyBoundary,scoped
 import {safeSenseText} from '../core/sense-text.ts';
 import type {ProfileRepository} from '../business/profile-repository.ts';
 import {CharacterMemoryManager,contentFingerprint as fingerprintOf,hash,type RuntimeConfig,type AccountReview,type Bucket,type OBAdapter} from './ob.ts';
-import {appendProfile,members,sharedSpace,spaceClock,spaceId,spaceProfile,spacePolicy} from './spaces.ts';
+import {appendProfile,applySpace,members,sharedSpace,spaceClock,spaceId,spaceProfile,spacePolicy} from './spaces.ts';
 import {ownerDigest} from './account-recall.ts';
 import {analysis,decision,domains,unpack,type Extras,type Batch} from './analysis.ts';
 import {spaceWeightsSchema,weightsSchema} from './hybrid.ts';
@@ -70,12 +70,36 @@ function consolidate(items:Candidate[]){
   }
   return [...distinct.values()];
 }
+// Profile-only responses have no entity graph to validate. Match each new
+// line against a whole user source, never background, old notes or a substring.
+function directProfileChange(before:string,after:string,messages:Source[],items:Candidate[]){
+  const lines=(s:string)=>s.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+  const old=lines(before);
+  let kept=0;
+  for(const line of lines(after)){
+    if(line===old[kept]){kept++;continue}
+    const claim=line.replace(/^[-*] +/u,'');
+    const source=messages.find(m=>m.author==='user'&&(m.text.trim()===claim||
+      /[.。]$/u.test(claim)&&m.text.trim()===claim.slice(0,-1)));
+    if(!source||notePrivacyBoundary(claim)||/[?？\r\n]/u.test(claim)||profileSensitive(claim))return false;
+    // Only a single short preference phrase may stand alone without an entity.
+    const simple=/^我(?:更|最|一直|通常|平时)?(?:喜欢|喜歡|偏爱|偏愛|爱吃|愛吃|习惯|習慣|不喜欢|不喜歡)([\p{Script=Han}]{1,12})[。.]?$/u.exec(claim);
+    const preference=simple?!/我|你|他|她|是|有|住|在|也|但|还|還|而|并|並|且|和|与|與|又|就|因为|所以|然后|然後|已经|已經|叫|爸|妈|媽|哥|弟|姐|妹|爹|娘/u.test(simple[1]):
+      /^I (?:prefer|like|love|enjoy|dislike) [a-z]+(?: [a-z]+){0,3}[.]?$/iu.test(claim)&&
+      !/\b(?:and|or|but|also|then|because|that|who|while|with|when|as|so|i|we|you|she|he|they|my|our|his|her|their|is|am|are|was|were|have|has|live|lives)\b/iu.test(claim.slice(2));
+    if(!preference&&!items.some(i=>!i.aliasFor&&['event','fact','preference'].includes(i.domain)&&
+      i.content.trim()===source.text.trim()&&i.sources.includes(source.id)))return false;
+  }
+  return kept===old.length;
+}
+const profileSensitive=(s:string)=>/我哥|我弟|我姐|我妹|我爸|我妈|配偶|伴侣|伴侶|恋人|戀人|老婆|老公|丈夫|妻子|爱人|愛人|对象|對象|男女朋友|男友|女友|朋友|结婚|結婚|离婚|離婚|分手|订婚|訂婚|情侣|情侶|家人|父母|爸爸|妈妈|母亲|父亲|兄弟|姐妹|儿子|女儿|取消|完成|改期|\b(?:dad|mom|mum|spouse|partner|wife|husband|boyfriend|girlfriend|friend|fianc[eé]e?|married|marry|dating|divorc\w*|engaged|sibling|sister|brother|parents?|mother|father|daughter|son|cancelled|canceled|completed|rescheduled)\b/iu.test(s);
 type Background={author:string;text:string};
-type Organizer={batch:Pick<Batch,'examined'|'lookups'>;lookup:(query:string,limit:number)=>number;cursor?:string};
+type Organizer={recent:string[];context:{profile_markdown?:string;folders?:string[]};batch:Pick<Batch,'examined'|'lookups'>;lookup:(query:string,limit:number)=>number;cursor?:string};
 type Scope={role:string;job:string;check:()=>unknown;verifySend?:boolean;signal?:AbortSignal};
 type Extraction=Scope&{related?:Prior[];preferences?:string;native?:boolean;shared?:boolean;accountGraph?:boolean;
   profileEnabled?:boolean;background?:Background[];organizer?:Organizer};
-const serialize=(messages:Source[],related?:Prior[],selectionPreferences?:string,background?:Background[])=>JSON.stringify({messages,
+const serialize=(messages:Source[],related?:Prior[],selectionPreferences?:string,background?:Background[],recent?:string[],context?:Organizer['context'])=>JSON.stringify({messages,...context,
+  ...(recent?.length?{recent}:{}),
   ...(background?.length?{background}:{}),
   ...(selectionPreferences?{selectionPreferences}:{}),...(related?.length?{related}:{})});
 export const extractionSize=(messages:Source[],preferences?:string)=>Buffer.byteLength(serialize(messages,undefined,preferences));
@@ -115,10 +139,11 @@ export class MemoryExtractor {
     let lookup:{query:string;added:number}|undefined;
     let remaining=inputLimit,tokens=Math.min(snapshot.parameters.tokens??2000,2000);
     const base=memoryPromptsV1.analysis+memoryPromptsV1.organizer+
+      (agent.context.profile_markdown!==undefined?memoryPromptsV1.spaceAgentProfile:'')+
       (scope.profileEnabled?memoryPromptsV1.analysisProfile:'')+(scope.preferences?memoryPromptsV1.preferences:'');
     for(let step=0;step<3;step++){
       check();
-      const packet=serialize(messages,scope.related,scope.preferences,scope.background);
+      const packet=serialize(messages,scope.related,scope.preferences,scope.background,agent.recent,agent.context);
       const data=lookup?JSON.stringify({...JSON.parse(packet),lookup}):packet;
       const bytes=Buffer.byteLength(data);
       remaining-=bytes;
@@ -740,7 +765,7 @@ export class MemoryWriter{
   // queue, including messages claimed before a switch or a process restart.
   private conversation(role:string,now:number){
     const {read,value}=this.permissions(role);
-    const fresh=this.candidatesFor(role,true,undefined,read).map(m=>({...m,job:'',total:1,expires:undefined}));
+    const fresh=this.candidatesFor(role,true,undefined,read).map(m=>({...m,job:'',total:1,expires:undefined,independentRetry:false}));
     const retries=this.db.prepare(`SELECT j.id,j.mode,j.state,j.created,j.candidates IS NOT NULL OR EXISTS(
         SELECT 1 FROM memory_write_records r WHERE r.role_id=j.role_id AND r.job=j.id) AS saved,
         (SELECT count(*) FROM memory_source_map s WHERE s.role_id=j.role_id AND s.job=j.id) AS total
@@ -756,6 +781,7 @@ export class MemoryWriter{
         .some(s=>s.reason||s.author!=='user'))return [];
       return sources.map(s=>({id:String(s.id),revision:Number(s.revision),stamp:Number(s.stamp),
         ordinal:Number(s.ordinal),selected,job,total:Number(r.total),
+        independentRetry:!selected&&r.state==='failed'&&sources.length===Number(r.total),
         expires:r.state==='failed'?Number(r.created)+86400000:undefined}));
     });
     return [...prior,...fresh].sort((a,b)=>Number(a.stamp)-Number(b.stamp)||Number(a.ordinal)-Number(b.ordinal));
@@ -785,10 +811,13 @@ export class MemoryWriter{
       this.mayAutoWrite(r)&&this.mayExtract(r)).map(role=>({role,rows:this.conversation(role,now)}));
   }
   spaceProgress(role:string,allowed:(role:string)=>boolean){
-    if(!allowed(role)||!this.active(role)||!this.permissions(role).auto)return 0;
-    const space=spaceId(this,role);
-    const count=this.plans(space,allowed,Date.now()).reduce((n,chat)=>n+chat.rows.length,0);
-    return Math.min(5,count);
+    return this.queueState(role,allowed).count;
+  }
+  queueState(role:string,allowed:(role:string)=>boolean){
+    if(!allowed(role)||!this.active(role)||!this.permissions(role).auto)return {count:0,retrying:false};
+    const plans=this.plans(spaceId(this,role),allowed,Date.now());
+    const count=plans.reduce((n,chat)=>n+chat.rows.length,0);
+    return {count:Math.min(5,count),retrying:plans.some(c=>c.rows.some(r=>r.independentRetry))};
   }
   // No credentials, model calls or job claims in the minute timer. Leave a
   // ready space due until an authorized request can actually take the work.
@@ -806,7 +835,8 @@ export class MemoryWriter{
       const plans=this.plans(space,allowed,now);
       const count=plans.reduce((n,c)=>n+c.rows.length,0);
       const work=!!this.extractor.maintain&&plans.some(c=>needsMaintenance(this,c.role));
-      if(clock.due!==undefined&&(count>=5||work))due.add(space);
+      const retrying=plans.some(c=>c.rows.some(r=>r.independentRetry));
+      if(clock.due!==undefined&&(count>=5||retrying||work))due.add(space);
       else if(count||work||clock.due!==undefined)this.repo.transaction(()=>clock.advance(now));
     }
     return due;
@@ -825,8 +855,12 @@ export class MemoryWriter{
         clock.advance(now);
         if(clock.due===undefined)return result;
       }
-      if(chats.reduce((n,c)=>n+c.rows.length,0)<5)return result;
-      for(const {role,rows} of chats){
+      const belowThreshold=chats.reduce((n,c)=>n+c.rows.length,0)<5;
+      if(belowThreshold&&!scheduled)return result;
+      for(const chat of chats){
+        // A failed automatic job already met the threshold when first claimed.
+        const {role}=chat;
+        const rows=belowThreshold?chat.rows.filter(r=>r.independentRetry):chat.rows;
         const batch=rows.slice(0,20);
         for(const selected of [true,false]){
           const group=batch.filter(r=>!!r.selected===selected);
@@ -1299,6 +1333,8 @@ export class MemoryWriter{
       let background:Source[]=[];
       const priorRows=new Map<string,Bucket>();
       let graph:ReturnType<typeof graphContext>|undefined;
+      const agentContext:Organizer['context']={};
+      let profileStatus:Batch['profileStatus']=!profile?.automatic?'off':profile.locked?'locked':'unavailable';
       const agentEnabled=!!spaceBatch&&!selected&&extracting&&
         (this.permissions(role).value as z.infer<typeof accountSettings>).organizerAgent;
       const mayCompare=()=>{
@@ -1312,6 +1348,8 @@ export class MemoryWriter{
           sources.some(s=>(grant(String(s.message))??'private:'+role)!==destination.space)||
           background.some(m=>grant(m.id)!==destination.space)))
           throw Error('Memory space changed');
+        if(agentContext.profile_markdown!==undefined&&!isDeepStrictEqual(profile,spaceProfile(this,role)))
+          throw Error('Profile changed during analysis');
         if(agentEnabled&&(revision!==this.revision(role)||graph&&!mayCompare()))throw Error('Organizer permission revoked');
         graph?.verify();
         if(!this.active(role)||selected&&!this.permissions(role).read||organize&&(!this.permissions(role).auto||!authorize&&!this.mayAutoWrite(role)))throw Error('Disabled');
@@ -1415,17 +1453,39 @@ export class MemoryWriter{
           check();
         }
         if(spaceBatch&&destination&&extracting&&mayCompare()){
-          const room=inputLimit-Buffer.byteLength(serialize(messages,undefined,preferences,background.map(({author,text})=>({author,text}))));
           const window=new Map([...background,...messages].map(m=>[m.id,m]));
           const ordered=this.db.prepare(`SELECT id FROM messages WHERE role_id=? AND id IN (SELECT value FROM json_each(?))
             ORDER BY ordinal,bubble,id`).all(role,JSON.stringify([...window.keys()])).map(r=>window.get(String(r.id))!);
-          graph=graphContext(this,role,destination.space,ordered,Math.min(room-32,this.permissions(role).value.budget),selected);
+          // Preserve the order of both speakers without duplicating text or exposing background IDs.
+          const recent:string[]=[];
+          let room=inputLimit-Buffer.byteLength(serialize(messages,undefined,preferences,background.map(({author,text})=>({author,text}))));
+          if(agentEnabled&&background.length){
+            const labels=new Map([...messages.map((m,i)=>[m.id,'m'+(i+1)] as const),
+              ...background.map((m,i)=>[m.id,'b'+(i+1)] as const)]);
+            const windowRefs=ordered.slice(-10).map(m=>labels.get(m.id)!);
+            const cost=Buffer.byteLength(JSON.stringify({recent:windowRefs}))-1;
+            if(cost<=room){recent.push(...windowRefs);room-=cost}
+          }
+          let referenceBudget=this.permissions(role).value.budget;
+          if(agentEnabled&&destination.automatic&&!destination.locked){
+            const cost=Buffer.byteLength(JSON.stringify({profile_markdown:destination.markdown}))-1;
+            if(cost<=room-32&&Buffer.byteLength(destination.markdown)<=referenceBudget){
+              agentContext.profile_markdown=destination.markdown;
+              profileStatus='unchanged';
+              room-=cost;
+              referenceBudget-=Buffer.byteLength(destination.markdown);
+            }else profileStatus='budget';
+          }
+          graph=graphContext(this,role,destination.space,ordered,Math.max(0,Math.min(room-32,referenceBudget)),selected,agentEnabled?messages:[]);
           const weights=this.permissions(role).value.hybrid;
           const semantic=await graph.semantic(check,signal);
           semanticUnavailable=semantic===false&&weights?.lexical===0&&!weights.tags;
           if(agentEnabled){
             const {examined,cursor}=graph.maintain();
-            organizer={lookup:graph.lookup,cursor,batch:{examined,lookups:0}};
+            const remainingRefs=Math.min(room-32,referenceBudget)-Buffer.byteLength(JSON.stringify(graph.related));
+            const folders=graph.folders(Math.min(1024,remainingRefs));
+            if(folders.length)agentContext.folders=folders;
+            organizer={lookup:graph.lookup,cursor,recent,context:agentContext,batch:{examined,lookups:0}};
           }
           if(graph.related.length||organizer)related=graph.related;
         }
@@ -1459,9 +1519,21 @@ export class MemoryWriter{
         const extras:Extras|undefined=batch?.extras;
         if(extras&&semanticUnavailable)extras.semanticUnavailable=true;
         if(extras&&agentEnabled){
-          extras.batch={examined:organizer?.batch.examined??0,lookups:organizer?.batch.lookups??0,
+          extras.batch={profileStatus,related:related?.length??0,candidates:messages.length,background:background.length,examined:organizer?.batch.examined??0,lookups:organizer?.batch.lookups??0,
             proposed:batch.items.length,links:extras.links.length,written:0,reused:0};
           extras.cursor=organizer?.cursor;
+        }
+        if(extras&&!row.candidates){
+          if(agentContext.profile_markdown===undefined||extras.profile?.length||extras.profileDraft===agentContext.profile_markdown)
+            delete extras.profileDraft;
+          if(agentContext.profile_markdown!==undefined&&batch&&raw&&typeof raw==='object'&&!('profile' in raw)&&!extras.profileDraft){
+            // A missing optional reference list need not lose a verbatim preference.
+            // An explicit empty list remains an opt-out.
+            extras.profile=batch.items.flatMap((item:Candidate,i:number)=>item.domain==='preference'&&!item.aliasFor&&
+              /^(?:我(?:更|最|一直|通常|平时)?(?:喜欢|喜歡|偏爱|偏愛|爱吃|愛吃|习惯|習慣|不喜欢|不喜歡)|I (?:prefer|like|love|enjoy|dislike|usually|always)\b)/iu.test(item.content.trim())&&
+              !/[?？\r\n]/u.test(item.content)&&messages.some(m=>m.author==='user'&&item.sources.includes(m.id)&&m.text.trim()===item.content.trim())?[i]:[]);
+          }
+          if(extras.batch&&(extras.profileDraft||extras.profile?.length&&profileStatus==='unchanged'))extras.batch.profileStatus='review';
         }
         const proposed:Candidate[]=batch?batch.items:row.candidates?raw:candidates.parse(raw);
         signal?.throwIfAborted();
@@ -1497,7 +1569,9 @@ export class MemoryWriter{
           throw Error('Unexpected graph fields');
         // Classify before a restricted read removes structured fields. An
         // absent comparison graph must never turn a review into a direct write.
-        const sensitive=spaceBatch&&organize&&(extras?.sensitive||items.some(item=>item.domain==='relationship'||
+        const sensitive=spaceBatch&&organize&&(extras?.sensitive||
+          extras?.profileDraft&&!directProfileChange(destination.markdown,extras.profileDraft,messages,items)||
+          extras?.profile?.some(i=>items[i]&&profileSensitive(items[i].content))||items.some(item=>item.domain==='relationship'||
           item.details?.state&&['completed','cancelled','changed'].includes(item.details.state))||
           (agentEnabled||extras?.batch)&&(extras?.links.length||items.some(item=>item.link)));
         if(sensitive&&extras)extras.sensitive=true;
@@ -1572,14 +1646,14 @@ export class MemoryWriter{
 
         });
         saveCandidates();
-        if(structured&&!items.length&&!extras?.links.length){
+        if(structured&&!items.length&&!extras?.links.length&&!extras?.profileDraft){
           check();
           state('done');
           return;
         }
         // A cached replacement may predate the current subject checks or have
         // become ambiguous while waiting for a retry. Never replay it silently.
-        if(sensitive&&!approved)throw new ReviewRequired();
+        if((sensitive||extras?.profileDraft&&(!agentEnabled||row.mode!=='auto'||!!row.candidates))&&!approved)throw new ReviewRequired();
         if(spaceBatch&&!approved&&(extras?.links.some(e=>e.type==='samePerson')||items.some(i=>i.graph?.review||row.candidates&&i.update)))throw new ReviewRequired();
         // Resolve ambiguity before writing any part of the batch.
         if((history||selected||merges.length)&&!approved&&(items.length||extras?.links.length))throw new ReviewRequired();
@@ -1638,11 +1712,7 @@ export class MemoryWriter{
             this.db.prepare('INSERT INTO memory_write_records VALUES(?,?,?,?,?)')
               .run(role,job,fingerprintOf(item.content),ids[i],JSON.stringify(item.sources));
           }
-          if(extras?.batch){
-            extras.batch.written=ids.length-extras.batch.reused;
-            this.db.prepare('UPDATE memory_jobs SET candidates=? WHERE role_id=? AND id=?')
-              .run(JSON.stringify({items,extras}),role,job);
-          }
+          if(extras?.batch)extras.batch.written=ids.length-extras.batch.reused;
           if(history){
             // Bind every approved result to its step before the transaction
             // commits. A redirected write record cannot change this list.
@@ -1663,8 +1733,23 @@ export class MemoryWriter{
             if(ids.length!==1||sealed.run(ids[0],role,job,first.id).changes!==1)return fail(409,'memory_stale');
           }
           state('done');
-          if(organize&&mayCompare()&&(!extras||extras.revision===writeSpace.revision))
-            appendProfile(this,role,writeSpace,extras?(extras.profile??[]).map(i=>items[i].content):profileFacts());
+          if(organize&&mayCompare()&&(!extras||extras.revision===writeSpace.revision)){
+            if(extras?.profileDraft){
+              const live=this.permissions(role);
+              if((!approved&&(!agentEnabled||row.mode!=='auto'||live.value.review))||!writeSpace.automatic||writeSpace.locked||!('organizerAgent' in live.value&&live.value.organizerAgent)||
+                !live.value.write||!currentLookup(this,role)||!isDeepStrictEqual(spaceProfile(this,role),writeSpace))
+                return fail(409,'memory_stale');
+              applySpace(this,role,{action:'spaceProfile',...writeSpace,markdown:extras.profileDraft});
+              delete extras.profileDraft;
+              if(extras.batch)extras.batch.profileStatus='updated';
+            }else if(!extras||extras.profile?.length){
+              const result=appendProfile(this,role,writeSpace,extras?(extras.profile??[]).map(i=>items[i].content):profileFacts());
+              if(extras?.batch)extras.batch.profileStatus=result;
+            }
+          }else if(extras?.profileDraft)return fail(409,'memory_stale');
+          else if(extras?.batch&&extras.profile?.length)extras.batch.profileStatus='stale';
+          if(extras?.batch)this.db.prepare('UPDATE memory_jobs SET candidates=? WHERE role_id=? AND id=?')
+            .run(JSON.stringify({items,extras}),role,job);
         });
         if(writeSpace)return;
         if(!ob)return fail(409,'memory_stale');
