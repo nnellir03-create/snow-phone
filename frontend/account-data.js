@@ -120,8 +120,8 @@ function createAccountData({tr,esc,icon,heading,title,sheet,view,roleOptions,has
     dialog.querySelector('form').addEventListener('submit',event=>{event.preventDefault();void execute(dialog);},{once:true});
   }
   function click(b){
-    if(b.hasAttribute('data-cache-enable'))return void enableCache(b);
-    if(b.hasAttribute('data-cache-clear'))return void clearCache(b);
+    if(b.dataset.cacheEnable!==undefined)return void enableCache(b);
+    if(b.dataset.cacheClear!==undefined)return void clearCache(b);
     if(b.dataset.transfer==='import')view.querySelector('[data-archive-file]').click();
     else if(b.dataset.transfer)void transfer(b.dataset.transfer);
   }

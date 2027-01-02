@@ -6,8 +6,10 @@ import {createCore} from '../dist/core/app.js';
 import {mock} from './sdk-provider.mjs';
 import {openAccount,origin} from './web-account-fixture.mjs';
 
-// Stay in one salary month, with both clocks advancing over skipped care days.
-const now=Date.parse('2026-12-08T04:00:00Z');
+// Keep both clocks near real time and all care days in one salary month.
+// A fixed date more than 2^31 ms behind Chromium breaks its mocked timers.
+const today=new Date();
+const now=Date.UTC(today.getUTCFullYear(),today.getUTCMonth()+(today.getUTCDate()>22?1:0),8,4);
 const oneDay=86400000;
 const date=n=>new Date(now+n*oneDay).toISOString().slice(0,10);
 const opened=now-40*oneDay;
