@@ -145,6 +145,7 @@ test('a complete non-streaming text reply at the limit survives without a second
   assert.equal(result.outputLimit.completeText,true);
   assert.deepEqual(result.reply.bubbles,['Hello.']);
   assert.equal(result.actualUsage.output,1024);
+  assert.equal(result.agentBudget.modelLimit,1);
   assert.equal(result.agentBudget.toolCalls,0);
   assert.equal(packets.length,1);
 });

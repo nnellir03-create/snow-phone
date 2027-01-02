@@ -99,6 +99,7 @@ for(const mode of ['openai-compatible','gemini-native','anthropic-native','withd
     }
     assert.equal(response.statusCode,200,response.body);
     const {reply,agentState}=response.json();
+    assert.equal(response.json().agentBudget.modelCalls,2);
     if(mode==='openai-compatible'){
       const description=packets[1].tools[0].function.parameters.properties.quotes.description;
       assert.match(description,/h1.*search|search.*h1/i);
